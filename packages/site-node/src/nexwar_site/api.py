@@ -199,7 +199,7 @@ _MAPVIEW = re.compile(
 #: R2:``…/zones/proposal``(丢掉从上一版带过来、待核的建议)。
 _ZONES = re.compile(r"^/api/maps/([^/]{1,64})/([^/]{1,32})/zones(/confirm|/proposal)?$")
 #: W48:``/api/maps/<id>/<版本>/route_net``(看、整份改)。
-_ROUTENET = re.compile(r"^/api/maps/([^/]{1,64})/([^/]{1,32})/route_net$")
+_ROUTENET = re.compile(r"^/api/maps/([^/]{1,64})/([^/]{1,32})/route_net(/auto)?$")
 #: W00c6g:狗上建图进程日志的列表、某一个的尾巴(``?bytes=``)。
 _LOGS = re.compile(r"^/api/robots/([^/]{1,64})/logs(?:/([^/]{1,64}))?$")
 _OPS = re.compile(r"^/api/robots/([^/]{1,64})/ops/([a-z_-]{1,32})$")      # W55 远程运维
@@ -418,6 +418,13 @@ class SiteApi:
                 or RouteNets(dispatcher.db, now_ms=self._now)
             if getattr(dispatcher, "route_nets", None) is None:
                 dispatcher.route_nets = self.route_nets
+        #: W78:自动路网(按走过的路重新生成);站点主程序建好挂在派遣器上,测试里自己建。
+        self.route_net_auto: Any = None
+        if self.route_nets is not None:
+            from nexwar_site.route_net_auto import RouteNetAuto
+            self.route_net_auto = getattr(dispatcher, "route_net_auto", None) \
+                or RouteNetAuto(dispatcher.db, maps, self.route_nets, now_ms=self._now,
+                                zones=zones)
         #: 监护心跳(W00c6i):站点主程序会传同一个给待命点管理器;不传就自己建一个(测试)。
         from nexwar_site.supervision import SupervisionDesk
         self.supervision = supervision if supervision is not None else \
@@ -4204,7 +4211,8 @@ class _Handler(TlsHandlerMixin):
                                (m.group(3) or "").lstrip("/"), user)
         m = _ROUTENET.match(path)
         if m is not None:
-            return self._route_net(method, unquote(m.group(1)), unquote(m.group(2)), user)
+            return self._route_net(method, unquote(m.group(1)), unquote(m.group(2)), user,
+                                   auto=bool(m.group(3)))
         m = _MAPCMD.match(path)
         if m is None or method != "POST":
             raise HttpError(404, f"没有 {method} {path}")
@@ -4386,7 +4394,8 @@ class _Handler(TlsHandlerMixin):
             raise HttpError(400, str(exc)) from exc
         raise HttpError(404, f"没有 {method} 区域接口")
 
-    def _route_net(self, method: str, map_id: str, version: str, user) -> None:
+    def _route_net(self, method: str, map_id: str, version: str, user, *,
+                   auto: bool = False) -> None:
         """路网(W48):``GET`` 看(``view``);``POST`` 整份改(``manage``,带 ``base_revision``;
         点、连线不许
         碰这一版在生效的禁行区),改完发给加载着这一版的机器人。"""
@@ -4399,7 +4408,7 @@ class _Handler(TlsHandlerMixin):
             self.site.maps.get(map_id, version)
         except MapError as exc:
             raise HttpError(404, str(exc)) from exc
-        if method == "GET":
+        if method == "GET" and not auto:
             self._need(user, VIEW)
             return self._send_json(200, rn.view(map_id, version))
         if method != "POST":
@@ -4407,6 +4416,25 @@ class _Handler(TlsHandlerMixin):
         self._need(user, MANAGE)
         self._audit_target = f"{map_id}:{version}"
         d = self._body()
+        if auto:
+            # W78:按走过的路重新生成(覆盖现在这份;带 base_revision,别人刚改过 409)
+            gen = getattr(self.site, "route_net_auto", None)
+            base = d.get("base_revision") if isinstance(d, dict) else None
+            if gen is None:
+                raise HttpError(404, "此站点未启用自动路网")
+            if isinstance(base, bool) or not isinstance(base, int):
+                raise HttpError(400, "要 base_revision(改之前看到的修订号)")
+            try:
+                net = gen.regenerate(map_id, version, base_revision=base, by=str(user))
+            except RouteNetConflict as exc:
+                raise HttpError(409, str(exc)) from exc
+            except RouteNetError as exc:
+                raise HttpError(400, str(exc)) from exc
+            self._audit_detail = {"revision": net.revision, "nodes": len(net.nodes),
+                                  "edges": len(net.edges), "auto": True}
+            pushed = self.site.dispatch(lambda: self.site.dispatcher.push_route_net(
+                net, issued_by=str(user)))
+            return self._send_json(200, rn.view(map_id, version) | {"pushed": pushed})
         zones = self.site.zones
         keep_out = tuple(z for z in zones.effective(map_id, version).zones if z.keep_out) \
             if zones is not None else ()

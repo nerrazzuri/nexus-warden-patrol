@@ -666,7 +666,12 @@ class MapAdmin:
                     log.warning("另存 %s:%s 抄防区 %s 的值守位没成", map_id, new, p["zone"],
                                 exc_info=True)
         nets = getattr(site, "route_nets", None)
-        if nets is not None:
+        meta = nets.meta(map_id, old) if nets is not None and hasattr(nets, "meta") else None
+        from nexwar_site.route_net_auto import is_auto
+        if meta is not None and is_auto(meta["updated_by"]):
+            # W78:原版的路网是自动生成的 → 新版本按新栅格重新生成(登记满 30 秒自动来),不抄
+            got["net_nodes"] = 0
+        elif nets is not None:
             net = nets.get(map_id, old)
             if net.nodes:
                 w = net.to_wire()

@@ -7,7 +7,7 @@ import math
 import pytest
 
 from nexwar_contract.errors import ContractError
-from nexwar_contract.routenet import OFF_NET_FACTOR, RouteNet, route
+from nexwar_contract.routenet import OFF_NET_FACTOR, RouteNet, nearest_edge, route
 
 
 def _网(nodes, edges, rev=1):
@@ -114,3 +114,44 @@ def test_沿路加密_每段每隔不到一米一个点_原来的点都在():
     assert all(math.dist(a, b) <= 1.0 + 1e-9 for a, b in zip(pts, pts[1:], strict=False))
     assert len(pts) == 6                                  # 0、0.875…3.5 四段 + 拐角上去一段
     assert densify([], step=1.0) == [] and densify([(1.0, 2.0)], step=1.0) == [(1.0, 2.0)]
+
+
+# ------------------------------------------------------------ W78:路被挡住换一条
+
+#: 方框:A(0,0) B(20,0) C(20,20) D(0,20),四条边。从 A 附近去 C 附近:A→B→C 和 A→D→C 一样长。
+BOX = _网([("A", 0, 0), ("B", 20, 0), ("C", 20, 20), ("D", 0, 20)],
+          [("A", "B"), ("B", "C"), ("C", "D"), ("A", "D")])
+
+
+def test_W78_挡住的那条线不走_换另一边():
+    a = route(BOX, (1, -1), (21, 19))
+    via_b = (20.0, 0.0) in a
+    blocked = {("A", "B")} if via_b else {("A", "D")}
+    b = route(BOX, (1, -1), (21, 19), blocked=blocked)
+    assert b and ((20.0, 0.0) in b) != via_b, (a, b)
+
+
+def test_W78_两边都挡住_路网上没路_回空():
+    assert route(BOX, (1, -1), (21, 19), blocked={("A", "B"), ("A", "D")}) == []
+
+
+def test_W78_挡住的线按两头排序认_反着写也算():
+    a = route(BOX, (1, -1), (21, 19))
+    edge = ("B", "A") if (20.0, 0.0) in a else ("D", "A")
+    assert route(BOX, (1, -1), (21, 19), blocked={edge}) != a
+
+
+def test_W78_离某点最近的那条线():
+    assert nearest_edge(BOX, (10.0, 0.5)) == (("A", "B"), pytest.approx(0.5))
+    assert nearest_edge(BOX, (19.0, 10.0)) == (("B", "C"), pytest.approx(1.0))
+    assert nearest_edge(_网([], []), (1.0, 1.0)) is None
+
+
+def test_W78_暂时别靠近的点_经过它的线不走_上下路网也不从那穿():
+    a = route(BOX, (1, -1), (21, 19))
+    spot = (10.0, 0.0) if (20.0, 0.0) in a else (0.0, 10.0)
+    b = route(BOX, (1, -1), (21, 19), avoid=[spot])
+    assert b and ((20.0, 0.0) in b) != ((20.0, 0.0) in a), (a, b)
+    # 站在那个点上(卡死的地方)也照样能找路:起点自己附近的不算
+    c = route(BOX, (10.0, 0.3), (0.0, 19.0), avoid=[(10.0, 0.3)])
+    assert c and all(math.dist(p, (10.0, 0.3)) >= 0.5 for p in c)

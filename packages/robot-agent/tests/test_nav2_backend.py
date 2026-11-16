@@ -2134,3 +2134,73 @@ async def test_外审1114_先挪开始了_Nav2中间几拍要倒车撞墙_照样
         link.cmd = (link.now, 1, 0.0, 0.0, 0.6) if i % 4 == 0 else (link.now, 1, -0.5, 0.0, 0.0)
         await t.一拍()
     assert t.r.x - x0 > 1.0, ("挪完一个车身长", t.r.x - x0)
+
+
+# ------------------------------------------------------------ W78:路网上走不通换一条
+
+def _两条走廊(narrow_w=0.7, wide_w=1.4):
+    """左右两个房间(x 0.5–2.5、9.5–11.5),中间两条走廊:下面那条 y = 2.5(宽 ``narrow_w``),
+    上面那条 y = 5.5(宽 ``wide_w``)。"""
+    n, w = narrow_w / 2, wide_w / 2
+    return [(2.5, 0.1, 9.5, 2.5 - n), (2.5, 2.5 + n, 9.5, 5.5 - w), (2.5, 5.5 + w, 9.5, 7.9)]
+
+
+def _两条路网():
+    from nexwar_contract.routenet import RouteNet
+    nodes = [("S", 1.5, 2.5), ("N1", 3.0, 2.5), ("N2", 9.0, 2.5), ("G", 10.5, 2.5),
+             ("W0", 1.5, 5.5), ("W1", 3.0, 5.5), ("W2", 9.0, 5.5), ("W3", 10.5, 5.5)]
+    edges = [("S", "N1"), ("N1", "N2"), ("N2", "G"), ("S", "W0"), ("W0", "W1"), ("W1", "W2"),
+             ("W2", "W3"), ("W3", "G")]
+    return RouteNet.from_wire({"map_id": "m", "map_version": "", "revision": 1,
+                               "nodes": [{"id": i, "x": x, "y": y} for i, x, y in nodes],
+                               "edges": [[a, b] for a, b in edges]})
+
+
+async def test_W78_沿路网那条太窄_标暂时不通_换宽的那条_发事件(tmp_path):
+    link = 会规划的转接()
+    t = _台(tmp_path, link, walls=_两条走廊())
+    await t.start(1.5, 2.5)
+    link.here = (1.5, 2.5)
+    t.nav.set_route_net(_两条路网())
+    await t.nav.goto(Pose.from_xy_yaw(10.5, 2.5))
+    via = link.kinds("goal")[-1].get("via")
+    assert via and any(abs(y - 5.5) < 0.1 for _, y in via), "换到上面宽的那条走"
+    ev = [d for k, d in t.events if k == "route_net_reroute"]
+    assert ev and ev[0]["edge"] in (["N1", "N2"], ["N1", "S"]), ev
+
+
+async def test_W78_两条都太窄_路网上没路_不走路网直接查_查不过才放弃(tmp_path):
+    from nexwar_patrol.backends.base import NavRequestError
+    link = 会规划的转接()
+    t = _台(tmp_path, link, walls=_两条走廊(0.7, 0.7))
+    await t.start(1.5, 2.5)
+    link.here = (1.5, 2.5)
+    t.nav.set_route_net(_两条路网())
+    with pytest.raises(NavRequestError) as e:
+        await t.nav.goto(Pose.from_xy_yaw(10.5, 2.5))
+    assert e.value.code == "route_too_narrow" and e.value.final
+    assert len([1 for k, _ in t.events if k == "route_net_reroute"]) == 2
+    assert not link.kinds("goal")
+
+
+async def test_W78_暂时不通_十分钟后过期_换了路网清掉(tmp_path):
+    from nexwar_agent.bridges import nav2_nav
+    link = 会规划的转接()
+    t = _台(tmp_path, link, walls=_两条走廊())
+    await t.start(1.5, 2.5)
+    t.nav.set_route_net(_两条路网())
+    base = t.nav._now()
+    assert t.nav._net_block_near((6.0, 2.6), "测", "测")
+    assert not t.nav._net_block_near((6.0, 2.6), "测", "测"), "标过的不重复标"
+    assert not t.nav._net_block_near((6.0, 7.8), "测", "测"), "离路网 > 2 m 不算"
+    assert t.nav._net_avoid_now() == [(6.0, 2.6)]
+    t.nav._now = lambda: base + nav2_nav.NET_BLOCK_S * 1000 + 1
+    assert t.nav._net_avoid_now() == []
+    t.nav._now = lambda: base
+    t.nav._net_block_near((6.0, 2.6), "测", "测")
+    t.nav.set_route_net(_两条路网())
+    assert t.nav._net_avoid_now() == []
+    # 紧急任务不查路线:查路线拒的点不管,真卡死过的照样绕开
+    t.nav._net_block_near((6.0, 2.6), "测", "测")
+    t.nav._net_block_near((6.0, 5.4), "卡", "测", kind="stuck")
+    assert t.nav._net_avoid_now(stuck_only=True) == [(6.0, 5.4)]

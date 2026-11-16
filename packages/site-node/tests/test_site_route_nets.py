@@ -127,3 +127,14 @@ def test_接口存路网_用站点的地图核点的位置(站点, monkeypatch):
     code, d = s.req("POST", RP, _body([("A", 0, 0), ("B", 50, 0)], [("A", "B")]), token=alice)
     assert code == 400 and "点 B" in d["error"], d
     assert asked and asked[0][:2] == MAP
+
+
+def test_W78_接口_按走过的路重新生成_权限_要base_没走过的路400(站点):
+    """站点夹具登记的那一版只有一个假栅格、没有建图轨迹:生成不了 → 400(说清楚)。"""
+    s = 站点
+    alice, gina = _登(s, "alice"), _登(s, "gina")
+    assert s.req("POST", RP + "/auto", {"base_revision": 0}, token=gina)[0] == 403
+    assert s.req("POST", RP + "/auto", {}, token=alice)[0] == 400
+    code, d = s.req("POST", RP + "/auto", {"base_revision": 0}, token=alice)
+    assert code == 400 and "走过的路" in d.get("error", d.get("message", str(d))), d
+    assert s.req("GET", RP + "/auto", token=alice)[0] == 404

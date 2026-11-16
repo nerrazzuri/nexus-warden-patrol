@@ -42,6 +42,14 @@ class RouteNets:
                              (map_id, version))
         return rows[0] if rows else None
 
+    def meta(self, map_id: str, version: str) -> dict[str, Any] | None:
+        """``{revision, updated_by, updated_ms}``;这一版还没有路网回 None(W78 自动生成看它)。"""
+        r = self._row(map_id, version)
+        if r is None:
+            return None
+        return {"revision": r["revision"], "updated_by": r["updated_by"],
+                "updated_ms": r["updated_ms"]}
+
     def get(self, map_id: str, version: str) -> RouteNet:
         """这一版的路网;没画过是空的第 0 版。"""
         r = self._row(map_id, version)
