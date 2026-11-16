@@ -33,6 +33,8 @@ MAX_SEG_M = 50.0
 MIN_COMPONENT_M = 3.0
 #: 轨迹中间有一段不够宽(不超过这么长,米):在附近找一条够宽的路接上。
 GAP_BRIDGE_M = 4.0
+#: 死胡同的端点在多远以内找点接上(米)。
+CLOSE_END_M = 1.5
 #: 两条平行的道之间连横线:最远多少米、隔多少米连一根。
 LADDER_M = 3.5
 LADDER_EVERY_M = 5.0
@@ -126,10 +128,19 @@ class _Grid:
             cells.append(cur)
             cur = prev[cur]
         cells.reverse()
-        pts = [(self.ox + (c + 0.5) * self.res, self.oy + (r + 0.5) * self.res)
-               for r, c in cells[:-1]]
-        k = max(1, int(round(STEP_M / self.res)))
-        return pts[k - 1::k]
+        pts = [a] + [(self.ox + (c + 0.5) * self.res, self.oy + (r + 0.5) * self.res)
+                     for r, c in cells[:-1]] + [b]
+        # 拉绳子:从当前点尽量连到最远、整条直线够宽的那一点
+        out: list[Pt] = []
+        i = 0
+        while i < len(pts) - 1:
+            j = len(pts) - 1
+            while j > i + 1 and not self.seg_wide(pts[i], pts[j]):
+                j -= 1
+            if j < len(pts) - 1:
+                out.append(pts[j])
+            i = j
+        return out
 
     def seg_wide(self, a: Pt, b: Pt) -> bool:
         n = max(1, math.ceil(math.dist(a, b) / (self.res / 2)))
@@ -305,6 +316,32 @@ def _graph_near(gr: _Graph, s: int, limit: float) -> dict[int, float]:
     return dist
 
 
+def _close_ends(g: _Grid, gr: _Graph) -> None:
+    """兜底:死胡同的端点(只有一条线)在 :data:`CLOSE_END_M` 内找一个图上绕得远(或不通)的点接上
+    (直线够宽就直连,不够在够宽的格子里绕着接)。拐角、窄口前后断开的大多在这里接上。"""
+    for u in range(len(gr.pos)):
+        if len(gr.adj[u]) != 1:
+            continue
+        pu = gr.xy(u)
+        reach = _graph_near(gr, u, 3.0 * CLOSE_END_M)
+        cands = sorted((math.dist(pu, gr.xy(v)), v) for v in range(len(gr.pos))
+                       if v != u and gr.adj[v] and math.dist(pu, gr.xy(v)) <= CLOSE_END_M)
+        for d, v in cands:
+            if reach.get(v, math.inf) <= 3.0 * d + 0.5:
+                continue
+            if g.seg_wide(pu, gr.xy(v)):
+                gr.link(u, v)
+                break
+            mid = g.bridge(pu, gr.xy(v))
+            if mid is not None:
+                chain = [u, *(gr.add(m, new=True) for m in mid), v]
+                pairs = list(zip(chain, chain[1:], strict=False))
+                if all(g.seg_wide(gr.xy(a), gr.xy(b)) for a, b in pairs):
+                    for a, b in pairs:
+                        gr.link(a, b)
+                    break
+
+
 def _ladder(g: _Grid, gr: _Graph) -> None:
     """宽走廊里去、回各走成一条:隔几米在两条之间连一根横线(全程够宽才连),中途也能换道。
     「图上要绕很远(> 3 倍直线)或者根本不通、直线又不远」的两点才连;连过的附近不再连。"""
@@ -349,7 +386,7 @@ def _build(g: _Grid, runs: list[list[Pt]], merge: float
                 # 走过的地方中间有几步不够宽(地图噪点、窄口):附近有够宽的路绕过去就接上,没有就断着
                 mid = g.bridge(gr.xy(last), gr.xy(i), pad_m=1.5)
                 if mid is not None:
-                    chain = [last, *(gr.add(m) for m in mid), i]
+                    chain = [last, *(gr.add(m, new=True) for m in mid), i]
                     for u, v in zip(chain, chain[1:], strict=False):
                         if u != v and g.seg_wide(gr.xy(u), gr.xy(v)):
                             gr.link(u, v)
@@ -361,11 +398,12 @@ def _build(g: _Grid, runs: list[list[Pt]], merge: float
                 else:
                     mid = g.bridge(a, b)                        # 拐角:绕着够宽的地方连过去
                     if mid is not None:
-                        chain = [prev, *(gr.add(m) for m in mid), i]
+                        chain = [prev, *(gr.add(m, new=True) for m in mid), i]
                         for u, v in zip(chain, chain[1:], strict=False):
                             if u != v and g.seg_wide(gr.xy(u), gr.xy(v)):
                                 gr.link(u, v)
             prev = i
+    _close_ends(g, gr)
     _ladder(g, gr)
     alive = {i for i in range(len(gr.pos)) if gr.adj[i]}
     # 去掉碎段
