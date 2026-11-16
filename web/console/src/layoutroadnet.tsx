@@ -11,7 +11,12 @@ import { clientToMap } from "./routes";
 
 export interface RnNode { id: string; x: number; y: number }
 type Edge = [string, string];
-interface RouteNet { revision: number; nodes: RnNode[]; edges: Edge[] }
+interface RouteNet { revision: number; nodes: RnNode[]; edges: Edge[]; updated_by?: string }
+
+/** W78:自动生成的(定时的是 auto,点「重新生成」的是 auto:<人>)。 */
+export function isAutoNet(by: string | undefined): boolean {
+  return by === "auto" || (by ?? "").startsWith("auto:");
+}
 
 const round = (v: number) => Math.round(v * 100) / 100;
 const same = (e: Edge, a: string, b: string) => (e[0] === a && e[1] === b) || (e[0] === b && e[1] === a);
@@ -88,7 +93,7 @@ export function RoadnetTab(p: TabProps) {
     let live = true;
     api<RouteNet>("GET", url).then((d) => {
       if (!live) return;
-      const net = { revision: d.revision ?? 0, nodes: d.nodes ?? [], edges: (d.edges ?? []) as Edge[] };
+      const net = { revision: d.revision ?? 0, nodes: d.nodes ?? [], edges: (d.edges ?? []) as Edge[], updated_by: d.updated_by ?? "" };
       setLoaded(net);
       setNodes(net.nodes);
       setEdges(net.edges);
@@ -96,7 +101,24 @@ export function RoadnetTab(p: TabProps) {
     return () => { live = false; };
   }, [url]);
 
-  const [ask, setAsk] = useState<{ text: string; ok: (yes: boolean) => void } | null>(null);
+  const [ask, setAsk] = useState<{ text: string; yes?: string; ok: (yes: boolean) => void } | null>(null);
+
+  /** W78:按走过的路重新生成(覆盖现在这份,先问一次)。 */
+  async function regenerate() {
+    if (loaded === null) return;
+    if (!(await new Promise<boolean>((ok) => setAsk({ text: t("lyRnRegenAsk"), yes: t("lyRnRegen"), ok })))) return;
+    try {
+      const d = await api<RouteNet>("POST", `${url}/auto`, { base_revision: loaded.revision });
+      const net = { revision: d.revision, nodes: d.nodes ?? [], edges: (d.edges ?? []) as Edge[], updated_by: d.updated_by ?? "" };
+      setProblem("");
+      setLoaded(net);
+      setNodes(net.nodes);
+      setEdges(net.edges);
+      setSel(null);
+    } catch (e) {
+      setProblem(String(e));
+    }
+  }
   const walls = (p.data.nav?.zones ?? []).filter((z) => Array.isArray(z.wall) && z.wall.length >= 2).map((z) => z.wall as P2[]);
   const changed = loaded !== null && (JSON.stringify(nodes) !== JSON.stringify(loaded.nodes) || JSON.stringify(edges) !== JSON.stringify(loaded.edges));
   useEffect(() => p.setDirty(changed), [changed]);
@@ -110,7 +132,7 @@ export function RoadnetTab(p: TabProps) {
       // 第 4 轮 setup P2-17:站内的确认框(原来是浏览器自带的 confirm)
       if (warn && !(await new Promise<boolean>((ok) => setAsk({ text: warn, ok })))) throw new SaveCancelled();
       const d = await api<RouteNet>("POST", url, { nodes, edges, base_revision: loaded.revision });
-      const net = { revision: d.revision, nodes: d.nodes ?? nodes, edges: (d.edges ?? edges) as Edge[] };
+      const net = { revision: d.revision, nodes: d.nodes ?? nodes, edges: (d.edges ?? edges) as Edge[], updated_by: d.updated_by ?? "" };
       setLoaded(net);
       setNodes(net.nodes);
       setEdges(net.edges);
@@ -196,6 +218,10 @@ export function RoadnetTab(p: TabProps) {
         <p class="muted small">{adding ? t("lyRnAddHint") : t("lyRnHint")}</p>
         {problem && <p class="small bad">{problem}</p>}
         {loaded !== null && nodes.length === 0 && <p class="muted small">{t("lyRnEmpty")}</p>}
+        {loaded !== null && loaded.revision > 0 && (
+          <p class="muted small" data-rn-source="1">{isAutoNet(loaded.updated_by) ? t("lyRnAuto") : t("lyRnManual", { by: loaded.updated_by ?? "" })}</p>
+        )}
+        {!adding && <button type="button" class="btn sm" data-rn-regen="1" disabled={loaded === null} onClick={() => void regenerate()}>{t("lyRnRegen")}</button>}
         {nodes.length > 0 && (
           <p class="small">{/* 第 4 轮 setup r3-N7:单复数(「1 links」) */}
             {t("lyRnStats", { nodes: String(nodes.length), edges: String(edges.length), len: lengthM(nodes, edges).toFixed(1),
@@ -214,7 +240,7 @@ export function RoadnetTab(p: TabProps) {
           </section>
         )}
       </div>
-      {ask && <Confirm text={ask.text} yes={t("lySaveAnyway")} onNo={() => { ask.ok(false); setAsk(null); }} onYes={() => { ask.ok(true); setAsk(null); }} />}
+      {ask && <Confirm text={ask.text} yes={ask.yes ?? t("lySaveAnyway")} onNo={() => { ask.ok(false); setAsk(null); }} onYes={() => { ask.ok(true); setAsk(null); }} />}
     </div>
   );
 }

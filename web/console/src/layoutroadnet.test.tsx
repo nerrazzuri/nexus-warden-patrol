@@ -187,4 +187,24 @@ describe("网页易用性第 1 轮 P2-17 存之前确认", () => {
     expect(native).toBe(0);
     expect(posted.filter((p) => p.url === URL)).toEqual([]);
   });
+
+  it("W78:标出自动生成 / 人改过;按走过的路重新生成:先问,带修订号发到 /auto", async () => {
+    net = { ...net, updated_by: "auto" };
+    const { container: c } = render(<RoadnetTab {...props()} />);
+    await waitFor(() => expect(c.querySelector("[data-rn-source]")?.textContent).toContain("自动生成"));
+    fireEvent.click(c.querySelector("[data-rn-regen]")!);
+    let m: Element | null = null;
+    await waitFor(() => { m = document.querySelector(".modal"); expect(m).not.toBeNull(); });
+    expect(m!.textContent).toContain("人工修改会丢失");
+    fireEvent.click(btn(m!, "按走过的路重新生成"));
+    await waitFor(() => expect(posted.length).toBe(1));
+    expect(posted[0].url).toBe(`${URL}/auto`);
+    expect(posted[0].body).toEqual({ base_revision: 2 });
+  });
+
+  it("W78:人改过的写是谁改的", async () => {
+    net = { ...net, updated_by: "olga" };
+    const { container: c } = render(<RoadnetTab {...props()} />);
+    await waitFor(() => expect(c.querySelector("[data-rn-source]")?.textContent).toContain("由 olga 修改过"));
+  });
 });
