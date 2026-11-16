@@ -402,6 +402,22 @@ def test_第2轮_N4_另存新版本_防区_出口线_藏匿点_防区路线_路�
     assert d["layout_copied"] == {"areas": 1, "marks": 2, "posts": 1, "net_nodes": 2, "nogo": 0}
 
 
+def test_W78_另存新版本_原版路网是自动生成的_不抄_新版本自己按新栅格生成(站点):
+    """W78:自动生成的路网跟着栅格走(清了噪点,路网能连得更好),另存时不抄;人改过的照抄(上一条)。"""
+    s = 站点
+    tok = _登(s)
+    nets = s.api.route_nets
+    nets.put(MAP[0], MAP[1], {"base_revision": 0,
+                              "nodes": [{"id": "a1", "x": 1.0, "y": 1.0},
+                                        {"id": "a2", "x": 2.0, "y": 1.0}],
+                              "edges": [["a1", "a2"]]}, by="auto")
+    dg = s.req("GET", f"{ADM}/noise", token=tok)[1]["digest"]
+    code, d = s.req("POST", f"{ADM}/edit", {"digest": dg, "ops": ERASE}, token=tok)
+    assert code == 200, d
+    assert nets.meta(MAP[0], d["version"]) is None and d["layout_copied"]["net_nodes"] == 0
+    assert len(nets.get(MAP[0], MAP[1]).nodes) == 2, "原版不动"
+
+
 def test_第3轮_N1_另存新版本_禁行区从来源版本照抄_没确认_有待核建议时不许确认空集(站点):
     """第 3 轮 maps N1(P0):禁行区原来只当「待核建议」带过去(而且取的是登记时刻上的前一版,不是来源),
     网页看不到也采纳不了,确认就确认了一个空集 → 发布后禁区全丢。现在另存直接从来源版本照抄

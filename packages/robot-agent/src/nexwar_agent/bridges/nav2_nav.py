@@ -42,7 +42,7 @@ from nexwar_contract.footprint import BASE_MARGIN, BODY_LEN, BODY_WID
 from nexwar_contract.navbridge import MAX_GOAL_PATH, MAX_VIA
 from nexwar_contract.obsbridge import pack_bits
 from nexwar_contract.planning import costmap as cmod
-from nexwar_contract.routenet import densify, route
+from nexwar_contract.routenet import densify, nearest_edge, route
 from nexwar_contract.zones import ZoneSet, point_in_polygon, segments_cross
 from nexwar_patrol.backends.base import NavRequestError
 from nexwar_patrol.protocol.nav_types import NavStatus, Pose
@@ -137,6 +137,11 @@ MPPI_REVERSE_RATIO = 0.3
 TURN_ONLY_M = 0.2
 #: Nav2 一会儿就好的「未就绪」(刚中止完、在取消上一个目标;动作状态在同步):等这么久(秒)再决定退不
 #: 退回自己的规划导航(W70,2026-11-03 C40221:中止后马上回原点,退回去倒退 1.3 m、停 20 s)。
+#: W78:路网上一段走不通(出发前查路线拒、半路卡死)标「暂时不通」多久(秒);一次去点最多换几次路;
+#: 拒的那一点离路网连线超过多远就不算那条线的事(米)。
+NET_BLOCK_S = 600
+NET_REROUTES = 3
+NET_BLOCK_NEAR_M = 2.0
 NAV2_SETTLE_S = 10.0
 #: 导航 V1 第 2 节:出发前等转接节点回路线最多多久(秒;Smac 规划一般 < 1 s);等不到就不查了。
 PLAN_WAIT_S = 3.0
@@ -510,8 +515,7 @@ class Nav2NavBackend(PlannedNavBackend):
             self._avoid = []
             self._send_map()
         # W48:有路网就先在路网上找路,途经点交给 Nav2(NavigateThroughPoses,只是路过)
-        via = route(self.route_net, (here.x, here.y), goal_xy) \
-            if self.route_net is not None and here is not None else []
+        via = self._net_route(here, goal_xy)
         got = None
         if here is not None and self.urgent:
             got = route_check.unchecked("urgent", "紧急任务不做路线检查(用户 11-09:走最快的路)")
@@ -522,8 +526,20 @@ class Nav2NavBackend(PlannedNavBackend):
             try:
                 got = await (self._via_check(here, pose, via, op) if via
                              else self._route_check(here, pose, op))
+                # W78:沿路网那条在某处太窄 → 那条线暂时不通、在路网上换一条再查;路网上没路了
+                # 就不走路网直接查(照旧:查不过才放弃)
+                tries = 0
+                while via and got is not None and got.status != "unchecked" and not got.ok \
+                        and got.at is not None and tries < NET_REROUTES:
+                    if not self._net_block_near(got.at, got.why, op):
+                        break
+                    tries += 1
+                    via = self._net_route(here, goal_xy)
+                    got = await (self._via_check(here, pose, via, op) if via
+                                 else self._route_check(here, pose, op))
             finally:
                 self._planning = False
+        self._goal_via = bool(via)
         if got is not None and got.status == "unchecked":
             # 外审 11-14(用户定):没查成不等于通过。降级规则:运行时守卫健康(障碍数据新鲜)
             # 才继续,并上报 route_unchecked;守卫不健康就不出发(不是最终失败,可以再派)
@@ -662,6 +678,51 @@ class Nav2NavBackend(PlannedNavBackend):
         self._avoid.remove((ax, ay))
         self._send_map()
         return None
+    # ------------------------------------------------------------ W78:路网上走不通换一条
+
+    def _net_avoid_now(self, *, stuck_only: bool = False) -> list[tuple[float, float]]:
+        now = self._now()
+        book = getattr(self, "_net_avoid", None)
+        if not book:
+            return []
+        for k in [k for k, (until, _) in book.items() if until <= now]:
+            del book[k]
+        return [k for k, (_, kind) in book.items() if not stuck_only or kind == "stuck"]
+
+    def _net_route(self, here: Any, goal_xy: tuple[float, float]) -> list:
+        """路网上找路,绕开暂时别靠近的点;紧急任务不查路线,只绕开真卡死过的地方。"""
+        if self.route_net is None or here is None:
+            return []
+        return route(self.route_net, (here.x, here.y), goal_xy,
+                     avoid=self._net_avoid_now(stuck_only=bool(self.urgent)))
+
+    def _net_block_near(self, at: tuple[float, float], why: str, op: str, *,
+                        kind: str = "check") -> bool:
+        """``at``(查路线拒的地方、卡死的地方)记成「暂时别靠近」(:data:`NET_BLOCK_S`):路网上从附近
+        经过的连线、上下路网的直线都不走。离路网太远(> :data:`NET_BLOCK_NEAR_M`)、已经记过的不算。
+        记上了回 True。"""
+        if self.route_net is None:
+            return False
+        p = (round(float(at[0]), 2), round(float(at[1]), 2))
+        hit = nearest_edge(self.route_net, p)
+        if hit is None or hit[1] > NET_BLOCK_NEAR_M:
+            return False
+        if any(math.dist(p, q) < 0.3 for q in self._net_avoid_now()):
+            return False
+        if not hasattr(self, "_net_avoid"):
+            self._net_avoid = {}
+        self._net_avoid[p] = (self._now() + int(NET_BLOCK_S * 1000), kind)
+        log.warning("%s:(%.2f, %.2f) 附近暂时走不通(%s),%d 分钟内路网绕开这里", op, p[0], p[1],
+                    why[:80], NET_BLOCK_S // 60)
+        if self.on_event is not None:
+            self.on_event("route_net_reroute", {"edge": list(hit[0]), "reason": why[:200],
+                                                "x": p[0], "y": p[1], "kind": kind})
+        return True
+
+    def set_route_net(self, net: Any) -> None:
+        """换路网:以前记的「暂时别靠近」不算了(W78)。"""
+        super().set_route_net(net)
+        self._net_avoid = {}
 
     async def _via_check(self, here: Any, pose: Pose, via: list, op: str) -> Any:
         """有路网时的路线检查(外审 POC I5):沿 当前位置 → 途经点 → 目标 这条折线查余量;直段朝向不变、
@@ -1115,6 +1176,9 @@ class Nav2NavBackend(PlannedNavBackend):
             return True
         log.warning("%s:恢复链试完了(重新规划、退原路、自己挪),停下等人接管", why)
         self._step_event(self._rec_level, "give_up", False, here, why)
+        if getattr(self, "_goal_via", False):
+            # W78:沿路网走卡死在这儿 → 这一段暂时不通,回头补这个点时换一条
+            self._net_block_near((here.x, here.y), f"卡住了:{why}", "恢复链", kind="stuck")
         self.fail_final = True
         await self._send(0.0, 0.0, dt_s)
         await self._fail(f"卡住了:{why};重新规划、退原路、自己挪都试过了,在 ({here.x:.2f}, "

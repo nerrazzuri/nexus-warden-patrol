@@ -996,6 +996,11 @@ class Server:
         from nexwar_site.route_nets import RouteNets
         self.route_nets = RouteNets(self.db, now_ms=wall_ms)
         self.dispatcher.route_nets = self.route_nets   # W48:路网下发、补发
+        from nexwar_site.route_net_auto import RouteNetAuto
+        # W78:新地图版本自动生成路网(按走过的路);存进去以后照 W48 补发
+        self.route_net_auto = RouteNetAuto(self.db, self.maps, self.route_nets, now_ms=wall_ms,
+                                           zones=self.zones)
+        self.dispatcher.route_net_auto = self.route_net_auto
         self.releases = ReleaseCatalog(home, self.db, now_ms=wall_ms)
         # 判读、备份、接收口在别的线程里:告警要跳回事件循环去报(告警簿只许在循环里改)。
         from nexwar_site.alert_store import LoopAlerts
@@ -1417,6 +1422,7 @@ class Server:
                                      ("被挡告警", "runviz", "tick"),             # 运营可视化
                                      ("定位历史", "loc_history", "tick"),
                                      ("轨迹清过期", "_pose_track_tick", "__call__"),  # W44
+                                     ("自动路网", "route_net_auto", "tick"),          # W78
                                      ("入侵告警补报", "incidents", "retell"),    # W16 外审
                                      ("看见人", "sightings", "tick"),            # W33
                                      ("受力", "force", "reconcile"),             # W26

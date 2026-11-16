@@ -25,6 +25,8 @@ MAX_EDGE_M = 100.0
 OFF_NET_FACTOR = 3.0
 #: 只考虑离起点、终点这么近以内的点上下路网(米)。
 ENTRY_MAX_M = 15.0
+#: W78:暂时别靠近的点,离它多近以内的连线、上下路网的直线不走(米)。
+AVOID_R_M = 0.8
 #: 离起点、终点不到这么近的途经点去掉(米)。
 DROP_NEAR_M = 0.5
 
@@ -128,15 +130,62 @@ def _proj(p: tuple[float, float], a: Node, b: Node) -> tuple[float, float]:
     return (a.x + t * dx, a.y + t * dy)
 
 
-def route(net: RouteNet, start: tuple[float, float],
-          goal: tuple[float, float]) -> list[tuple[float, float]]:
+def edge_key(a: str, b: str) -> tuple[str, str]:
+    """连线的认法:两头按字典序(``(B, A)`` 跟 ``(A, B)`` 是同一条)。"""
+    return (a, b) if a <= b else (b, a)
+
+
+def nearest_edge(net: RouteNet, p: tuple[float, float]) -> tuple[tuple[str, str], float] | None:
+    """离 ``p`` 最近的那条连线(:func:`edge_key` 的认法)和距离;路网是空的回 None
+    (W78:哪条路被挡住了)。"""
+    by = {n.id: n for n in net.nodes}
+    best: tuple[tuple[str, str], float] | None = None
+    for a, b in net.edges:
+        d = math.dist(p, _proj(p, by[a], by[b]))
+        if best is None or d < best[1]:
+            best = (edge_key(a, b), d)
+    return best
+
+
+def _seg_dist(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    ll = dx * dx + dy * dy
+    t = 0.0 if ll == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / ll))
+    return math.dist(p, (a[0] + t * dx, a[1] + t * dy))
+
+
+def route(net: RouteNet, start: tuple[float, float], goal: tuple[float, float], *,
+          blocked: Any = (), avoid: Any = ()) -> list[tuple[float, float]]:
     """在路网上找从 ``start`` 到 ``goal`` 的路 → 途经点(地图坐标);
     不上路网更好(或者够不着)回 ``[]``。
 
     从**路上离起点最近的那一点**上路网(投影到每条连线上,不回头去节点:偏离以后重规划也接得上),
     同样从路上离终点最近的那一点下。代价:离开路网的两小段按直线 × :data:`OFF_NET_FACTOR`,
     沿连线按长度;直接走也按直线 × 那个系数。只考虑离起点、终点 :data:`ENTRY_MAX_M` 以内的路;
-    离起点、终点不到 :data:`DROP_NEAR_M` 的途经点去掉。"""
+    离起点、终点不到 :data:`DROP_NEAR_M` 的途经点去掉。
+
+    ``blocked``:暂时走不通的连线(W78,两头的 id;不分先后),当作没有。
+    ``avoid``:暂时别靠近的点(W78:查路线拒的地方、卡死的地方):离它 :data:`AVOID_R_M` 以内经过的
+    连线当作没有,上下路网的那一小段直线也不许从那里穿过(起点、终点自己就在那附近的不算)。"""
+    spots = [(float(x), float(y)) for x, y in avoid]
+    skip = {edge_key(a, b) for a, b in blocked}
+    if spots:
+        byp = {n.id: (n.x, n.y) for n in net.nodes}
+        skip |= {edge_key(a, b) for a, b in net.edges
+                 if any(_seg_dist(q, byp[a], byp[b]) < AVOID_R_M for q in spots)}
+
+    def hop_ok(p: tuple[float, float], q: tuple[float, float],
+               q_off: bool = False) -> bool:
+        # 离开路网的直线(``p`` 是起点或终点,``q`` 是路上那一头;直接走时两头都在路网外):
+        # 不许比路网外那头更靠近那个点(站在那附近的,只许往外走)
+        def ok(z: tuple[float, float]) -> bool:
+            lim = min(AVOID_R_M, math.dist(p, z), math.dist(q, z) if q_off else AVOID_R_M)
+            return _seg_dist(z, p, q) >= lim - 1e-6
+        return all(ok(z) for z in spots)
+
+    if skip:
+        net = RouteNet(net.map_id, net.map_version, net.revision, net.nodes,
+                       tuple(e for e in net.edges if edge_key(*e) not in skip))
     if not net.nodes or not net.edges:
         return []
     by = {n.id: n for n in net.nodes}
@@ -158,7 +207,7 @@ def route(net: RouteNet, start: tuple[float, float],
         for tag, p, book in (("s", start, enter), ("g", goal, leave)):
             q = _proj(p, by[a], by[b])
             d = math.dist(p, q)
-            if d > ENTRY_MAX_M:
+            if d > ENTRY_MAX_M or not hop_ok(p, q):
                 continue
             v = f"\x00{tag}{k}"
             pos[v], adj[v] = q, []
@@ -170,7 +219,9 @@ def route(net: RouteNet, start: tuple[float, float],
             link(here[0], here[1])           # 起点、终点对着同一条路:沿这条路直接过去
     if not enter or not leave:
         return []
-    best, best_end = math.dist(start, goal) * OFF_NET_FACTOR, None
+    # 直接走(不上路网)也按直线 × 系数;直线穿过暂时别靠近的点就不算这条
+    best = math.dist(start, goal) * OFF_NET_FACTOR if hop_ok(start, goal, True) else math.inf
+    best_end = None
     dist: dict[str, float] = dict(enter)
     prev: dict[str, str | None] = dict.fromkeys(enter)
     heap = [(d, v) for v, d in enter.items()]
