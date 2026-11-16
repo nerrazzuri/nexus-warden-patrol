@@ -60,9 +60,10 @@ from nexwar_contract.errors import ContractError
 
 #: 2(W47 外审 R7):``cmd`` 带 ``goal_id``;3(复查第三轮 P4):``cmd`` 带 ``src``;
 #: 4(W48):``goal`` 可带 ``via``;5(导航 V1 第 2 节):``plan`` / ``plan_result``;
-#: 6(外审 11-14):``goal`` 可带 ``path`` / ``controller``。
+#: 6(外审 11-14):``goal`` 可带 ``path`` / ``controller``;7(仿真 11-16):``map`` 可带 ``clear``
+#: (11-05 起代理就带着发,协议没加,转接节点一直丢掉地图、Nav2 从没就绪)。
 #: 两头同一个发布包里,对不上握手就拒(代理退回自己的规划)。
-PROTO = 6
+PROTO = 7
 #: ``cmd.src``:控制器 / 脱困动作。
 CMD_SRCS = ("ctl", "beh")
 #: 途经点最多几个(路网最多 500 个点)。
@@ -78,7 +79,7 @@ GOAL_STATES = ("accepted", "succeeded", "aborted", "canceled", "rejected")
 FIELDS: dict[str, tuple[set[str], set[str]]] = {
     # 类型: (必须的, 可选的)
     "hello": ({"proto"}, {"name", "version"}),
-    "map": ({"req", "map_id", "map_version", "dir"}, {"nogo", "speed"}),
+    "map": ({"req", "map_id", "map_version", "dir"}, {"nogo", "speed", "clear"}),
     "tick": ({"t_ms", "odom", "vel"}, {"map_odom", "speed"}),
     "grid": ({"t_ms", "pose", "res", "size", "occ", "known"}, set()),
     "goal": ({"goal_id", "x", "y", "yaw"}, {"via", "path", "controller"}),
@@ -156,6 +157,15 @@ def check(msg: dict[str, Any]) -> dict[str, Any]:
             _poly(z["poly"], f"speed[{i}]")
             if _num(z["mps"], f"speed[{i}].mps") <= 0:
                 raise ContractError("Nav2 转接:限速要是正数")
+        clear = msg.get("clear", [])
+        if not isinstance(clear, list) or len(clear) > 64:
+            raise ContractError("Nav2 转接:clear 要是列表(最多 64 项)")
+        for i, c in enumerate(clear):
+            # 机器人站在这里:[x, y, yaw, 半长, 半宽]
+            if not isinstance(c, list) or len(c) != 5:
+                raise ContractError(f"Nav2 转接:clear[{i}] 要是 [x, y, yaw, 半长, 半宽]")
+            for j, v in enumerate(c):
+                _num(v, f"clear[{i}][{j}]")
     elif t == "tick":
         _int(msg["t_ms"], "t_ms")
         _triple(msg["odom"], "odom")

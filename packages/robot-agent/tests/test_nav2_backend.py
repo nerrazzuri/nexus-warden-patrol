@@ -161,6 +161,9 @@ class 假转接:
         return self.now
 
     def send(self, m):
+        # 仿真 11-16:代理发的每一条都按协议过一遍(跟真转接节点一样;11-05 起地图带 clear、协议没加,
+        # 真转接节点一直丢掉地图、Nav2 从没就绪 —— 假转接什么都收,测不出来)
+        parse(json.dumps(m).encode(), allowed=FROM_AGENT)
         self.sent.append(m)
         if m["type"] == "goal" and getattr(self, "auto_plan", True):
             # 真 Nav2 收下目标就规划出路线(转接节点按目标号报);测 P1 的那条自己管
