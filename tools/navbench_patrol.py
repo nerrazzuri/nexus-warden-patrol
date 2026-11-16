@@ -60,6 +60,8 @@ CURB_ROLL_RAD = math.radians(6.0)
 TICK = 0.1
 #: ``--urgent``:整趟按紧急走法(两种走法,用户 11-09)。
 URGENT = {"on": False}
+#: ``--route-net``:W78 自动路网(按走过的路生成,沿路网走、走不通换路)。
+ROUTE_NET = {"on": False}
 
 
 # ------------------------------------------------------------------ 几何
@@ -279,6 +281,34 @@ async def run_case(case: dict[str, Any], *, sim_cap_s: float) -> dict[str, Any]:
                 "zones": [{"id": z.get("id", f"z{i}"), "kind": z.get("kind", "nogo"),
                            "polygon": [[p[0] + ox, p[1] + oy] for p in z["polygon"]]}
                           for i, z in enumerate(case["zones"])]}))
+        net_info: dict[str, Any] = {}
+        if ROUTE_NET["on"]:
+            # W78 自动路网:Gazebo 用例没有建图轨迹 —— 按「起点 → 各个点 → 回起点」用规划器走一趟
+            # (人走得过的地方:半径 0.30 m)当建图轨迹,生成路网
+            from nexwar_contract.planning.costmap import from_map_dir, load_floor
+            from nexwar_contract.routenet_gen import generate
+            cm = from_map_dir(d, robot_radius_m=0.30)
+            pl = Planner(in_process=True)
+            stops = [(start.position.x, start.position.y)] + \
+                [(g[0] + ox, g[1] + oy) for g in case["goals"]] + [(start.position.x,
+                                                                    start.position.y)]
+            walk: list[tuple[float, float]] = []
+            for a_, b_ in zip(stops, stops[1:], strict=False):
+                try:
+                    leg = await pl.plan(cm, a_, b_)
+                    walk += [tuple(p_) for p_ in leg.points]
+                except Exception:  # noqa: BLE001 —— 走不到的那段没有轨迹
+                    net_info["walk_gaps"] = net_info.get("walk_gaps", 0) + 1
+            free, res_, origin_ = load_floor(d)
+            net = generate(free, res_, origin_, [walk] if len(walk) >= 2 else [],
+                           map_id="m", map_version="")
+            nav.set_route_net(net if net.nodes else None)
+            net_info.update(nodes=len(net.nodes), edges=len(net.edges),
+                            length_m=round(net.length_m(), 1), net=net.to_wire(),
+                            walk=[[round(x, 3), round(y, 3)] for x, y in walk])
+            if os.environ.get("NAVPATROL_KEEP_MAP"):
+                import shutil
+                shutil.copytree(d, Path(os.environ["NAVPATROL_KEEP_MAP"]), dirs_exist_ok=True)
         await nav.connect()
         r.teleport(start.position.x, start.position.y, syaw)
         per = 假感知(world, rear=True, cone=True)
@@ -496,7 +526,7 @@ async def run_case(case: dict[str, Any], *, sim_cap_s: float) -> dict[str, Any]:
         return {
             "scenario": case["scenario"], "family": case.get("family"), "seed": case["seed"],
             "width_m": case.get("width_m"), "expect": case.get("expect", "arrive"),
-            "oracle": case.get("oracle"),
+            "oracle": case.get("oracle"), "route_net": net_info,
             "engine_state": str(parts.engine.state.value if hasattr(parts.engine.state, "value")
                                 else parts.engine.state),
             "engine_reason": (parts.engine.snapshot.reason or "")[:300]
@@ -642,6 +672,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--shard", default="1/1", help="第 i 份 / 共 n 份(并行用)")
     p.add_argument("--sim-cap-s", type=float, default=900.0, help="一趟仿真最多多少秒")
     p.add_argument("--urgent", action="store_true", help="整趟按紧急走法(不限巡逻速度、不查路线)")
+    p.add_argument("--route-net", action="store_true", help="W78 自动路网")
     p.add_argument("--make-extra", action="store_true",
                    help="只生成台阶边、禁行区两类场景到 --out(不跑)")
     a = p.parse_args(argv)
@@ -649,6 +680,7 @@ def main(argv: list[str] | None = None) -> int:
         print(make_extra(a.out), "个用例")
         return 0
     URGENT["on"] = a.urgent
+    ROUTE_NET["on"] = a.route_net
     import logging
     logging.disable(logging.WARNING)
     if not a.search:
