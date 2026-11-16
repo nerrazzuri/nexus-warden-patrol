@@ -69,7 +69,7 @@ GOAL_STATES = ("accepted", "succeeded", "aborted", "canceled", "rejected")
 FIELDS: dict[str, tuple[set[str], set[str]]] = {
     # 类型: (必须的, 可选的)
     "hello": ({"proto"}, {"name", "version"}),
-    "map": ({"req", "map_id", "map_version", "dir"}, {"nogo", "speed"}),
+    "map": ({"req", "map_id", "map_version", "dir"}, {"nogo", "speed", "clear"}),
     "tick": ({"t_ms", "odom", "vel"}, {"map_odom", "speed"}),
     "grid": ({"t_ms", "pose", "res", "size", "occ", "known"}, set()),
     "goal": ({"goal_id", "x", "y", "yaw"}, {"via"}),
