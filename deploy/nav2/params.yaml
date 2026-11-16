@@ -404,10 +404,12 @@ global_costmap:
       static_layer:
         plugin: nav2_costmap_2d::StaticLayer
         map_subscribe_transient_local: true
+      # 11-16:离墙代价铺满整条通道(原来离墙 0.6 m 外就是 0、陡降),规划的路走在通道中间、
+      # 不贴内角切门口 / 货架口;只改全局规划,局部控制器、守卫、查路线的底线都不动
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.6
+        cost_scaling_factor: 2.0
+        inflation_radius: 1.2
       always_send_full_costmap: true
       footprint: '[[0.515, 0.29], [0.515, -0.29], [-0.515, -0.29], [-0.515, 0.29]]'
       transform_tolerance: 0.5
@@ -429,7 +431,7 @@ planner_server:
       reverse_penalty: 2.0
       change_penalty: 0.05
       non_straight_penalty: 1.05
-      cost_penalty: 2.0
+      cost_penalty: 3.0
       rotation_penalty: 5.0
       retrospective_penalty: 0.015
       lattice_filepath: /opt/ros/humble/share/nav2_smac_planner/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json
