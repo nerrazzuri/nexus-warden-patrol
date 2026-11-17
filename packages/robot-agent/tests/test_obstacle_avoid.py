@@ -1493,6 +1493,44 @@ def test_封住_瘦人每帧只露3格_一直在走_也封不住():
     assert unk == [0]
 
 
+def _闭环_站着(person=None, flick=True, until=16.0):
+    """栅格世界闭环(C40221 实测视野:前后锥形、两侧盲带):2 s 从 (1, 4) 走到 (3, 4) 停下(两侧
+    走过来时在前面看过),之后站着每 0.1 s 一帧。前方 1.2 m 一把椅子腿时有时无(墙边那种闪);
+    ``person`` = (边长, 开始走的时刻):从左前方 (4.8, 5.0) 走到左侧盲带 (3.0, 4.65) 站住。
+    回 ``until`` 时刻原地转守卫放不放行。"""
+    w = 世界(walls=[(0.0, 2.9, 12.0, 3.0)])                     # 右边 1.1 m 一堵墙
+    t = [0.0]
+    v = ObstacleView(monotonic=lambda: t[0], latency_s=0.0, band_policy="sealed")
+    see = 假感知(w, rear=True, cone=True)
+    for k in range(21):                                        # 走过来
+        t[0] = k / 10 - 2.0
+        v.note_odom(1.0 + k * 0.1, 4.0, 0.0)
+        v.on_grid(see.grid(1.0 + k * 0.1, 4.0, 0.0))
+    for k in range(1, int(until * 10) + 1):
+        t[0] = k / 10
+        if flick and k % 3 == 0:
+            w.dyn["leg"] = (4.2, 3.95, 4.3, 4.05)
+        else:
+            w.dyn.pop("leg", None)
+        if person is not None and t[0] >= person[1]:
+            f = min(1.0, (t[0] - person[1]) / 3.0)              # 3 s 走到,约 0.7 m/s
+            px, py = 4.8 + (3.0 - 4.8) * f, 5.0 + (4.65 - 5.0) * f
+            h = person[0] / 2
+            w.dyn["p"] = (px - h, py - h, px + h, py + h)
+        v.note_odom(3.0, 4.0, 0.0)
+        v.on_grid(see.grid(3.0, 4.0, 0.0))
+    return ObstacleGuard().check(0.0, 0.5, 0.0, v, (3.0, 4.0, 0.0)).ok
+
+
+def test_封住_闭环_只有椅子腿闪_站16秒也放原地转():
+    assert _闭环_站着()
+
+
+@pytest.mark.parametrize("size", [0.45, 0.25])
+def test_封住_闭环_人从前面走进侧面盲带站住_原地转要停(size):
+    assert not _闭环_站着(person=(size, 4.0))
+
+
 def test_封住_封不住以后_后来的帧不能替以前作保():
     """被打破的那一刻起重新封,但不往回认 —— 打破以前那份「空」的记忆说不清了。"""
     t, v, front = _封住视野()
