@@ -54,6 +54,10 @@ REC_FREE_S = 15.0
 BAND_POLICIES = ("strict", "legacy", "sealed")
 #: 「封住」看机器人周围多大一圈(米)。
 SEAL_R = 2.0
+#: 封住以来看得见的地方**累计**变过不超过这么多格不算打破(用户 11-18 同意,W1 仿真:没人的时候
+#: 打破封住的一大半只变了 1–3 格,墙边、视野边上同几格来回闪)。按累计算 —— 人一走动变过的格子
+#: 就越积越多(0.2 m 见方的人挪一步就超),同几格来回闪不涨。
+SEAL_TOL_CELLS = 3
 MEMORY_STILL_M = 0.15
 FRESH_S = 0.3
 LOST_S = 2.0
@@ -144,6 +148,7 @@ class ObstacleView:
     _seal_ref: Any = None
     _seal_at: float = math.inf
     _seal_back: float = 0.0
+    _seal_dirty: set[tuple[int, int]] = field(default_factory=set)
     #: 外审 11-14 采集时刻:最近一帧估的「采集 → 收到」(秒)、帧龄可不可信(没有帧头时刻、刚重新估钟
     #: 的不可信:照固定延迟算)。
     delay_s: float = 0.0
@@ -243,14 +248,19 @@ class ObstacleView:
             self.frames.pop()
 
     def _seal_note(self, f: Any) -> None:
-        """``sealed``:新的一帧跟参考帧比。挪了窝 → 从这儿重新封、往回认 memory_s;看得见的变了 →
-        从这儿重新封、不往回认。"""
+        """``sealed``:新的一帧跟参考帧比。挪了窝 → 从这儿重新封、往回认 memory_s;看得见的变了、
+        封住以来累计变过的超过 :data:`SEAL_TOL_CELLS` 格 → 从这儿重新封、不往回认。"""
         ref = self._seal_ref
         if ref is None or math.hypot(f.pose[0] - ref.pose[0],
                                      f.pose[1] - ref.pose[1]) > MEMORY_STILL_M:
             self._seal_ref, self._seal_at, self._seal_back = f, f.at, self.memory_s
-        elif _seal_changed(ref, f) or _seal_changed(f, ref):
+            self._seal_dirty = set()
+            return
+        for x, y in np.r_[_seal_diff(ref, f), _seal_diff(f, ref)]:
+            self._seal_dirty.add((math.floor(x / f.res), math.floor(y / f.res)))
+        if len(self._seal_dirty) > SEAL_TOL_CELLS:
             self._seal_ref, self._seal_at, self._seal_back = f, f.at, 0.0
+            self._seal_dirty = set()
 
     def on_wall(self, w: Any) -> None:
         """感知发来一份墙那一层(W41 全局重定位)。"""
@@ -634,16 +644,15 @@ def _dilate(m: Any) -> Any:
     return e
 
 
-def _seal_changed(a: Any, b: Any) -> bool:
+def _seal_diff(a: Any, b: Any) -> Any:
     """``b`` 里机器人 :data:`SEAL_R` 以内的「挡」,在 ``a`` 里同一处(按两帧的位姿换过去)看得见、
-    是空的、一格以内也没有挡 → 变了。两个方向各查一次:冒出新东西、原来的东西没了。"""
+    是空的、一格以内也没有挡 → 变了;回这些格子的世界坐标(N×2)。两个方向各查一次:冒出新东西、
+    原来的东西没了。"""
     n = b.size
     c = (np.arange(n) - n / 2 + 0.5) * b.res
     lx = np.broadcast_to(c[:, None], (n, n)).ravel()
     ly = np.broadcast_to(c[None, :], (n, n)).ravel()
     sel = (b.occ == 1) & (np.hypot(lx, ly) <= SEAL_R)
-    if not sel.any():
-        return False
     lx, ly = lx[sel], ly[sel]
     cb, sb = math.cos(b.pose[2]), math.sin(b.pose[2])
     wx, wy = b.pose[0] + cb * lx - sb * ly, b.pose[1] + sb * lx + cb * ly
@@ -654,11 +663,10 @@ def _seal_changed(a: Any, b: Any) -> bool:
     r = np.floor(ax / a.res + m / 2).astype(int)
     k = np.floor(ay / a.res + m / 2).astype(int)
     inb = (r >= 0) & (r < m) & (k >= 0) & (k < m)
-    if not inb.any():
-        return False
-    idx = r[inb] * m + k[inb]
+    idx = np.where(inb, r * m + k, 0)
     near = _dilate(a.occ.reshape(m, m).astype(bool)).ravel()
-    return bool(((a.known[idx] == 1) & ~near[idx]).any())
+    bad = inb & (a.known[idx] == 1) & ~near[idx]
+    return np.c_[wx[bad], wy[bad]]
 
 
 def _nearest(hits: tuple[tuple[float, float], ...]) -> str:
