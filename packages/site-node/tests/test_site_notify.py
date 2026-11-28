@@ -704,3 +704,71 @@ def test_外审1_1_第14轮_2_邮件不查本机名(monkeypatch):
     assert s.local_hostname and s.local_hostname == notify._local_name()
     s.close()
     srv.close()
+
+
+def _握手不回(conn, 先说=None):
+    """收了 ClientHello 就不回(TLS 握手卡着)。"""
+    import time as _t
+    if 先说:
+        先说(conn)
+    conn.recv(4096)
+    _t.sleep(3)
+
+
+def _建连慢(monkeypatch):
+    """建连花掉大半预算(0.45 秒)。"""
+    import socket as _s
+    import time as _t
+    real_sock = _s.socket
+
+    class 建连慢(real_sock):
+        def connect(self, sa):
+            _t.sleep(0.45)
+            return super().connect(sa)
+    monkeypatch.setattr(_s, "socket", 建连慢)
+
+
+def test_外审1_1_第15轮_1_HTTPS建连花了大半_握手只用剩下的时间(monkeypatch):
+    import time as _t
+    _建连慢(monkeypatch)
+    srv, port = _慢服务器(_握手不回)
+    t0 = _t.monotonic()
+    with pytest.raises(SendError, match="时间用完"):
+        notify._post_json(f"https://127.0.0.1:{port}/hook", {"a": 1}, timeout=5,
+                          deadline=_t.monotonic() + 0.6)
+    assert _t.monotonic() - t0 < 0.85
+    srv.close()
+
+
+def test_外审1_1_第15轮_1_SMTP_SSL建连花了大半_握手只用剩下的时间(monkeypatch):
+    import ssl
+    import time as _t
+    _建连慢(monkeypatch)
+    srv, port = _慢服务器(_握手不回)
+    t0 = _t.monotonic()
+    with pytest.raises(OSError):
+        notify._SMTP_SSL("127.0.0.1", port, timeout=5, context=ssl.create_default_context(),
+                         deadline=_t.monotonic() + 0.6)
+    assert _t.monotonic() - t0 < 0.85
+    srv.close()
+
+
+def test_外审1_1_第15轮_1_STARTTLS回复慢_握手只用剩下的时间():
+    import ssl
+    import time as _t
+
+    def 先谈(conn):
+        conn.sendall(b"220 hi\r\n")
+        conn.recv(4096)
+        conn.sendall(b"250-hi\r\n250 STARTTLS\r\n")
+        conn.recv(4096)
+        _t.sleep(0.35)                                     # STARTTLS 的回复慢,花掉大半预算
+        conn.sendall(b"220 go\r\n")
+    srv, port = _慢服务器(lambda c: _握手不回(c, 先谈))
+    t0 = _t.monotonic()
+    s = notify._SMTP("127.0.0.1", port, timeout=5, deadline=_t.monotonic() + 0.6)
+    with pytest.raises((OSError, notify.smtplib.SMTPException)):
+        s.starttls(context=ssl.create_default_context())
+    assert _t.monotonic() - t0 < 0.85
+    s.close()
+    srv.close()

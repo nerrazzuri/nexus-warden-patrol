@@ -270,6 +270,46 @@ def _connect(host: str, port: int, deadline: float | None, timeout: Any,
     raise TimeoutError(f"连 {host}:{port} 超时(这一拍时间用完)") from last
 
 
+def _tls_wrap(ctx: Any, sock: socket.socket, dog: _Watchdog, **kw: Any) -> Any:
+    """外审 1.1 第 15 轮 #1:TLS 握手也按这一拍的截止时间。包的时候先不握手(包好的 ``SSLSocket``
+    先交给看门狗,原来的套接字包完就脱开了、掐它没用),再按**那一刻**剩下的时间握手;到点看门狗掐断。
+    证书校验、SNI 照旧(``server_hostname`` 原样传)。"""
+    dl = dog.deadline
+    if dl is None:
+        return ctx.wrap_socket(sock, **kw)
+    old = sock.gettimeout()
+    kw["do_handshake_on_connect"] = False
+    ssock = ctx.wrap_socket(sock, **kw)
+    try:
+        dog.watch(SimpleNamespace(sock=ssock))
+        left = dl - time.monotonic()
+        if left <= 0 or dog.fired:
+            raise TimeoutError("TLS 握手没时间了(这一拍时间用完)")
+        ssock.settimeout(left if old is None else min(old, left))
+        ssock.do_handshake()
+        dog.check()
+        ssock.settimeout(old)
+    except BaseException:
+        ssock.close()
+        raise
+    return ssock
+
+
+class _DogCtx:
+    """把 ``SSLContext.wrap_socket`` 换成 :func:`_tls_wrap`(http.client、smtplib 的 STARTTLS 自己调
+    ``wrap_socket``),其余照原样转给原来的 context。"""
+
+    def __init__(self, ctx: Any, dog: _Watchdog) -> None:
+        self._ctx = ctx
+        self._dog = dog
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._ctx, name)
+
+    def wrap_socket(self, sock: socket.socket, **kw: Any) -> Any:
+        return _tls_wrap(self._ctx, sock, self._dog, **kw)
+
+
 def _local_name() -> str:
     """外审 1.1 第 14 轮 #2:SMTP 的 EHLO 名字。不给的话标准库要 ``getfqdn()`` 查本机名(DNS,掐不断、
     不受截止时间管)。``gethostname()`` 只读本机配置、不查 DNS;拿不到就用 ``localhost``。"""
@@ -289,6 +329,9 @@ def _dog_conn(base: type, dog: _Watchdog) -> Callable[..., Any]:
             def create(addr: Any, timeout: Any = None, source_address: Any = None) -> Any:
                 return _connect(addr[0], addr[1], dog.deadline, timeout, source_address)
             self._create_connection = create
+            ctx = getattr(self, "_context", None)
+            if ctx is not None and dog.deadline is not None and not isinstance(ctx, _DogCtx):
+                self._context = _DogCtx(ctx, dog)          # 第 15 轮 #1:HTTPS 握手也按截止
             super().connect()
             # 第 8 轮 #1:urllib 拿到回头以后把连接上的 sock 清掉,正文从响应文件接着读 ——
             # 看门狗另外记住这个套接字本身(HTTPS 是包了 TLS 的那个),读正文时到点也掐得到
@@ -384,9 +427,18 @@ class _DeadlineSMTP:
             return super()._get_socket(host, port, timeout)  # type: ignore[misc]
         sock = _connect(host, port, self._deadline, timeout,
                         getattr(self, "source_address", None))
-        if isinstance(self, smtplib.SMTP_SSL):
-            sock = self.context.wrap_socket(sock, server_hostname=self._host)
+        if isinstance(self, smtplib.SMTP_SSL):          # 第 15 轮 #1:握手也按截止
+            assert self._dog is not None
+            sock = _tls_wrap(self.context, sock, self._dog, server_hostname=self._host)
         return sock
+
+    def starttls(self, *a: Any, **kw: Any) -> Any:
+        # 第 15 轮 #1:STARTTLS 的握手也按截止(标准库自己调 context.wrap_socket)
+        if self._deadline is None or self._dog is None or a:
+            return super().starttls(*a, **kw)  # type: ignore[misc]
+        self._left()
+        ctx = kw.pop("context", None) or ssl.create_default_context()
+        return super().starttls(context=_DogCtx(ctx, self._dog), **kw)  # type: ignore[misc]
 
     def send(self, s: Any) -> None:
         self._left()
