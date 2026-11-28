@@ -42,6 +42,9 @@ CONFIRM_N = 2
 CLEAR_N = 3
 FAIL_N = 6
 TIMEOUT_S = 4.0
+#: 外审 1.1 第 16 轮 #1:问一次(查域名、建连、Digest 两个来回、读正文)整个最多等多久。
+#: 套接字超时只管每一次读,对方一点一点慢慢回拦不住;到点算这一次问不到(计进失败次数)。
+READ_S = 6.0
 #: HIKMICRO / 海康热像:第 2 路(热像通道)第 1 条测温规则的温度。实物到了核对。
 DEFAULT_PATH = "/ISAPI/Thermal/channels/2/thermometry/1/rulesTemperatureInfo?format=json"
 _MAX_KEY = re.compile(r"max_?temp(erature)?", re.I)
@@ -105,8 +108,25 @@ def isapi_reader(rtsp_url: str, *, path: str = DEFAULT_PATH, port: int = 80,
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             raise ThermoError(f"连不上热像:{getattr(exc, 'reason', exc)}") from exc
 
+    # 外审 1.1 第 16 轮 #1:读的线程掐不断 —— 到 READ_S 不等了、算问不到;上一次的还没回完的,
+    # 这一次直接算问不到(不另起线程),所以卡着的线程最多一个
+    busy: list[asyncio.Future[float] | None] = [None]
+
+    def _drop(f: asyncio.Future[float]) -> None:
+        if not f.cancelled():
+            f.exception()                             # 到点不等了的那次:结果、错误都不要了
+
     async def read() -> float:
-        return await asyncio.to_thread(once)
+        f = busy[0]
+        if f is not None and not f.done():
+            raise ThermoError("热像上一次还没回完(回得太慢)")
+        f = asyncio.ensure_future(asyncio.to_thread(once))
+        f.add_done_callback(_drop)
+        busy[0] = f
+        try:
+            return await asyncio.wait_for(asyncio.shield(f), READ_S)
+        except asyncio.TimeoutError:
+            raise ThermoError(f"热像 {READ_S:g} 秒还没回完(回得太慢)") from None
     return read
 
 

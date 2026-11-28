@@ -654,3 +654,59 @@ def test_外审1_1_第11轮_1_报警排满了不丢(核, monkeypatch):
     _t.sleep(0.1)
     assert fired.count("dev-pir-b") == 1, "交上去了就不再重交"
     rx.stop()
+
+
+def test_外审1_1_第16轮_2_modbus一个字节一个字节慢慢回_整次有截止(monkeypatch):
+    import time as _t
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def serve():
+        c, _ = srv.accept()
+        req = c.recv(12)
+        tid, _p, _l, unit, _fc, _s, _n = struct.unpack(">HHHBBHH", req)
+        msg = struct.pack(">HHHBBB", tid, 0, 5, unit, 2, 2) + bytes([0b1, 0])
+        try:
+            for b in msg:                                 # 每个字节都在单次超时以内到
+                c.sendall(bytes([b]))
+                _t.sleep(0.15)
+        except OSError:
+            pass
+        c.close()
+    monkeypatch.setattr(alarm_in, "TXN_S", 0.5, raising=False)
+    th = threading.Thread(target=serve)
+    th.start()
+    t0 = _t.monotonic()
+    with pytest.raises(OSError, match="没回完"):
+        read_inputs("127.0.0.1", port, 1, 10, timeout=0.4)
+    assert _t.monotonic() - t0 < 0.9
+    th.join()
+    srv.close()
+
+
+def test_外审1_1_第16轮_2_读了一分钟还没回完_也报输入断了(核):
+    import threading as _th
+    t = 核
+    gate = _th.Event()
+
+    def 卡着(host, port, unit, n):
+        gate.wait(10)
+        raise OSError("timed out")
+    t.rx._read = 卡着
+    t.rx.alerts = t.alerts
+    _门磁(t, "pir-s", link={"via": "modbus", "host": "10.0.0.7", "port": 502, "unit": 1,
+                          "input": 0, "nc": False})
+    try:
+        t.rx.poll_once()
+        assert not _开着(t, "alarm_input_lost")
+        t.clock.advance(30)
+        t.rx.poll_once()
+        assert not _开着(t, "alarm_input_lost"), "不到一分钟不报"
+        t.clock.advance(31)
+        t.rx.poll_once()
+        assert _开着(t, "alarm_input_lost") and "还没回完" in t.rx.status["pir-s"]["error"]
+    finally:
+        gate.set()
+        t.rx.stop()

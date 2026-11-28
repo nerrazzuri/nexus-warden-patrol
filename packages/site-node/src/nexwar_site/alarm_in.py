@@ -43,6 +43,9 @@ POLL_S = 0.5
 #: IO 模块连着多久读不到报 P2(毫秒)。
 LOST_MS = 60_000
 TIMEOUT_S = 2.0
+#: 外审 1.1 第 16 轮 #2:读一次(建连、发、收齐回包)整个最多多久。``TIMEOUT_S`` 只管每一次读,
+#: 模块一个字节一个字节慢慢回拦不住;到点当读不到。
+TXN_S = 4.0
 #: 外审 1.1 第 8 轮 #2:几个 IO 模块一起读(各读各的,掉线模块的超时不拖慢正常模块),最多几个。
 MAX_IO_PARALLEL = 32
 #: 外审 1.1 第 9 轮 #1:报警交给后台一条一条派(派单要等机器人回执,
@@ -172,16 +175,19 @@ def parse_sia(raw: bytes) -> tuple[bytes, list[tuple[str, int | None, str]]]:
 
 def read_inputs(host: str, port: int, unit: int, count: int, *,
                 timeout: float = TIMEOUT_S) -> list[bool]:
-    """读 0..count-1 号离散输入(功能码 02)。读不到抛 ``OSError``。"""
+    """读 0..count-1 号离散输入(功能码 02)。读不到抛 ``OSError``;
+    整次超过 :data:`TXN_S` 也算读不到。"""
     tid = int(time.monotonic() * 1000) & 0xFFFF
     req = struct.pack(">HHHBBHH", tid, 0, 6, unit, 2, 0, count)
-    with socket.create_connection((host, port), timeout=timeout) as s:
+    dl = time.monotonic() + TXN_S
+    with socket.create_connection((host, port), timeout=min(timeout, TXN_S)) as s:
+        _left(s, dl, timeout)
         s.sendall(req)
-        head = _recv(s, 7)
+        head = _recv(s, 7, dl, timeout)
         _tid, proto, length, _unit = struct.unpack(">HHHB", head)
         if proto != 0 or not 2 <= length <= 260:
             raise OSError("IO 模块回的不是 Modbus TCP")
-        pdu = _recv(s, length - 1)
+        pdu = _recv(s, length - 1, dl, timeout)
     if pdu[0] & 0x80:
         raise OSError(f"IO 模块回异常码 {pdu[1] if len(pdu) > 1 else '?'}")
     # 外审 1.1 第 7 轮 #2:回的字节要够盖住要读的那几路(短了当读坏了,不当场炸)
@@ -191,10 +197,22 @@ def read_inputs(host: str, port: int, unit: int, count: int, *,
     return [bool(bits[i // 8] >> (i % 8) & 1) for i in range(count)]
 
 
-def _recv(s: socket.socket, n: int) -> bytes:
+def _left(s: socket.socket, dl: float, timeout: float) -> None:
+    left = dl - time.monotonic()
+    if left <= 0:
+        raise OSError(f"IO 模块 {TXN_S:g} 秒还没回完(回得太慢)")
+    s.settimeout(min(timeout, left))
+
+
+def _recv(s: socket.socket, n: int, dl: float, timeout: float) -> bytes:
     out = b""
     while len(out) < n:
-        got = s.recv(n - len(out))
+        _left(s, dl, timeout)
+        try:
+            got = s.recv(n - len(out))
+        except TimeoutError:
+            _left(s, dl, timeout)                     # 是整次到点了:照「没回完」报
+            raise
         if not got:
             raise OSError("IO 模块断开了")
         out += got
@@ -233,6 +251,8 @@ class AlarmInputs:
         self._pool: ThreadPoolExecutor | None = None
         #: 外审 1.1 第 8 轮 #2:还在读的模块(掉线的等超时,不挡别的模块下一轮)
         self._inflight: dict[tuple[str, int, int], Future[list[bool]]] = {}
+        #: 外审 1.1 第 16 轮 #2:还在读的那次是什么时候开始的(毫秒)—— 一直没回完也算读不到
+        self._started: dict[tuple[str, int, int], int] = {}
 
     def _devices(self, via: str) -> list[dict[str, Any]]:
         import json
@@ -402,13 +422,25 @@ class AlarmInputs:
             if key not in self._inflight:
                 n = max(d["input"] for d in devs) + 1
                 self._inflight[key] = self._pool.submit(self._read, key[0], key[1], key[2], n)
+                self._started[key] = self._now()
         fresh = [f for k, f in self._inflight.items() if k in groups]
         if fresh:
             wait(fresh, timeout=POLL_S)                   # 没读完的(掉线等超时)下一拍再收
         for key in [k for k, f in self._inflight.items() if f.done()]:
             fut = self._inflight.pop(key)
+            self._started.pop(key, None)
             if key in groups:
                 self._apply(key, groups[key], fut)
+        # 外审 1.1 第 16 轮 #2:读了还没回完的,从开始读那一刻算 —— 一分钟都没读成一次就报输入断了
+        now = self._now()
+        for key in [k for k in self._inflight if k in groups]:
+            first = self._lost.get(key, self._started.get(key, now))
+            if now - first >= LOST_MS:
+                self._lost.setdefault(key, first)
+                why = f"读了 {(now - self._started.get(key, now)) // 1000} 秒还没回完"
+                for d in groups[key]:
+                    self.status.setdefault(d["id"], {})["error"] = why
+                self._raise_lost(key, why)
         known = {g for g in groups}
         for key in [k for k in self._lost if k not in known]:
             self._lost.pop(key, None)

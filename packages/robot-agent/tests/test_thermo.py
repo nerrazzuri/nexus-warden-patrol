@@ -148,3 +148,39 @@ async def test_外审1_1_第15条_中间问不到_连着从头数():
     assert ev == [], "断过一次:不算连着两次"
     await feed(200)
     assert ev[-1][1]["level"] == "fire"
+
+
+async def test_外审1_1_第16轮_1_热像一点一点慢慢回_到点算问不到_不另起线程(monkeypatch):
+    import time as _t
+    from http.server import ThreadingHTTPServer
+
+    from nexwar_agent import thermo
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "200")
+            self.end_headers()
+            try:
+                for _ in range(40):                       # 每次读都有字节到:套接字超时拦不住
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    _t.sleep(0.05)
+            except OSError:
+                pass
+
+        def log_message(self, *a):
+            pass
+    monkeypatch.setattr(thermo, "READ_S", 0.3, raising=False)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    read = isapi_reader("rtsp://admin:x@127.0.0.1:554/ch1", port=srv.server_port, path="/t")
+    t0 = _t.monotonic()
+    with pytest.raises(ThermoError, match="没回完"):
+        await read()
+    assert _t.monotonic() - t0 < 0.8, "整次问一下也有截止"
+    with pytest.raises(ThermoError, match="上一次还没回完"):
+        await read()
+    assert _t.monotonic() - t0 < 0.9, "上一次卡着:这次直接算问不到"
+    srv.shutdown()
+    srv.server_close()
