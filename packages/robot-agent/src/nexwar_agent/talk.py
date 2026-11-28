@@ -15,6 +15,8 @@ import asyncio
 import contextlib
 import logging
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -33,6 +35,10 @@ MAX_OUT_BYTES = int(MAX_PLAY_S * 48000 * 2 * 2) + 4096
 KEEP_BYTES = 64 * 1024 * 1024
 TIMEOUT_S = 20.0
 CONVERT_TIMEOUT_S = 20.0
+#: 外审 1.1 第 18 轮 #1:拉一段录音整个最多多久(秒);站点一点一点慢慢给也拦得住。
+FETCH_S = 60.0
+#: 拉录音的线程掐不断(喇叭准备到点不等了,线程还在):同时最多几个,满了的直接算拉不了。
+MAX_FETCH_HUNG = 2
 
 
 class TalkError(RuntimeError):
@@ -46,12 +52,22 @@ class TalkLink:
         self.ctx = ssl_context
         self.work = Path(work)
         self.ffmpeg = ffmpeg
+        self._slots = threading.BoundedSemaphore(MAX_FETCH_HUNG)
 
     def _get(self, tid: str) -> bytes:
         req = urllib.request.Request(f"{self.base}/talk/{tid}")
+        dl = time.monotonic() + FETCH_S
         try:
             with urllib.request.urlopen(req, context=self.ctx, timeout=TIMEOUT_S) as r:
-                data = r.read(MAX_BYTES + 1)
+                buf = bytearray()
+                while len(buf) <= MAX_BYTES:
+                    if time.monotonic() > dl:
+                        raise TalkError(f"拉录音超过 {FETCH_S:g} 秒还没拉完")
+                    chunk = r.read1(64 * 1024)
+                    if not chunk:
+                        break
+                    buf += chunk
+                data = bytes(buf)
         except urllib.error.HTTPError as exc:
             raise TalkError(f"站点不给这段录音(HTTP {exc.code})") from exc
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
@@ -81,7 +97,15 @@ class TalkLink:
         out = self.work / f"talk-{tid}.wav"
         if out.is_file():
             return out
-        raw = await asyncio.to_thread(self._get, tid)
+        if not self._slots.acquire(blocking=False):
+            raise TalkError("前面拉的录音还卡着,这段先不拉")
+
+        def get() -> bytes:
+            try:
+                return self._get(tid)
+            finally:
+                self._slots.release()
+        raw = await asyncio.to_thread(get)
         src = self.work / f"talk-{tid}.src"
         part = self.work / f"talk-{tid}.part.wav"      # 转成了才改名:半截的不当成放得了的
         src.write_bytes(raw)
@@ -104,6 +128,11 @@ class TalkLink:
                 with contextlib.suppress(Exception):
                     await proc.wait()
                 raise TalkError("录音转码超时") from exc
+            except asyncio.CancelledError:
+                # 外审 1.1 第 18 轮 #1:喇叭准备到点取消了:ffmpeg 一起停
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                raise
             if proc.returncode != 0 or not part.is_file():
                 raise TalkError("录音转码失败:" + (err or b"").decode("utf-8", "replace")[:150])
             if part.stat().st_size > MAX_OUT_BYTES:

@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from nexwar_contract.deter import MAX_S, OUTPUTS, parse_deter
@@ -242,7 +242,8 @@ class DeterDesk:
         t.add_done_callback(done)
 
     async def _talk_play(self, req: Any, gen: int, prep: float) -> None:
-        path = await self.talk.fetch(req.clip)
+        # 外审 1.1 第 18 轮 #1:下载、转码也算进准备的截止 —— 到点取消,报 failed、放开优先级
+        path = await self._by_prep(lambda: self.talk.fetch(req.clip), prep, "录音还没下完")
         if gen != self._speak_gen:
             # 下载期间有人关了喇叭、放了别的(可能优先级更高):这段不放了。检查和起播之间没有 await
             log.info("录音 %s 下完时已经被后来的喇叭指令取代,不放", req.clip)
@@ -269,28 +270,36 @@ class DeterDesk:
 
     async def _sound_by(self, clip: str, max_s: float, prep: float) -> None:
         """外审 1.1 第 13 轮 #1:HAL 起播(等功放、起播放器、连竞品主控)也算进准备的截止时间 ——
-        到点还没起来就取消、再叫一次关喇叭清掉可能半起来的,抛错(后台回调报 failed、放开优先级)。
+        到点还没起来就取消、再叫一次关喇叭清掉可能半起来的,抛错(后台回调报 failed、放开优先级)。"""
+        async def undo() -> None:
+            try:
+                await self.hal.sound("", 0)
+            except Exception:                        # 关不掉也照样报没放成
+                log.exception("准备超时后关喇叭没成")
+        await self._by_prep(lambda: self.hal.sound(clip, max_s), prep, "还没起播", undo)
+
+    async def _by_prep(self, make: Callable[[], Awaitable[Any]], prep: float, what: str,
+                       undo: Callable[[], Awaitable[None]] | None = None) -> Any:
+        """在准备截止(``prep``,单调钟)前做完 ``make()``;到点取消、(``undo``)收拾、抛错。
         按单调钟(``monotonic``)每 0.1 秒看一次,跟优先级用的是同一个钟。"""
         if self._mono() > prep:
-            raise RuntimeError(f"准备超过 {PREP_S:g} 秒还没起播,不放了")
-        t = asyncio.ensure_future(self.hal.sound(clip, max_s))
+            raise RuntimeError(f"准备超过 {PREP_S:g} 秒{what},不放了")
+        t = asyncio.ensure_future(make())
         while not t.done():
             try:
                 await asyncio.wait({t}, timeout=0.1)
             except asyncio.CancelledError:
-                t.cancel()                           # 自己被取消:起播也一起取消
+                t.cancel()                           # 自己被取消:里面的也一起取消
                 raise
             if not t.done() and self._mono() > prep:
                 t.cancel()
                 await asyncio.wait({t})              # 等它真退出(不往外抛它的取消)
                 if not t.cancelled() and t.exception() is not None:
-                    log.info("准备超时取消起播时它出错了: %s", t.exception())
-                try:
-                    await self.hal.sound("", 0)
-                except Exception:                    # 关不掉也照样报没放成
-                    log.exception("准备超时后关喇叭没成")
-                raise RuntimeError(f"准备超过 {PREP_S:g} 秒还没起播,不放了")
-        t.result()
+                    log.info("准备超时取消时它出错了: %s", t.exception())
+                if undo is not None:
+                    await undo()
+                raise RuntimeError(f"准备超过 {PREP_S:g} 秒{what},不放了")
+        return t.result()
 
     async def _listen(self, cmd: Command, req: Any) -> None:
         """1.1-4 听回话:录 ``max_s`` 秒、传回站点;成没成都记一条 ``deter`` 事件。"""

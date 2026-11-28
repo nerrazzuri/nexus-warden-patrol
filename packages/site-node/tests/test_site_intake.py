@@ -688,3 +688,21 @@ async def test_1_1_4_机器人从狗专用口拉按住说话的录音_转成48k�
     assert desk.get(want["id"])["state"] == "recorded"
     data, mime = desk.audio(want["id"])
     assert mime == "audio/wav" and data == _wav()
+
+
+def test_外审1_1_第18轮_2_回话没传完就断了_不收(站点, ca, tmp_path):
+    import socket
+    from urllib.parse import urlsplit
+
+    from nexwar_site.talk import TalkDesk
+    desk = TalkDesk(站点.db, tmp_path / "talk", now_ms=lambda: NOW)
+    站点.intake.talk = desk
+    want = desk.want_reply("A", "gina")
+    u = urlsplit(站点.intake.url)
+    raw = socket.create_connection((u.hostname, u.port), timeout=10)
+    c = _ctx(ca, ca.a).wrap_socket(raw, server_hostname=u.hostname)
+    c.sendall((f"POST /talk/{want['id']} HTTP/1.1\r\nHost: x\r\nContent-Type: audio/wav\r\n"
+               "Content-Length: 4000\r\n\r\n").encode() + _wav()[:1000])
+    c.close()                                             # 只传了四分之一就断
+    time.sleep(0.5)
+    assert desk.get(want["id"])["state"] != "recorded", "半截的回话不收"

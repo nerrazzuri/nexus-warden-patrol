@@ -989,3 +989,80 @@ async def test_外审1_1_第13轮_1_HAL起播卡着_也算准备截止(monkeypat
     stuck.set()
     await asyncio.sleep(0.05)
     assert hal.clips == [""], "取消掉的那次不会晚起播"
+
+
+async def test_外审1_1_第18轮_1_录音下载卡着_也算准备截止_到点放开优先级(monkeypatch, tmp_path):
+    """下载、转码也在准备截止里:到点取消下载、报 failed、放开优先级。"""
+    from nexwar_agent import deter
+    monkeypatch.setattr(deter, "SPEAK_ACK_S", 0.001)
+    clock = [0.0]
+    stuck = asyncio.Event()
+    cancelled = []
+
+    class 慢链路(_假链路):
+        async def fetch(self, clip):
+            try:
+                await stuck.wait()                         # 查域名卡着、站点一点一点慢慢给
+            except asyncio.CancelledError:
+                cancelled.append(clip)
+                raise
+            return await super().fetch(clip)
+    hal, ev = _有回调的喇叭(), []
+    desk = deter.DeterDesk(hal, emit=lambda k, d: ev.append((k, d)), monotonic=lambda: clock[0])
+    desk.talk = 慢链路(tmp_path)
+    assert await desk.handle(_喇叭命令("talk:0123456789abcdef", 60, "a")) == ""
+    await asyncio.sleep(0.05)
+    assert desk.playing() is not None, "下载期间占着"
+    clock[0] = deter.PREP_S + 1
+    for _ in range(30):
+        await asyncio.sleep(0.05)
+        if any(d.get("ended") == "failed" for _, d in ev):
+            break
+    assert any(d.get("ended") == "failed" and "没下完" in d.get("reason", "") for _, d in ev), ev
+    assert cancelled == ["talk:0123456789abcdef"], "到点取消下载"
+    assert desk.playing() is None, "放开优先级"
+    stuck.set()
+    await asyncio.sleep(0.05)
+    assert hal.clips == [], "取消掉的那段不会晚放"
+
+
+async def test_外审1_1_第18轮_1_站点一点一点慢慢给录音_整次有截止_卡着的线程有上限(
+        monkeypatch, tmp_path):
+    import threading
+    import time as _t
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from nexwar_agent import talk
+    from nexwar_agent.talk import TalkError, TalkLink
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            try:
+                for _ in range(40):                       # 每次读都有字节到:套接字超时拦不住
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    _t.sleep(0.05)
+            except OSError:
+                pass
+
+        def log_message(self, *a):
+            pass
+    monkeypatch.setattr(talk, "FETCH_S", 0.3)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    link = TalkLink(f"http://127.0.0.1:{srv.server_port}", None, tmp_path / "w")
+    t0 = _t.monotonic()
+    with pytest.raises(TalkError, match="没拉完"):
+        await link.fetch("talk:0123456789abcdef")
+    assert _t.monotonic() - t0 < 0.9, "整次拉一段也有截止"
+    for _ in range(talk.MAX_FETCH_HUNG):                  # 线程掐不断:占满名额
+        assert link._slots.acquire(blocking=False)
+    with pytest.raises(TalkError, match="卡着"):
+        await link.fetch("talk:fedcba9876543210")
+    for _ in range(talk.MAX_FETCH_HUNG):
+        link._slots.release()
+    srv.shutdown()
+    srv.server_close()

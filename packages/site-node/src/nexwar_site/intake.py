@@ -199,6 +199,9 @@ class _Handler(TlsHandlerMixin):
             self.close_connection = True
             return self._refuse(413, "回话太大")
         data = self.rfile.read(n)
+        if len(data) != n:                      # 外审 1.1 第 18 轮 #2:半截的回话不收
+            self.close_connection = True
+            return self._refuse(400, "回话没传完")
         if not self.site.talk.save_reply(robot, unquote(self.path[len("/talk/"):]), data):
             return self._refuse(404, "没有在等这段回话")
         self._reply(200, {"ok": True})

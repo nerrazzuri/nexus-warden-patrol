@@ -219,3 +219,23 @@ def test_外审1_1_第11条_听回话没成标失败_等太久也标失败(tmp_p
     now[0] += talk_mod.REPLY_TIMEOUT_MS + 1
     [_, x] = sorted(desk.list("A"), key=lambda r: r["id"] != a["id"])
     assert x["id"] == b["id"] and x["state"] == "failed" and "超时" in x["error"]
+
+
+def test_外审1_1_第18轮_2_录音没传完就断了_不存不派(站点):
+    import socket
+    from urllib.parse import urlsplit
+    s = 站点
+    _发能力(s)
+    gina = _登(s, "gina")
+    _能喊(s, gina)
+    u = urlsplit(s.api.url)
+    c = socket.create_connection((u.hostname, u.port), timeout=10)
+    c.sendall((f"POST /api/robots/A/talk HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {gina}\r\n"
+               "Content-Type: audio/mp4\r\nContent-Length: 4000\r\n\r\n").encode() + b"\0" * 2000)
+    c.shutdown(socket.SHUT_WR)                            # 只传了一半就断
+    got = b""
+    while chunk := c.recv(4096):
+        got += chunk
+    c.close()
+    assert got.startswith(b"HTTP/1.1 400"), got[:80]
+    assert s.talk.list("A") == [] and not s.dog.deter_on("speaker")

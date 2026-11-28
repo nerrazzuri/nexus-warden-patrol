@@ -4041,6 +4041,9 @@ class _Handler(TlsHandlerMixin):
             if n > MAX_BYTES:
                 raise HttpError(413, f"录音太长(最多 {MAX_SECONDS} 秒)")
             data = self._read(n)
+            if len(data) != n:                  # 外审 1.1 第 18 轮 #2:半截的不存、不派
+                self.close_connection = True
+                raise HttpError(400, "录音没传完(连接中途断了)")
             try:
                 clip = desk.save_out(robot_id, str(user), data,
                                      self.headers.get("Content-Type") or "")
