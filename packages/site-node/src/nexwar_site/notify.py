@@ -209,17 +209,20 @@ MAX_DNS_HUNG = 8
 _DNS_SLOTS = threading.BoundedSemaphore(MAX_DNS_HUNG)
 
 
-def _resolve(host: str, port: int, deadline: float) -> list[Any]:
+def _resolve(host: str, port: int, deadline: float,
+             slots: threading.BoundedSemaphore | None = None) -> list[Any]:
     """外审 1.1 第 13 轮 #2:查域名也算进这一拍的截止时间。``getaddrinfo`` 掐不断、那时还没有套接字给
     看门狗掐 —— 放到单独的线程里查,最多等到截止;到点没查到抛 ``TimeoutError``(算没发成)。
     卡着的线程最多 :data:`MAX_DNS_HUNG` 个,满了的直接算超时。
-    第 14 轮 #1:回**全部**地址(``getaddrinfo`` 的结果),建连时一个个试。"""
+    第 14 轮 #1:回**全部**地址(``getaddrinfo`` 的结果),建连时一个个试。
+    第 17 轮 #1:``slots`` 给别的模块(报警输入的 IO 模块)用自己的一份名额,不跟通知抢。"""
+    slots = slots if slots is not None else _DNS_SLOTS
     try:
         socket.inet_pton(socket.AF_INET6 if ":" in host else socket.AF_INET, host)
         return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)  # IP:不查 DNS
     except OSError:
         pass
-    if deadline - time.monotonic() <= 0 or not _DNS_SLOTS.acquire(blocking=False):
+    if deadline - time.monotonic() <= 0 or not slots.acquire(blocking=False):
         raise TimeoutError(f"查域名 {host} 没时间了(这一拍时间用完或查域名的都卡着)")
     box: dict[str, Any] = {}
     done = threading.Event()
@@ -230,7 +233,7 @@ def _resolve(host: str, port: int, deadline: float) -> list[Any]:
         except Exception as exc:                       # noqa: BLE001 - 交回调用的线程去报
             box["e"] = exc
         finally:
-            _DNS_SLOTS.release()
+            slots.release()
             done.set()
     threading.Thread(target=run, daemon=True, name="notify-dns").start()
     if not done.wait(max(0.0, deadline - time.monotonic())):
@@ -243,14 +246,15 @@ def _resolve(host: str, port: int, deadline: float) -> list[Any]:
 
 
 def _connect(host: str, port: int, deadline: float | None, timeout: Any,
-             source_address: Any = None) -> socket.socket:
+             source_address: Any = None, *,
+             slots: threading.BoundedSemaphore | None = None) -> socket.socket:
     """外审 1.1 第 14 轮 #1、#3:照 ``socket.create_connection`` 的做法建连 —— 查到的地址一个个试
     (第一个连不上接着试下一个),但每试一个都按**那一刻**剩下的时间限(不超过 ``timeout``);
     时间用完就停。没截止时间的照旧走标准库。"""
     if deadline is None:
         return socket.create_connection((host, port), timeout, source_address)
     last: BaseException | None = None
-    for af, kind, proto, _canon, sa in _resolve(host, port, deadline):
+    for af, kind, proto, _canon, sa in _resolve(host, port, deadline, slots):
         left = deadline - time.monotonic()
         if left <= 0:
             break

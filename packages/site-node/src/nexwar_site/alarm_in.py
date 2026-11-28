@@ -36,6 +36,8 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any
 
+from nexwar_site.notify import _connect
+
 log = logging.getLogger(__name__)
 
 VIAS = ("signed", "url", "sia", "modbus")
@@ -46,6 +48,9 @@ TIMEOUT_S = 2.0
 #: 外审 1.1 第 16 轮 #2:读一次(建连、发、收齐回包)整个最多多久。``TIMEOUT_S`` 只管每一次读,
 #: 模块一个字节一个字节慢慢回拦不住;到点当读不到。
 TXN_S = 4.0
+#: 外审 1.1 第 17 轮 #1:读 IO 模块时同时卡在查域名上的最多几个(查域名掐不断;跟通知的名额分开)。
+MAX_IO_DNS_HUNG = 8
+_IO_DNS_SLOTS = threading.BoundedSemaphore(MAX_IO_DNS_HUNG)
 #: 外审 1.1 第 8 轮 #2:几个 IO 模块一起读(各读各的,掉线模块的超时不拖慢正常模块),最多几个。
 MAX_IO_PARALLEL = 32
 #: 外审 1.1 第 9 轮 #1:报警交给后台一条一条派(派单要等机器人回执,
@@ -180,7 +185,8 @@ def read_inputs(host: str, port: int, unit: int, count: int, *,
     tid = int(time.monotonic() * 1000) & 0xFFFF
     req = struct.pack(">HHHBBHH", tid, 0, 6, unit, 2, 0, count)
     dl = time.monotonic() + TXN_S
-    with socket.create_connection((host, port), timeout=min(timeout, TXN_S)) as s:
+    # 外审 1.1 第 17 轮 #1:查域名、几个地址一个个试也都在这 TXN_S 里(每试一个按剩下的时间)
+    with _connect(host, port, dl, timeout, slots=_IO_DNS_SLOTS) as s:
         _left(s, dl, timeout)
         s.sendall(req)
         head = _recv(s, 7, dl, timeout)

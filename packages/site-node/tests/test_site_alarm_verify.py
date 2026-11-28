@@ -710,3 +710,43 @@ def test_外审1_1_第16轮_2_读了一分钟还没回完_也报输入断了(核
     finally:
         gate.set()
         t.rx.stop()
+
+
+def test_外审1_1_第17轮_1_IO模块查域名卡着_整次照样到点(monkeypatch):
+    import time as _t
+    gate = threading.Event()
+    real = socket.getaddrinfo
+
+    def 慢查(host, *a, **kw):
+        if host == "io-slow.invalid":
+            gate.wait(5)
+        return real("127.0.0.1", *a, **kw)
+    monkeypatch.setattr(socket, "getaddrinfo", 慢查)
+    monkeypatch.setattr(alarm_in, "TXN_S", 0.3)
+    try:
+        t0 = _t.monotonic()
+        with pytest.raises(OSError):
+            read_inputs("io-slow.invalid", 9, 1, 8, timeout=0.25)
+        assert _t.monotonic() - t0 < 0.8, "查域名也在整次截止里"
+    finally:
+        gate.set()
+
+
+def test_外审1_1_第17轮_1_IO模块几个地址一个个超时_合起来不超过整次截止(monkeypatch):
+    import time as _t
+    real_sock = socket.socket
+
+    class 连不上(real_sock):
+        def connect(self, sa):
+            _t.sleep(self.gettimeout())
+            raise TimeoutError("timed out")
+
+    def 三个地址(host, p, *a, **kw):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (f"192.0.2.{i}", p)) for i in (1, 2, 3)]
+    monkeypatch.setattr(socket, "getaddrinfo", 三个地址)
+    monkeypatch.setattr(socket, "socket", 连不上)
+    monkeypatch.setattr(alarm_in, "TXN_S", 0.3)
+    t0 = _t.monotonic()
+    with pytest.raises(OSError):
+        read_inputs("io-multi.invalid", 502, 1, 8, timeout=0.25)
+    assert _t.monotonic() - t0 < 0.5, "三个地址合起来也只用整次的时间"
