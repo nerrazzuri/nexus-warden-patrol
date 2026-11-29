@@ -109,13 +109,35 @@ void main() {
     expect(find.byKey(SiteRouteEditorPage.zonesKey), findsOneWidget);
     expect(find.byKey(SiteRouteEditorPage.walkedLegendKey), findsOneWidget);
     expect(find.text('Path walked while mapping'), findsOneWidget);
-    expect(find.text('No-go zone'), findsOneWidget);
+    expect(find.text('No-go and speed-limit zones'), findsOneWidget);
     await t.pumpWidget(Container());
     await _open(t, FakeApi('admin'), newName: 'night');
     expect(find.byKey(SiteRouteEditorPage.zonesKey), findsNothing);
     expect(find.byKey(SiteRouteEditorPage.walkedLegendKey), findsNothing);
   });
   tearDown(() => appLang.value = AppLang.zh);
+
+  testWidgets('1.1-15 第 1 条：图例点一下关掉那一层；点落进禁行区当场标红、写是哪个禁行区', (t) async {
+    final api = FakeApi('admin')
+      ..previewExtra = <String, dynamic>{
+        'walked': [[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]],
+        'zones': [<String, dynamic>{'id': 'n1', 'kind': 'nogo', 'label': 'Pond',
+          'polygon': [[-5.0, 2.0], [-3.5, 2.0], [-3.5, 3.0], [-5.0, 3.0]]}],
+      };
+    await _open(t, api, newName: 'night');
+    await t.tap(find.byKey(SiteRouteEditorPage.zonesLegendKey));
+    await t.pumpAndSettle();
+    expect(find.byKey(SiteRouteEditorPage.zonesKey), findsNothing, reason: '禁行区那层关了');
+    await t.tap(find.byKey(SiteRouteEditorPage.zonesLegendKey));
+    await t.pumpAndSettle();
+    expect(find.byKey(SiteRouteEditorPage.zonesKey), findsOneWidget);
+    final geo = MapGeo.fromPreview(await api.mapPreview('estate-1', '8'));
+    final c = _Canvas(t, SiteRouteEditorPage.canvasKey, geo);
+    await _tapMap(t, c, -4.25, 2.5);
+    await t.pumpAndSettle();
+    expect(find.byKey(SiteRouteEditorPage.nogoPointKey(0)), findsOneWidget);
+    expect(find.textContaining('inside no-go zone Pond'), findsOneWidget);
+  });
 
   group('W53 临时路线（用户 10-31：保安在图上点几个点派一趟，不存）', () {
     testWidgets('保安点两个点、派出去：走的是这两个点，没有保存、删除', (t) async {

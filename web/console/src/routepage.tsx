@@ -13,7 +13,7 @@ import { PoseMarker } from "./posemarker";
 import { spreadMarks } from "./markspread";
 import { RouteIO } from "./routeiopanel";
 import { DispatchOnce } from "./routedispatch";
-import { toPx, type PreviewMeta } from "./mapview";
+import { pointInPolygon, toPx, type PreviewMeta, type Pt } from "./mapview";
 import "./routes.css";
 import {
   addPoint,
@@ -88,6 +88,8 @@ export function RoutesPage({ say, embed, kind = "patrol" }: { say: Say; embed?: 
   const [orig, setOrig] = useState<Route | undefined>(undefined);
   const [pi, setPi] = useState<number | null>(null);
   const [problems, setProblems] = useState<PointProblem[]>([]);
+  const [showWalked, setShowWalked] = useState(true);
+  const [showZones, setShowZones] = useState(true);
   const [conflict, setConflict] = useState(false);
   const [removing, setRemoving] = useState(false);
   // 2026-10-15 用户:所有路线一起画在图上太乱 —— 图上只画列表里选中的那一条;要对照别的路线再打开
@@ -158,6 +160,13 @@ export function RoutesPage({ say, embed, kind = "patrol" }: { say: Say; embed?: 
   const dirty = !!draft && (draft.isNew ? draft.points.length > 0 : !same(draft, orig));
   const bad = new Map<number, string>();
   for (const p of problems) if (p.index !== null) bad.set(p.index, siteStr(p.problem));
+  // 1.1-15 第 1 条:点落进禁行区当场标红(不等存的时候站点拒);站点查出来的原因优先
+  const nogos = (meta?.zones ?? []).filter((z) => z.kind === "nogo" && !z.wall && Array.isArray(z.polygon) && z.polygon.length >= 3);
+  (draft?.points ?? []).forEach((p, i) => {
+    if (bad.has(i)) return;
+    const z = nogos.find((n) => pointInPolygon([p.x, p.y], n.polygon as Pt[]));
+    if (z) bad.set(i, rt("pointInNogo", { z: z.label || z.id }));
+  });
   const wholeProblems = problems.filter((p) => p.index === null);
   // 11-05 现场第 15、35 条:刚存下的这一版里要原地转又贴墙的点(改了以后不算,存了再看)
   const warns = new Map<number, string>();
@@ -321,7 +330,7 @@ export function RoutesPage({ say, embed, kind = "patrol" }: { say: Say; embed?: 
   const others = showOthers ? routes.filter((r) => r.id !== draft?.id) : [];
   const schedCount = (id: string) => (view?.schedules ?? []).filter((s) => s.mission === id).length;
   // 易用性 37 第十一轮 P2:画路线时看得到建图走过的路(那一带才有图、定位可靠)
-  const walkedLine = meta?.walked && meta.walked.length > 1
+  const walkedLine = showWalked && meta?.walked && meta.walked.length > 1
     ? meta.walked.map(([x, y]) => { const q = toPx(meta, x, y); return `${q.px},${q.py}`; }).join(" ") : "";
   const line = (ps: { x: number; y: number }[]) => ps.map((p) => { const q = toPx(meta!, p.x, p.y); return `${q.px},${q.py}`; }).join(" ");
 
@@ -411,10 +420,15 @@ export function RoutesPage({ say, embed, kind = "patrol" }: { say: Say; embed?: 
           <span class="push" />
           {dirty && <span class="muted small" role="status">{rt("routeUnsaved")}</span>}
         </div>}
+        {/* 1.1-15 第 1 条:建图轨迹、禁行区两层默认开,可以各自关 */}
+        {meta && <div class="row-wrap route-layers small" data-route-layers="1">
+          <label class="field-check"><input type="checkbox" data-layer="walked" checked={showWalked} onChange={() => setShowWalked(!showWalked)} /> {rt("legendWalked")}</label>
+          <label class="field-check"><input type="checkbox" data-layer="zones" checked={showZones} onChange={() => setShowZones(!showZones)} /> {rt("layerZones")}</label>
+        </div>}
         <div class="routesplit">
           <div class="routemap" ref={root} onClickCapture={(e) => swallowClick(guard.current, e)}>
             {!sel || !meta ? <p class="empty">{t(siteDown.value ? "loadRetry" : "noMap")}</p> : (
-              <MapLike meta={meta} raster={`${base}/preview.png`} label={guardKind ? rt("guardTitle") : rt("routesTitle")}
+              <MapLike meta={showZones ? meta : { ...meta, zones: [] }} raster={`${base}/preview.png`} label={guardKind ? rt("guardTitle") : rt("routesTitle")}
                 drawing={!!draft} onPick={draft ? pick : undefined}
                 overlay={!draft && routes.length > 0 ? <p class="routepick-hint small" data-route-hint="1">{rt("routePickHint")}</p> : undefined}
                 legendExtra={walkedLine ? <li data-legend="walked"><svg class="swatch" width="16" height="10" aria-hidden="true"><line x1="1" y1="5" x2="15" y2="5" class="walked-line" /></svg>{rt("legendWalked")}</li> : undefined}

@@ -1113,3 +1113,33 @@ describe("易用性 37 第十一轮 建图走过的路", () => {
     expect(r2.container.querySelector("polyline[data-walked]")).toBeNull();
   });
 });
+
+// 1.1-15 第 1 条:建图轨迹、禁行区两层可以各自关;点落进禁行区当场标红
+describe("1.1-15 第 1 条 路线编辑器的两层和禁行区里的点", () => {
+  const ZONED = { ...META, walked: [[0, 0], [1, 0], [2, 1]] as [number, number][],
+    zones: [{ id: "z1", kind: "nogo", label: "Pond", polygon: [[2, 2], [4, 2], [4, 4], [2, 4]] as [number, number][] }] };
+
+  it("两层默认开,取消勾选就不画", async () => {
+    const { r } = await openNew(ZONED);
+    await waitFor(() => expect(r.container.querySelector("polyline[data-walked]")).not.toBeNull());
+    expect(r.container.querySelector("polygon.nogo-area")).not.toBeNull();
+    fireEvent.click(r.container.querySelector("[data-layer=walked]")!);
+    await tick();
+    expect(r.container.querySelector("polyline[data-walked]")).toBeNull();
+    fireEvent.click(r.container.querySelector("[data-layer=zones]")!);
+    await tick();
+    expect(r.container.querySelector("polygon.nogo-area")).toBeNull();
+  });
+
+  it("点进禁行区:当场标红、写哪个禁行区;外面的点不标", async () => {
+    const { svg, c } = await openNew(ZONED);
+    fireEvent.click(svg, clientOf(c, ZONED, 3, 3));
+    await tick();
+    fireEvent.click(c.querySelector("svg.map")!, clientOf(c, ZONED, -3, -3));
+    await tick();
+    const pts = [...c.querySelectorAll("[data-point]")];
+    expect(pts[0].getAttribute("class")).toContain("bad");
+    expect(pts[0].querySelector("title")!.textContent).toContain("Inside no-go zone Pond");
+    expect(pts[1].getAttribute("class")).not.toContain("bad");
+  });
+});
