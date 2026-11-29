@@ -750,3 +750,89 @@ def test_外审1_1_第17轮_1_IO模块几个地址一个个超时_合起来不�
     with pytest.raises(OSError):
         read_inputs("io-multi.invalid", 502, 1, 8, timeout=0.25)
     assert _t.monotonic() - t0 < 0.5, "三个地址合起来也只用整次的时间"
+
+
+def _等到(cond, n=250):
+    import time as _t
+    for _ in range(n):
+        if cond():
+            return True
+        _t.sleep(0.02)
+    return False
+
+
+def test_外审1_1_第22轮_2_回了ACK还没派就重启_重启后接着派_事件号不变(核):
+    t = 核
+    _门磁(t, "pir-5", link={"via": "sia", "account": "1234", "zone": "5"})
+    gate = threading.Event()
+    first: list = []
+
+    def 卡住(source, body):                               # 派单卡着,这时候站点进程没了
+        first.append(body["event_id"])
+        gate.wait(5)
+        raise RuntimeError("进程退出")
+    rx = AlarmInputs(t.db, fire=卡住, now_ms=t.clock)
+    try:
+        ack = rx.on_sia(_sia(b'"SIA-DCS"0007R0L0#1234[#1234|Nri5/BA005]'))
+        assert b'"ACK"' in ack
+        assert _等到(lambda: first)
+        got: list = []
+        rx2 = AlarmInputs(t.db, fire=lambda s, b: got.append((s, b["event_id"])), now_ms=t.clock)
+        rx2.start_worker()                                # 重启后的站点
+        assert _等到(lambda: got), "回了 ACK 的报警重启后照样派"
+        assert got == [("dev-pir-5", first[0])], "事件号不变:事件台按它去重"
+        assert _等到(lambda: not t.db.query("SELECT 1 FROM alarm_inbox"))
+        rx2.stop()
+    finally:
+        gate.set()
+        rx.stop()
+
+
+def test_外审1_1_第22轮_2_派单临时出错_退避了再派_IO不丢(核):
+    import sqlite3
+    t = 核
+    _门磁(t, "pir-a", link={"via": "modbus", "host": "10.0.0.9", "port": 502, "unit": 1,
+                          "input": 0, "nc": False})
+    calls: list = []
+
+    def 先坏一次(source, body):
+        calls.append(body["event_id"])
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return {"outcome": "dispatched"}
+    m = 假模块()
+    rx = AlarmInputs(t.db, fire=先坏一次, now_ms=t.clock, read=m.read)
+    try:
+        m.bits[0] = True
+        rx.poll_once()
+        rx.poll_once()
+        assert _等到(lambda: len(calls) == 1)
+        assert rx._modbus["pir-a"]["fired"] is True, "落了库才算交过了"
+        t.clock.advance(alarm_in.RETRY_BASE_S + 1)
+        assert _等到(lambda: len(calls) == 2), "出错的那条退避了再派"
+        assert calls[0] == calls[1]
+        assert _等到(lambda: rx._queued == 0 and not t.db.query("SELECT 1 FROM alarm_inbox"))
+    finally:
+        rx.stop()
+
+
+def test_外审1_1_第22轮_2_落不了库就不回ACK(核, monkeypatch):
+    import sqlite3
+    t = 核
+    _门磁(t, "pir-5", link={"via": "sia", "account": "1234", "zone": "5"})
+    got: list = []
+    rx = AlarmInputs(t.db, fire=lambda s, b: got.append(s), now_ms=t.clock)
+    real = t.db.tx
+
+    def 坏(*a, **k):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(t.db, "tx", 坏)
+    try:
+        assert b'"NAK"' in rx.on_sia(_sia(b'"SIA-DCS"0007R0L0#1234[#1234|Nri5/BA005]')), \
+            "没落成库:回 NAK 让主机重发"
+        assert rx._queued == 0
+        monkeypatch.setattr(t.db, "tx", real)
+        assert b'"ACK"' in rx.on_sia(_sia(b'"SIA-DCS"0007R0L0#1234[#1234|Nri5/BA005]'))
+        assert _等到(lambda: got == ["dev-pir-5"])
+    finally:
+        rx.stop()

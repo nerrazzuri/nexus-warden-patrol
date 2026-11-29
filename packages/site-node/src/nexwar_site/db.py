@@ -595,6 +595,18 @@ CREATE TABLE IF NOT EXISTS notify_outbox (
     tried      TEXT NOT NULL DEFAULT '',
     UNIQUE (alert_key, tier, channel_id)
 );
+-- 1.1-3 外审第 22 轮 #1:不会签名的报警输入先落库再回 ACK / 记「交过了」;后台派完删掉,
+-- 派不成退避重试,站点重启接着派(body 里的 event_id 不变,事件台按它去重)。
+CREATE TABLE IF NOT EXISTS alarm_inbox (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    dev_id     TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    next_ms    INTEGER NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    error      TEXT NOT NULL DEFAULT ''
+);
 -- 商业化 B1c:名单第一版 —— 时段 / 人员授权。
 CREATE TABLE IF NOT EXISTS authorizations (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

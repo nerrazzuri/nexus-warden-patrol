@@ -138,8 +138,16 @@ class FaceBook:
 
     # ---------------------------------------------------------------- 登记 / 删
 
-    def add_photo(self, account: str, *, consent: Any, jpeg_b64: Any) -> dict[str, Any]:
-        """本人加一张登记照(``consent`` 要是 ``True``)。满了先删再加。"""
+    def generation(self, account: str) -> int:
+        """这个人此刻的撤销代次。外审 1.1 第 22 轮 #1:接口在**开始收照片之前**拿一次,传给
+        :meth:`add_photo` —— 收照片的时候撤销了(或者账号删了),这次登记就不写。"""
+        with self._lock:
+            return self._revoked.get(account, 0)
+
+    def add_photo(self, account: str, *, consent: Any, jpeg_b64: Any,
+                  gen: int | None = None) -> dict[str, Any]:
+        """本人加一张登记照(``consent`` 要是 ``True``)。满了先删再加。``gen``:这次登记开始时的
+        撤销代次(:meth:`generation`);不给就按现在的算。"""
         if consent is not True:
             raise FaceError("要本人勾「同意」才能登记")
         if self.engine is None:
@@ -151,8 +159,8 @@ class FaceBook:
         except (binascii.Error, ValueError) as exc:
             raise FaceError("照片不是 base64") from exc
         box = self._box()
-        with self._lock:
-            gen = self._revoked.get(account, 0)
+        if gen is None:
+            gen = self.generation(account)
         old = self._feats(account)
         if len(old) >= MAX_PHOTOS:
             raise FaceError(f"已经登记了 {MAX_PHOTOS} 张:要重拍先删掉")

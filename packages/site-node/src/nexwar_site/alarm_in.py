@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import secrets
@@ -60,6 +61,10 @@ MAX_IO_PARALLEL = 32
 #: 排空了自己关。
 MAX_FIRE_QUEUE = 100
 OVERLOADED = "overloaded"
+#: 外审 1.1 第 22 轮 #2:收下的报警先落库(``alarm_inbox``)再回 ACK;后台派不成按这个退避重试
+#: (秒,翻倍到上限),落库超过 :data:`INBOX_GIVEUP_MS` 还没派成的不派了(记错误日志)。
+RETRY_BASE_S, RETRY_MAX_S = 2, 60
+INBOX_GIVEUP_MS = 3600_000
 #: SIA 入侵类事件码;Contact ID 入侵类(新事件 qualifier 1)。
 SIA_CODES = frozenset({"BA", "BV", "PA", "HA", "TA"})
 CID_CODES = frozenset({*range(120, 140), 144, 145})
@@ -238,9 +243,12 @@ class AlarmInputs:
                  background: bool = True) -> None:
         self.db = db
         self._background = background
-        self._fireq: ThreadPoolExecutor | None = None
-        self._queued = 0
+        self._worker: threading.Thread | None = None
+        self._kick = threading.Event()
         self._qlock = threading.Lock()
+        #: 排着没派完的(落了库的)几条 —— 上次没派完的(站点重启前)也算
+        self._queued = int(db.query("SELECT COUNT(*) AS n FROM alarm_inbox")[0]["n"]) \
+            if background else 0
         self._fire = fire
         self._allow = allow
         self._now = now_ms
@@ -304,22 +312,78 @@ class AlarmInputs:
             log.warning("设备 %s 一分钟内报得太多,这次不收(%s)", dev_id, what)
             return None
         log.info("报警输入:设备 %s(%s)%s", dev_id, via, what)
-        with self._qlock:
-            if self._fireq is None:
-                self._fireq = ThreadPoolExecutor(max_workers=1, thread_name_prefix="alarm-in-fire")
-            q = self._fireq
-
-        def run() -> None:
-            try:
-                self._fire_one(dev_id, source, body)
-            finally:
-                with self._qlock:
-                    self._queued -= 1
-                    empty = self._queued == 0
-                if empty:
-                    self._overload(False)
-        q.submit(run)
+        # 外审 1.1 第 22 轮 #2:先落库,落成了才算收下(SIA 回 ACK、IO 记「交过了」);落不成当没收,
+        # 调用的重交(SIA 回 NAK 主机重发,IO 欠一次下一拍再交)
+        now = self._now()
+        try:
+            with self.db.tx() as c:
+                c.execute("INSERT INTO alarm_inbox(dev_id, source, body, created_ms, next_ms) "
+                          "VALUES (?,?,?,?,?)",
+                          (dev_id, source, json.dumps(body, ensure_ascii=False), now, now))
+        except Exception:
+            with self._qlock:
+                self._queued -= 1
+            log.exception("设备 %s 的报警没落成库:这次不收,等重交(%s)", dev_id, what)
+            return {"outcome": OVERLOADED}
+        self.start_worker()
+        self._kick.set()
         return {"outcome": "queued"}
+
+    def start_worker(self) -> None:
+        """后台派单的线程(一条一条按先后派)。站点启动时就起:上次没派完的接着派。"""
+        with self._qlock:
+            if self._worker is not None or not self._background:
+                return
+            self._worker = threading.Thread(target=self._drain, daemon=True,
+                                            name="alarm-in-fire")
+            self._worker.start()
+
+    def _drain(self) -> None:
+        while not self._stop.is_set():
+            try:
+                busy = self._fire_next()
+            except Exception:
+                log.exception("报警输入派单这一轮没办成")
+                busy = False
+            if not busy:
+                self._kick.wait(1.0)
+                self._kick.clear()
+
+    def _fire_next(self) -> bool:
+        """派最早的一条到点的;回有没有派(派了就接着看下一条)。"""
+        now = self._now()
+        old = self.db.query("SELECT id, dev_id FROM alarm_inbox WHERE created_ms<?",
+                            (now - INBOX_GIVEUP_MS,))
+        for r in old:
+            log.error("设备 %s 的报警一小时还没派成,不派了", r["dev_id"])
+            self._done(r["id"])
+        rows = self.db.query("SELECT * FROM alarm_inbox WHERE next_ms<=? ORDER BY id LIMIT 1",
+                             (now,))
+        if not rows:
+            return False
+        r = rows[0]
+        try:
+            self._fire(r["source"], json.loads(r["body"]))
+        except Exception as exc:  # 派不成:退避了再派(event_id 不变,不会重复记)
+            wait_s = min(RETRY_MAX_S, RETRY_BASE_S * 2 ** min(int(r["attempts"]), 10))
+            log.exception("设备 %s 的报警没派成,%s 秒后再派", r["dev_id"], wait_s)
+            with self.db.tx() as c:
+                c.execute("UPDATE alarm_inbox SET attempts=attempts+1, next_ms=?, error=? "
+                          "WHERE id=?", (now + wait_s * 1000, str(exc)[:200], r["id"]))
+            return True
+        self._done(r["id"])
+        return True
+
+    def _done(self, row_id: int) -> None:
+        with self.db.tx() as c:
+            n = c.execute("DELETE FROM alarm_inbox WHERE id=?", (row_id,)).rowcount
+        if not n:
+            return
+        with self._qlock:
+            self._queued = max(0, self._queued - 1)
+            empty = self._queued == 0
+        if empty:
+            self._overload(False)
 
     def _overload(self, on: bool) -> None:
         """外审 1.1 第 11 轮:排满了报 P2(一条),排空了关掉。"""
@@ -502,6 +566,7 @@ class AlarmInputs:
             self.alerts.resolve_all(SITE, "alarm_input_lost", who="site:alarm_input_ok")
 
     def start_polling(self) -> None:
+        self.start_worker()                              # 外审 1.1 第 22 轮 #2:上次没派完的接着派
         def run() -> None:
             while not self._stop.wait(POLL_S):
                 try:
@@ -515,8 +580,7 @@ class AlarmInputs:
         self._stop.set()
         if self._pool is not None:
             self._pool.shutdown(wait=False, cancel_futures=True)
-        if self._fireq is not None:
-            self._fireq.shutdown(wait=False)
+        self._kick.set()
         if self._sia is not None:
             self._sia.shutdown()
             self._sia.server_close()

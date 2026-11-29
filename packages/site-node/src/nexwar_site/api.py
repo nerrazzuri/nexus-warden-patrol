@@ -2740,10 +2740,12 @@ class _Handler(TlsHandlerMixin):
         if action == "photo":
             if who != "me":
                 raise HttpError(403, "只能本人登记自己的脸")
+            gen = book.generation(me)                 # 外审 1.1 第 22 轮 #1:收照片之前记下撤销代次
             d = self._body()
             self._audit_target = f"faces/{me}"
             try:
-                v = book.add_photo(me, consent=d.get("consent"), jpeg_b64=d.get("jpeg_b64"))
+                v = book.add_photo(me, consent=d.get("consent"), jpeg_b64=d.get("jpeg_b64"),
+                                   gen=gen)
             except FaceError as exc:
                 raise HttpError(400, str(exc)) from exc
             self._audit_detail = {"photos": v["photos"]}

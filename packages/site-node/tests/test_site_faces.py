@@ -205,3 +205,35 @@ def test_外审1_1_第6轮_4_启动时删掉账号已不在的人脸资料和经
     assert gp.forget_orphans() == 1
     assert [r["account"] for r in s.db.query("SELECT account FROM face_book")] == ["gina"]
     assert [r["account"] for r in s.db.query("SELECT account FROM guard_passes")] == ["gina"]
+
+
+def test_外审1_1_第22轮_1_照片还在传的时候撤销了_旧请求不能把登记写回来(站点):
+    import json
+    import socket
+    import time as _t
+    from urllib.parse import urlsplit
+    s = 站点
+    gina = _登(s, "gina")
+    body = json.dumps({"consent": True, "jpeg_b64": _照("face:2")}).encode()
+    u = urlsplit(s.api.url)
+    c = socket.create_connection((u.hostname, u.port), timeout=10)
+    c.sendall((f"POST /api/faces/me/photo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {gina}\r\n"
+               f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode()
+              + body[:10])                                 # 照片传了个头
+    _t.sleep(0.3)
+    code, d = s.req("POST", "/api/faces/me/remove", token=gina)    # 这时候撤销
+    assert code in (200, 404), d
+    c.sendall(body[10:])
+    got = b""
+    while b"\r\n\r\n" not in got or not got.rstrip().endswith(b"}"):
+        chunk = c.recv(4096)
+        if not chunk:
+            break
+        got += chunk
+    c.close()
+    assert got.startswith(b"HTTP/1.1 400"), got[:120]
+    assert "撤销" in got.decode("utf-8", "replace")
+    assert s.api.faces.view("gina")["photos"] == 0, "撤销以后不能被旧请求登记回来"
+    me = [0.0] * 128
+    me[2] = 1.0
+    assert s.api.faces.match(me) is None
