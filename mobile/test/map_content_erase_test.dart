@@ -195,6 +195,8 @@ void main() {
         final before = api.calls.where((c) => c.startsWith('mapPreview ')).length;
         await t.tap(find.byKey(SiteMapPreviewPage.finishKey));
         await t.pumpAndSettle();
+        await t.tap(find.byKey(SiteMapPreviewPage.nameOkKey)); // 1.1-15 第 4 条：名字框用预填的
+        await t.pumpAndSettle();
         final z = api.savedZones.single.single;
         expect(z['kind'], 'erase');
         expect(z['label'], '抹掉区');
@@ -230,6 +232,8 @@ void main() {
       }
       await t.tap(find.byKey(SiteMapPreviewPage.finishKey));
       await t.pumpAndSettle();
+      await t.tap(find.byKey(SiteMapPreviewPage.nameOkKey)); // 1.1-15 第 4 条：名字框用预填的
+      await t.pumpAndSettle();
       expect(api.savedZones.last.single['hard'], isTrue);
       await openZonePanel(t);
       expect(find.text('抹除（硬） · 抹掉区（z1）'), findsOneWidget);
@@ -241,6 +245,8 @@ void main() {
         await t.pump();
       }
       await t.tap(find.byKey(SiteMapPreviewPage.finishKey));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(SiteMapPreviewPage.nameOkKey)); // 1.1-15 第 4 条：名字框用预填的
       await t.pumpAndSettle();
       expect(api.calls.where((c) => c.startsWith('mapPreview ')).length, previews, reason: '抹掉区没变：不重新取');
       await openZonePanel(t);
