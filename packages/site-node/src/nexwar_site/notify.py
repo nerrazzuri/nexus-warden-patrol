@@ -921,8 +921,16 @@ class NotifyDesk:
             return
         try:
             ch = self._channel(row["channel_id"])
-        except Exception as exc:  # noqa: BLE001 - 密钥打不开:这一条发不了,记原因
-            self._drop(row["id"], f"渠道的密钥打不开:{exc}"[:300])
+        except Exception as exc:  # noqa: BLE001 - 密钥打不开:跟发不出去一样退避重试
+            # 外审 1.1 第 25 轮 #2:以前直接作废,渠道上没有错、不报「发不出去」、好了也不补发
+            # (静默漏告警)。现在记在渠道上、退避再试;一直不行照样报 notify_failed,到期才作废。
+            err = f"渠道的密钥打不开:{exc}"[:300]
+            wait = min(BACKOFF_MAX_S, BACKOFF_BASE_S * 2 ** min(row["attempts"], 10))
+            with self.db.tx() as c:
+                c.execute("UPDATE notify_outbox SET attempts=attempts+1, next_ms=?, error=? "
+                          "WHERE id=?", (now + wait * 1000, err, row["id"]))
+            self._mark(row["channel_id"], error=err)
+            log.warning("告警外发:渠道 %s 的密钥打不开,%s 秒后再试", row["channel_id"], wait)
             return
         if ch is None or not ch["enabled"]:
             self._drop(row["id"], "渠道已删除或停用")

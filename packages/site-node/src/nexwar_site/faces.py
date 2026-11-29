@@ -167,6 +167,7 @@ class FaceBook:
         box = self._box()
         if gen is None:
             gen = self.generation(account)
+        who = self._who(account)
         old = self._feats(account)
         if len(old) >= MAX_PHOTOS:
             raise FaceError(f"已经登记了 {MAX_PHOTOS} 张:要重拍先删掉")
@@ -178,12 +179,24 @@ class FaceBook:
             if self._revoked.get(account, 0) != gen:
                 raise FaceError("登记的时候撤销了同意:这张没存,要登记重新来")
             with self.db.tx() as c:
+                # 外审 1.1 第 25 轮 #1:登记途中账号被删(或删了又建了同名的):删号事务先提交、
+                # 撤销代次后加,中间这一下照片会写给已经没有的人。同一个事务里再认一次账号。
+                if who is None or self._who(account, c) != who:
+                    raise FaceError("登记的时候这个账号被删了或改了:这张没存,要登记重新来")
                 c.execute("INSERT INTO face_book(account, consent_ms, feats, n, updated_ms) "
                           "VALUES (?,?,?,?,?) ON CONFLICT(account) DO UPDATE SET "
                           "feats=excluded.feats, n=excluded.n, updated_ms=excluded.updated_ms",
                           (account, now, sealed, len(feats), now))
             self._cache = None
         return self.view(account)
+
+    def _who(self, account: str, c: Any = None) -> bytes | None:
+        """账号这一行是谁:建号时随机的盐(删了又建同名的认得出来;登记途中改了口令也算变了,
+        重新登记一次就是);没有这个账号 ``None``。"""
+        q = "SELECT salt FROM accounts WHERE name=?"
+        rows = (c.execute(q, (account,)).fetchall() if c is not None
+                else self.db.query(q, (account,)))
+        return bytes(rows[0]["salt"]) if rows else None
 
     def remove(self, account: str, *, also: Callable[[Any], Any] | None = None) -> bool:
         """撤销同意 / 管理员删:这个人的特征值全删。``also(c)``:同一个事务里一起删的别的

@@ -27,10 +27,28 @@ def _照(t: str) -> str:
     return base64.b64encode(t.encode()).decode()
 
 
+def _有号(db, *names: str) -> None:
+    """直接写一行账号(外审 1.1 第 25 轮 #1 起登记要认账号在不在)。"""
+    import os
+    with db.tx() as c:
+        for n in names:
+            c.execute("INSERT INTO accounts(name, role, salt, pw_hash, created_at) "
+                      "VALUES (?,?,?,?,?)", (n, "guard", os.urandom(16), b"x", 0))
+
+
+def _留下(db, faces, name: str, t: str) -> None:
+    """升级前删账号留下的人脸资料:账号在的时候登记,再绕过清理直接删掉账号那一行。"""
+    _有号(db, name)
+    faces.add_photo(name, consent=True, jpeg_b64=_照(t))
+    with db.tx() as c:
+        c.execute("DELETE FROM accounts WHERE name=?", (name,))
+
+
 @pytest.fixture
 def 本(tmp_path):
     db = SiteDB(tmp_path / "site.db")
     db.sealbox = SealBox(load_or_create_key(tmp_path / "keys" / "secrets.key"))
+    _有号(db, "gina", "hugo")
     return FaceBook(db, now_ms=lambda: 1_000, engine=假引擎())
 
 
@@ -163,7 +181,7 @@ def test_外审1_1_第5轮_2_建同名账号时清掉以前删账号留下的(�
     s = 站点
     s.api.guard_passes = GuardPasses(s.db, now_ms=lambda: 5, faces=s.api.faces)
     alice = _登(s, "alice")
-    s.api.faces.add_photo("zed", consent=True, jpeg_b64=_照("face:6"))      # 升级前删账号留下的
+    _留下(s.db, s.api.faces, "zed", "face:6")      # 升级前删账号留下的
     s.api.guard_passes.seen("R1", "zed", how="face", score=0.9)
     code, _ = s.req("POST", "/api/accounts", {"name": "zed", "password": PW, "role": "guard"},
                     token=alice)
@@ -177,7 +195,7 @@ def test_外审1_1_第6轮_4_批准App申请建的同名账号_也不继承旧�
     s = 站点
     s.api.guard_passes = GuardPasses(s.db, now_ms=lambda: 5, faces=s.api.faces)
     alice = _登(s, "alice")
-    s.api.faces.add_photo("wangxm", consent=True, jpeg_b64=_照("face:6"))    # 升级前删账号留下的
+    _留下(s.db, s.api.faces, "wangxm", "face:6")    # 升级前删账号留下的
     s.api.guard_passes.seen("R1", "wangxm", how="face", score=0.9)
     code, d = s.req("POST", "/api/account-requests", {"name": "wangxm", "display": "王小明",
                                                       "password": "pass-word-123"})
@@ -198,7 +216,7 @@ def test_外审1_1_第6轮_4_启动时删掉账号已不在的人脸资料和经
     s = 站点
     gp = GuardPasses(s.db, now_ms=lambda: 5, faces=s.api.faces)
     s.api.faces.add_photo("gina", consent=True, jpeg_b64=_照("face:1"))
-    s.api.faces.add_photo("ghost", consent=True, jpeg_b64=_照("face:2"))
+    _留下(s.db, s.api.faces, "ghost", "face:2")
     gp.seen("R1", "gina", how="face", score=0.9)
     gp.seen("R1", "ghost", how="face", score=0.9)
     assert s.api.faces.forget_orphans() == ["ghost"]
@@ -293,7 +311,7 @@ def test_外审1_1_第24轮_3_建同名账号时清旧资料出错_账号也不�
     s = 站点
     s.api.guard_passes = GuardPasses(s.db, now_ms=lambda: 5, faces=s.api.faces)
     alice = _登(s, "alice")
-    s.api.faces.add_photo("zed", consent=True, jpeg_b64=_照("face:6"))      # 前人留下的
+    _留下(s.db, s.api.faces, "zed", "face:6")      # 前人留下的
     s.api.guard_passes.seen("R1", "zed", how="face", score=0.9)
     _删经过记录会坏(s, True)
     code, _ = s.req("POST", "/api/accounts", {"name": "zed", "password": PW, "role": "guard"},
@@ -330,3 +348,28 @@ def test_外审1_1_第24轮_3_删账号时删资料出错_账号也不删_重试
     assert code == 200, d
     assert not s.db.query("SELECT 1 FROM face_book WHERE account='gina'")
     assert not s.db.query("SELECT 1 FROM guard_passes WHERE account='gina'")
+
+
+@pytest.mark.parametrize("又建", [False, True])
+def test_外审1_1_第25轮_1_登记途中账号被删_或删了又建同名的_照片不存(tmp_path, 又建):
+    """删号事务先提交、撤销代次后加:中间这一下旧请求的照片会写给已经没有的人(或同名的新人)。"""
+    from nexwar_site.accounts import Accounts
+    db = SiteDB(tmp_path / "site.db")
+    db.sealbox = SealBox(load_or_create_key(tmp_path / "keys" / "secrets.key"))
+    acc = Accounts(db, now_ms=lambda: 1_000)
+    acc.add("gina", "Abcd1234!xyz", role="guard")
+
+    class 途中删号(假引擎):
+        def features(self, data):
+            acc.remove("gina")                    # 照片算特征值的时候账号没了(代次还没加)
+            if 又建:
+                acc.add("gina", "Abcd1234!xyz", role="guard")
+            return super().features(data)
+    book = FaceBook(db, now_ms=lambda: 1_000, engine=途中删号())
+    with pytest.raises(FaceError, match="账号被删"):
+        book.add_photo("gina", consent=True, jpeg_b64=_照("face:2"))
+    assert not db.query("SELECT 1 FROM face_book WHERE account='gina'")
+    me = [0.0] * 128
+    me[2] = 1.0
+    assert book.match(me) is None
+    db.close()

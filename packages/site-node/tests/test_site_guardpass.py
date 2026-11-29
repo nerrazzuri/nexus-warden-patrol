@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 from test_site_api import PW, 站
-from test_site_faces import _照, 假引擎
+from test_site_faces import _有号, _照, 假引擎
 
 from nexwar_site.db import SiteDB
 from nexwar_site.faces import FaceBook
@@ -31,6 +31,7 @@ def 记(tmp_path):
     db.sealbox = SealBox(load_or_create_key(tmp_path / "keys" / "secrets.key"))
     now = [1_800_000_000_000]
     faces = FaceBook(db, now_ms=lambda: now[0], engine=假引擎())
+    _有号(db, "gina", "hugo")                     # 外审 1.1 第 25 轮 #1:登记要认账号
     faces.add_photo("gina", consent=True, jpeg_b64=_照("face:3"))
     faces.add_photo("hugo", consent=True, jpeg_b64=_照("face:7"))
     zone = {"z": "B区"}
@@ -125,6 +126,7 @@ def test_真告警台_两个保安各记一笔_当场算已解决(tmp_path):
     db = SiteDB(tmp_path / "s.db")
     db.sealbox = SealBox(load_or_create_key(tmp_path / "keys" / "secrets.key"))
     faces = FaceBook(db, now_ms=lambda: 5, engine=假引擎())
+    _有号(db, "gina", "hugo")                     # 外审 1.1 第 25 轮 #1:登记要认账号
     faces.add_photo("gina", consent=True, jpeg_b64=_照("face:3"))
     faces.add_photo("hugo", consent=True, jpeg_b64=_照("face:7"))
     desk = AlertDesk(db, now_ms=lambda: 1_800_000_000_000)

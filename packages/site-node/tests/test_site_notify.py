@@ -856,3 +856,28 @@ def test_外审1_1_第20轮_1_邮件一个收件人卡着_别的收件人照样�
     assert got == ["good@x.my"], "正常的地址收到了,卡着的那个没算发到"
     row = _队(db)[0]
     assert row["sent_ms"] is None and row["done"] == "good@x.my"
+
+
+def test_外审1_1_第25轮_2_渠道密钥一时打不开_不作废_渠道记错_十分钟报P2_好了补发(台):
+    from nexwar_site.sealbox import SealError
+    desk, n, f, clock, db = 台
+    _tg(n)
+    desk.raise_alert(kind="intrusion_person", robot="A", title="有人闯入")
+    real = db.sealbox
+
+    class 坏盒子:
+        def open(self, value):
+            raise SealError("openssl temporarily unavailable")
+    db.sealbox = 坏盒子()
+    n.tick()
+    r = _队(db)[0]
+    assert r["dropped"] == "" and r["attempts"] == 1 and r["next_ms"] == NOW + 10_000, r
+    assert n.channels()[0]["last_error"].startswith("渠道的密钥打不开")
+    clock[0] += 11 * 60_000
+    n.tick()
+    assert [a for a in desk.book.open() if a.kind == "notify_failed"], "一直打不开:要报出来"
+    db.sealbox = real
+    clock[0] += 10 * 60_000
+    n.tick()
+    assert len(f.sent) == 1 and _队(db)[0]["sent_ms"] is not None, "好了要补发"
+    assert not [a for a in desk.book.open() if a.kind == "notify_failed"]
