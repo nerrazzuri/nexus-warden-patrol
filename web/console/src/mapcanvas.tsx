@@ -59,8 +59,8 @@ const LEGEND_TEXT: Record<LegendKey, Key> = {
 };
 
 /** 底图的灰度(站点 map_preview:空地 254、墙 0、看到过 232、未知 205;平面图:地面白、墙深灰、看到过是
- *  透明度 0.35 的白、未知透明;路沿两种都是 150)。 */
-const SHADE = { raster: { floor: 254, wall: 0, seen: 232, unknown: 205, curb: 150 }, plan: { floor: 255, wall: 34, seenAlpha: 0.35, curb: 150 } };
+ *  透明度 0.35 的白、未知透明;路沿两种都是 110,11-29 从 150 加深)。 */
+const SHADE = { raster: { floor: 254, wall: 0, seen: 232, unknown: 205, curb: 110 }, plan: { floor: 255, wall: 34, seenAlpha: 0.35, curb: 110 } };
 
 /** 标记层用:地图坐标 / 预览像素 → 屏上。 */
 export interface Screen {

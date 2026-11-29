@@ -49,9 +49,19 @@ SEEN_GRAY = 232
 _COLORS = bytes([0, 254, SEEN_GRAY, 205]) + bytes(252)   # 预览的名次 → 灰度
 #: 平面图上「看到过」那层白色的透明度(淡淡的地面)。
 PLAN_SEEN_ALPHA = 0.35
-#: 路沿、绿化岛(``curb.pbm``,用户 2026-11-10):预览、平面图上都画成这个灰(地面上、墙下面),
-#: 预览 JSON 带 ``curb: true``。只管显示,规划在机器人那头读。
-CURB_GRAY = 150
+#: 路沿、绿化岛(``curb.pbm``,用户 2026-11-10):预览、平面图上都画成这个灰(墙下面),
+#: 预览 JSON 带 ``curb: true``。只管显示,规划在机器人那头读。用户 11-29「必须要把路沿都画清楚」:
+#: 从 150 加深到 110(墙 0 / 34 还分得开),线往外各加 :data:`CURB_GROW` 格。
+CURB_GRAY = 110
+#: 路沿线往外各加几格(0.05 m 一格 → 约 15 cm 宽,缩小了也看得见)。
+CURB_GROW = 1
+#: 被路沿整圈围住、机器人没上去过的地方(绿化岛的里面,11-29):整块画成这个灰,不再是透明的「未知」。
+ISLAND_GRAY = 190
+#: 找岛:原图几格并一格(0.05 m → 0.2 m)、路沿上的缝补多宽(粗格;5 = 补得上 2 m 以内的缺口,
+#: 11-27 室外图椭圆岛内圈缺了 1–2 m)、一块里地面占多少以下才算岛。
+_ISLAND_COARSE, _ISLAND_CLOSE, _ISLAND_MAX_FLOOR = 4, 5, 0.5
+#: 比这么多原图格(0.05 m 的格:400 格 = 1 m²)小的不算岛(家具、花盆边上零星围出来的小块)。
+_ISLAND_MIN_CELLS = 400
 #: P4 正文之后容许的尾巴。
 _P4_SLACK = 16
 
@@ -277,14 +287,102 @@ def _shrink(w: int, h: int) -> int:
     return max(1, -(-max(w, h) // MAX_SIDE))
 
 
-def _curb_on_floor(curb, erase, floor):
-    """路沿掩码只留在地面上、去掉抹掉区;一格都不剩回 ``None``。"""
-    if curb is None:
+def _grow(m, n: int):
+    """真假栅格往四邻扩 ``n`` 格。"""
+    for _ in range(n):
+        g = m.copy()
+        g[1:] |= m[:-1]
+        g[:-1] |= m[1:]
+        g[:, 1:] |= m[:, :-1]
+        g[:, :-1] |= m[:, 1:]
+        m = g
+    return m
+
+
+def _islands(line, free):
+    """路沿(``line``)整圈围住的地方 → 原图大小的真假。粗格上做:路沿往外胀 :data:`_ISLAND_CLOSE`
+    格(缝补上),从图边灌水;灌到的「外面」再胀回去同样多,正好贴到路沿外侧,剩下的、不是路沿的
+    就是圈里面(岛多窄都不会被胀的那圈吃掉)。一块块看,除去路沿格以后地面占不到
+    :data:`_ISLAND_MAX_FLOOR` 的才算岛(路沿围住的停车场不算),不到 :data:`_ISLAND_MIN_CELLS`
+    格的也不算。块最外一圈粗格里的地面不算(路沿那格里切到的地面)。只管显示。"""
+    from collections import deque
+
+    import numpy as np
+    h, w = line.shape
+    f = _ISLAND_COARSE
+    gh, gw = -(-h // f), -(-w // f)
+
+    def coarse(m, how: str):
+        full = np.zeros((gh * f, gw * f), dtype=bool)
+        full[:h, :w] = m
+        b = full.reshape(gh, f, gw, f)
+        return b.any(axis=(1, 3)) if how == "any" else b.sum(axis=(1, 3))
+    on_line = coarse(line, "any")
+    bar = _grow(on_line, _ISLAND_CLOSE)
+    out = np.zeros_like(bar)
+    out[0, :] = out[-1, :] = out[:, 0] = out[:, -1] = True
+    out &= ~bar
+    n = int(out.sum())
+    while True:
+        out = _grow(out, 1) & ~bar
+        m = int(out.sum())
+        if m == n:
+            break
+        n = m
+    cand = ~_grow(out, _ISLAND_CLOSE) & ~on_line     # 外面胀回去正好贴到路沿外侧;剩下的是圈里面
+    if not cand.any():
         return None
-    m = curb & floor
+    n_floor = coarse(free & ~line, "sum")
+    n_cells = f * f - coarse(line, "sum")
+    keep = np.zeros_like(cand)
+    done = np.zeros_like(cand)
+    for r0, c0 in zip(*np.nonzero(cand), strict=True):
+        if done[r0, c0]:
+            continue
+        comp, q = [], deque([(r0, c0)])
+        done[r0, c0] = True
+        while q:
+            r, c = q.popleft()
+            comp.append((r, c))
+            for rr, cc in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)):
+                if 0 <= rr < gh and 0 <= cc < gw and cand[rr, cc] and not done[rr, cc]:
+                    done[rr, cc] = True
+                    q.append((rr, cc))
+        rs, cs = np.array(comp).T
+        if (len(comp) * f * f >= _ISLAND_MIN_CELLS
+                and n_floor[rs, cs].sum() < _ISLAND_MAX_FLOOR * max(1, int(n_cells[rs, cs].sum()))):
+            keep[rs, cs] = True
+    if not keep.any():
+        return None
+    edge = keep & _grow(~keep, 1)
+
+    def up(m):
+        return np.repeat(np.repeat(m, f, axis=0), f, axis=1)[:h, :w]
+    return up(keep) & ~(free & up(edge))
+
+
+def _curb_layers(curb, erase, free, occ):
+    """路沿 → (线, 岛),没有的给 ``None``。线:地面上的路沿(抹掉区不算)往外扩 :data:`CURB_GROW`
+    格,不压墙;岛:被线整圈围住、不是墙的格(:func:`_islands`;岛顶上扫成地面的几块也算进去,
+    只管显示:要上去得先跨路沿)。"""
+    if curb is None:
+        return None, None
+    c = curb & free
     if erase is not None:
-        m &= ~erase
-    return m if m.any() else None
+        c &= ~erase
+    if not c.any():
+        return None, None
+    line = _grow(c, CURB_GROW) & ~occ
+    if erase is not None:
+        line &= ~erase
+    island = _islands(c, free)
+    if island is not None:
+        island &= ~occ & ~line
+        if erase is not None:
+            island &= ~erase
+        if not island.any():
+            island = None
+    return line, island
 
 
 def render(pgm: bytes, meta: dict[str, Any], *, seen=None,
@@ -294,7 +392,7 @@ def render(pgm: bytes, meta: dict[str, Any], *, seen=None,
     import numpy as np
     w, h, body = parse_pgm(pgm)
     r4 = np.frombuffer(body.translate(_rank_lut(meta, _R4_UNKNOWN)), dtype=np.uint8).reshape(h, w)
-    curb = _curb_on_floor(curb, erase, r4 == _RANK_FREE)
+    curb, island = _curb_layers(curb, erase, r4 == _RANK_FREE, r4 == _RANK_OCC)
     r4, has_seen = _overlay(r4, seen, erase, _R4_UNKNOWN, _R4_SEEN)
     ranks = r4.tobytes()
     k = _shrink(w, h)
@@ -307,11 +405,16 @@ def render(pgm: bytes, meta: dict[str, Any], *, seen=None,
         rows.append(col.translate(_COLORS))
     if curb is not None:                              # 缩图时一块里有路沿就算,墙照样盖在上面
         pw, ph = len(rows[0]), len(rows)
-        full = np.zeros((ph * k, pw * k), bool)
-        full[:h, :w] = curb
-        hit = full.reshape(ph, k, pw, k).any(axis=(1, 3))
         img = np.frombuffer(b"".join(rows), dtype=np.uint8).reshape(ph, pw).copy()
-        img[hit & (img != _COLORS[_RANK_OCC])] = CURB_GRAY
+
+        def hit(m):
+            full = np.zeros((ph * k, pw * k), bool)
+            full[:h, :w] = m
+            return full.reshape(ph, k, pw, k).any(axis=(1, 3))
+        wall = img == _COLORS[_RANK_OCC]
+        if island is not None:                        # 岛:整块(墙照样盖在上面)
+            img[hit(island) & ~wall] = ISLAND_GRAY
+        img[hit(curb) & ~wall] = CURB_GRAY
         rows = [r.tobytes() for r in img]
     res = meta["resolution"]
     ox, oy = meta["origin"]
@@ -521,7 +624,8 @@ def _coverage(field, level: float):
     return np.clip(field, 0.0, 1.0, out=field)
 
 
-def _plan_pixels(ranks, k: int, width: int, height: int, s: int, seen=None, curb=None):
+def _plan_pixels(ranks, k: int, width: int, height: int, s: int, seen=None, curb=None,
+                 island=None):
     """→ ``uint8`` 数组 (height·s, width·s, 2):灰度、透明度。``k``:预览比原图缩的倍数;预览盖
     ``height·k`` × ``width·k`` 个原图格(可能比原图多出一点,多出来的当未知)。``seen``:看到过的格
     (真假;画成透明度 :data:`PLAN_SEEN_ALPHA` 的白,垫在地板和墙下面)。"""
@@ -554,28 +658,26 @@ def _plan_pixels(ranks, k: int, width: int, height: int, s: int, seen=None, curb
         _blur(work, sigma)
         return _coverage(_resample(work, xs, ys), level)
 
-    # 墙:一格里有占据就算(细墙合并后不丢);地板(看得见的 = 空闲 + 占据):取比例
-    wall_a = layer(ranks == _RANK_OCC, True, _WALL_SIGMA, _WALL_LEVEL)
-    floor_a = layer(ranks != _RANK_UNKNOWN, False, _FLOOR_SIGMA, _FLOOR_LEVEL)
-    # 墙盖在地板上:透明度 = 墙 + 地板 × (1 − 墙);灰度 = 地板 × (1 − 墙) / 透明度(墙黑、地板白)
-    floor_a *= 1 - wall_a
-    alpha = wall_a
-    alpha += floor_a
-    white = floor_a
-    if curb is not None:
-        # 路沿(11-10):地面上的一道中灰(只压在地面那一层上,墙照样盖着)
-        curb_a = np.minimum(layer(curb, True, _WALL_SIGMA, _WALL_LEVEL), floor_a)
-        curb_a *= np.float32(1 - CURB_GRAY / 255)
-        white -= curb_a
-        del curb_a
-    if seen is not None:
-        # 看到过的(M9):淡淡的白,垫在地板、墙下面:透明度再加 看到过 × 0.35 × (1 − 上面那两层)
-        seen_a = layer(seen, False, _FLOOR_SIGMA, _FLOOR_LEVEL)
-        seen_a *= np.float32(PLAN_SEEN_ALPHA)
-        seen_a *= 1 - alpha
-        alpha += seen_a
-        white += seen_a
-        del seen_a
+    # 一层一层从下往上盖(不预乘):看到过(淡白)→ 地板(白)→ 岛(灰)→ 路沿(灰)→ 墙(黑)。
+    # 透明度 a ← c + (1 − c)·a,灰度×透明度 w ← c·g + (1 − c)·w(``c``:这层的覆盖率,``g``:这层的灰)。
+    alpha = np.zeros((out_h, out_w), dtype=np.float32)
+    white = np.zeros_like(alpha)
+
+    def over(cov, g: float) -> None:
+        nonlocal alpha, white
+        rest = 1 - cov
+        white = cov * np.float32(g) + rest * white
+        alpha = cov + rest * alpha
+
+    if seen is not None:                              # 看到过(M9):透明度 PLAN_SEEN_ALPHA 的白
+        over(layer(seen, False, _FLOOR_SIGMA, _FLOOR_LEVEL) * np.float32(PLAN_SEEN_ALPHA), 1.0)
+    # 地板(看得见的 = 空闲 + 占据):取比例;墙:一格里有占据就算(细墙合并后不丢)
+    over(layer(ranks != _RANK_UNKNOWN, False, _FLOOR_SIGMA, _FLOOR_LEVEL), 1.0)
+    if island is not None:                            # 绿化岛(11-29):整块中浅灰
+        over(layer(island, False, _FLOOR_SIGMA, _FLOOR_LEVEL), ISLAND_GRAY / 255)
+    if curb is not None:                              # 路沿(11-10;11-29 加深加粗)
+        over(layer(curb, True, _WALL_SIGMA, _WALL_LEVEL), CURB_GRAY / 255)
+    over(layer(ranks == _RANK_OCC, True, _WALL_SIGMA, _WALL_LEVEL), 0.0)
     px = np.empty((out_h, out_w, 2), dtype=np.uint8)
     px[..., 1] = np.rint(alpha * 255)
     # 全透明的地方灰度给白(地板色):不预乘透明度的缩放也不会在边上渗出黑边
@@ -606,9 +708,10 @@ def render_plan(ranks, *, seen=None, erase=None, curb=None) -> tuple[bytes, int]
     """``ranks``(:func:`grid_ranks` 出的)→ (平面图 PNG, 倍数)。范围跟 :func:`render` 出的预览
     一模一样,像素是它的倍数倍。``seen``、``erase``、``curb`` 同 :func:`render`。"""
     h, w = ranks.shape
-    curb = _curb_on_floor(curb, erase, ranks == _RANK_FREE)
+    curb, island = _curb_layers(curb, erase, ranks == _RANK_FREE, ranks == _RANK_OCC)
     ranks, mask = _overlay(ranks, seen, erase, _RANK_UNKNOWN, None)
     k = _shrink(w, h)
     width, height = -(-w // k), -(-h // k)
     s = plan_scale(width, height)
-    return _png_ga(_plan_pixels(ranks, k, width, height, s, seen=mask, curb=curb)), s
+    return _png_ga(_plan_pixels(ranks, k, width, height, s, seen=mask, curb=curb,
+                                 island=island)), s
