@@ -55,15 +55,52 @@ Future<Directory> Function() talkTempDir = getTemporaryDirectory;
 Future<void> Function(Uint8List bytes, String id) playTalk = _play;
 
 VideoPlayerController? _player;
+File? _playing;
 
+/// 外审 1.1 第 23 轮（Minor）：录音是个人数据，站点只留一天 —— 手机上听过的那份不留着：
+/// 放下一段、离开对讲页都删掉；临时目录里以前留下的（App 被杀等）顺手删。
 Future<void> _play(Uint8List bytes, String id) async {
-  final dir = await getTemporaryDirectory();
+  final dir = await talkTempDir();
   final f = File('${dir.path}/talk-$id.audio');
+  await stopTalkPlayback();
   await f.writeAsBytes(bytes, flush: true);
-  await _player?.dispose();
+  _playing = f;
+  _sweepTalkFiles(dir, keep: f.path);
   final p = _player = VideoPlayerController.file(f);
   await p.initialize();
   await p.play();
+}
+
+/// 停掉正在放的那段，删掉它的临时文件。
+Future<void> stopTalkPlayback() async {
+  final p = _player, f = _playing;
+  _player = null;
+  _playing = null;
+  try {
+    await p?.dispose();
+  } catch (_) {}
+  try {
+    if (f != null && f.existsSync()) f.deleteSync();
+  } on FileSystemException {
+    // 删不掉的下次放的时候再删
+  }
+}
+
+/// 临时目录里别的对讲录音（听过的 talk-*.audio、没发出去的 talk-out-*.m4a）删掉；
+/// 一小时内的录音不动（可能正在录）。
+void _sweepTalkFiles(Directory dir, {required String keep}) {
+  final old = DateTime.now().subtract(const Duration(hours: 1));
+  try {
+    for (final e in dir.listSync()) {
+      final name = e.uri.pathSegments.isEmpty ? '' : e.uri.pathSegments.last;
+      if (e is! File || e.path == keep) continue;
+      final heard = name.startsWith('talk-') && name.endsWith('.audio');
+      final unsent = name.startsWith('talk-out-') && name.endsWith('.m4a');
+      if (heard || (unsent && e.statSync().modified.isBefore(old))) e.deleteSync();
+    }
+  } on FileSystemException {
+    // 删不掉的留给系统清
+  }
 }
 
 class SiteTalk extends StatefulWidget {
@@ -106,8 +143,20 @@ class _SiteTalkState extends State<SiteTalk> {
     _limit?.cancel();
     _tick?.cancel();
     _poll?.cancel();
-    unawaited(_rec.dispose());
+    unawaited(_closeRec(_state == _Rec.rec)); // 还在开设备的：开好后看到已经卸了，自己停、删
+    unawaited(stopTalkPlayback());
     super.dispose();
+  }
+
+  /// 外审 1.1 第 23 轮（Minor）：录到一半离开页面 —— 停下、删掉那段，不留在手机上。
+  Future<void> _closeRec(bool recording) async {
+    if (recording) {
+      try {
+        final p = await _rec.stop();
+        if (p != null) File(p).deleteSync();
+      } catch (_) {}
+    }
+    await _rec.dispose();
   }
 
   Future<void> _load() async {
@@ -173,7 +222,7 @@ class _SiteTalkState extends State<SiteTalk> {
   }
 
   Future<void> _finish() async {
-    if (_state != _Rec.rec) return;
+    if (_state != _Rec.rec || !mounted) return; // 页面已经关了（dispose 里停、删过了）
     _limit?.cancel();
     _tick?.cancel();
     final ms = DateTime.now().difference(_t0 ?? DateTime.now()).inMilliseconds;

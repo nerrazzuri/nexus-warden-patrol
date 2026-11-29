@@ -237,3 +237,43 @@ def test_外审1_1_第22轮_1_照片还在传的时候撤销了_旧请求不能�
     me = [0.0] * 128
     me[2] = 1.0
     assert s.api.faces.match(me) is None
+
+
+def test_外审1_1_第23轮_3_撤销时删经过记录出错_一起回滚_重试照样删干净(站点, monkeypatch):
+    import sqlite3
+
+    from nexwar_site.guardpass import GuardPasses
+    s = 站点
+    s.api.guard_passes = gp = GuardPasses(s.db, now_ms=lambda: 5, faces=s.api.faces)
+    gina = _登(s, "gina")
+    assert s.req("POST", "/api/faces/me/photo", {"consent": True, "jpeg_b64": _照("face:1")},
+                 token=gina)[0] == 200
+    assert gp.seen("R1", "gina", how="face", score=0.9) > 0
+    real = gp.forget
+
+    def 坏(account, c=None):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(gp, "forget", 坏)
+    code, _ = s.req("POST", "/api/faces/me/remove", token=gina)
+    assert code >= 500
+    assert s.db.query("SELECT 1 FROM face_book WHERE account='gina'"), "一起回滚:不删一半"
+    monkeypatch.setattr(gp, "forget", real)
+    code, d = s.req("POST", "/api/faces/me/remove", token=gina)
+    assert code == 200, d
+    assert not s.db.query("SELECT 1 FROM face_book WHERE account='gina'")
+    assert not s.db.query("SELECT 1 FROM guard_passes WHERE account='gina'")
+
+
+def test_外审1_1_第23轮_3_人脸已经删了_经过记录还在的_再撤销一次照样删(站点):
+    from nexwar_site.guardpass import GuardPasses
+    s = 站点
+    s.api.guard_passes = gp = GuardPasses(s.db, now_ms=lambda: 5, faces=s.api.faces)
+    gina = _登(s, "gina")
+    assert s.req("POST", "/api/faces/me/photo", {"consent": True, "jpeg_b64": _照("face:1")},
+                 token=gina)[0] == 200
+    assert gp.seen("R1", "gina", how="face", score=0.9) > 0
+    with s.db.tx() as c:                                   # 以前版本删了一半留下的
+        c.execute("DELETE FROM face_book WHERE account='gina'")
+    code, d = s.req("POST", "/api/faces/me/remove", token=gina)
+    assert code == 200, d
+    assert not s.db.query("SELECT 1 FROM guard_passes WHERE account='gina'")

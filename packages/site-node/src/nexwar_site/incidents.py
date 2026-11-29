@@ -67,6 +67,8 @@ ARRIVAL_CAMERA = "front"
 #: 核实时机器人离开过现场(跑过别的任务)。
 AWAY = "机器人被派去做别的了"
 VERIFY_HOLD_MS = 30_000
+#: 外审 1.1 第 23 轮 #2:停在 dispatching、又没人在派,多久以后当成派到一半出错(毫秒)。
+STUCK_DISPATCH_MS = 30_000
 #: 1.1-3:报警以后这么久机器人还没到,算没核实成(毫秒)。
 VERIFY_TIMEOUT_MS = 10 * 60_000
 #: 告警没报成的入侵,补报多久以内的(W16 外审)。
@@ -132,6 +134,9 @@ class IncidentDesk:
         #: 一次做完(W16 外审:不加锁 40 个并发请求全放行)。
         self._rate_lock = threading.Lock()
         self._recent: dict[str, list[int]] = {}
+        #: 外审 1.1 第 23 轮 #2:这会儿正在派的(``_dispatch`` 里)。不在这里、又停在 dispatching
+        #: 超过 :data:`STUCK_DISPATCH_MS` 的,是派到一半出错没落账的:``retell`` 那一拍落成派失败
+        self._dispatching: set[int] = set()
         dispatcher.on_event(self._on_event)
         # 上次站点停掉时还在等回执的(dispatching):没人再落账了,不收的话会占住狗与防区到
         # OPEN_INCIDENT_MS。落成失败,写明狗可能已在路上(它的终态事件照样回写 result)。
@@ -196,6 +201,14 @@ class IncidentDesk:
                 except Exception:
                     log.exception("事件源 %s 限流的告警报不出去", source)
         return ok
+
+    def refund(self, source: str) -> None:
+        """外审 1.1 第 23 轮 #1::meth:`allow` 放行了、调用的却没收成(报警输入落库失败,会重交):
+        把这一下的额度退回去 —— 不然重交的几十次把额度吃光,真收的时候反被限流丢掉。"""
+        with self._rate_lock:
+            hits = self._recent.get(source)
+            if hits:
+                hits.pop()
 
     def set_intercept(self, name: str, *, map_id: str, map_version: str, x: float, y: float,
                       yaw: float) -> None:
@@ -553,11 +566,22 @@ class IncidentDesk:
 
     async def _dispatch(self, iid: int) -> None:
         """给已占位(``dispatching``)的那条派 ``goto``,按回执落账;派失败了提升并进来的事件。"""
-        row = self._row(iid)
-        point = self.intercept(row["intercept"])
-        target = MapPose(map_id=point["map_id"], map_version=point["map_version"],
-                         frame_id="map", x=point["x"], y=point["y"], yaw=point["yaw"]).to_wire()
+        self._dispatching.add(iid)
         try:
+            await self._dispatch_one(iid)
+        finally:
+            self._dispatching.discard(iid)
+
+    async def _dispatch_one(self, iid: int) -> None:
+        row: dict[str, Any] = {"event_id": iid}
+        try:
+            # 外审 1.1 第 23 轮 #2:读库、找拦截点也在里面 —— 这里出错也落成派失败(照样报没狗去),
+            # 不留在 dispatching(重交的按事件号去重,会当成已经处理过)
+            row = self._row(iid)
+            point = self.intercept(row["intercept"])
+            target = MapPose(map_id=point["map_id"], map_version=point["map_version"],
+                             frame_id="map", x=point["x"], y=point["y"],
+                             yaw=point["yaw"]).to_wire()
             self.dispatcher.check_auto(row["robot_id"])  # W33 外审:占位到发之间改了开关也拦
             r = await self.dispatcher.goto(row["robot_id"], target, None,
                                            issued_by=f"incident:{row['source']}",
@@ -636,6 +660,7 @@ class IncidentDesk:
             return
         self._publish(self._row(nxt["id"]))
         if isinstance(got, int):
+            self._dispatching.add(got)                    # 任务还没起来也算正在派(_unstick 别抢)
             task = asyncio.get_running_loop().create_task(self._dispatch_and_publish(got))
             self._followups.add(task)
             task.add_done_callback(self._followups.discard)
@@ -703,6 +728,7 @@ class IncidentDesk:
         """补报告警没报成的入侵(上次报不出去的、站点重启前没来得及报的)。只补最近 ``RETELL_MS``
         里的:
         更早的再报出来也只是噪音(事件页里看得见)。站点告警循环每拍调。回补成了几条。"""
+        self._unstick()
         if self.on_outcome is None:
             return 0
         rows = self.db.query(
@@ -710,6 +736,32 @@ class IncidentDesk:
             f"({','.join('?' * len(ALERT_OUTCOMES))}) ORDER BY id",
             (self._now() - RETELL_MS, *sorted(ALERT_OUTCOMES)))
         return sum(self._tell(r["id"]) for r in rows)
+
+    def _unstick(self) -> None:
+        """外审 1.1 第 23 轮 #2:停在 dispatching、又没人在派的(派到一半出错、落账也没落成):
+        落成派失败,提升并进来的,报没狗去 —— 不许一直占着狗、防区,也不许一声不吭。"""
+        try:
+            rows = self.db.query("SELECT id FROM incidents WHERE outcome='dispatching' "
+                                 "AND received_at<?", (self._now() - STUCK_DISPATCH_MS,))
+        except Exception:
+            log.exception("查卡在派单中的入侵没查成")
+            return
+        for r in rows:
+            iid = int(r["id"])
+            if iid in self._dispatching:
+                continue
+            try:
+                with self.db.tx() as c:
+                    n = c.execute("UPDATE incidents SET outcome='dispatch_failed', "
+                                  "note='派单中途出错,没派出去' WHERE id=? "
+                                  "AND outcome='dispatching'", (iid,)).rowcount
+                if not n:
+                    continue
+                log.error("入侵 %s 卡在派单中:落成派失败", iid)
+                self._promote_follower(iid)
+                self._publish(self._row(iid))
+            except Exception:
+                log.exception("入侵 %s 卡在派单中:落成派失败没成(下一拍再来)", iid)
 
     def _on_event(self, robot_id: str, e: Event) -> None:
         result = _TERMINAL.get(e.kind)

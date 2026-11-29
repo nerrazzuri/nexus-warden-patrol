@@ -148,8 +148,10 @@ class GuardPasses:
         return {"passes": out, "truncated": len(rows) > LIST_MAX,
                 "keep_days": KEEP_MS // 86_400_000}
 
-    def forget(self, account: str) -> int:
-        """撤销人脸同意时一起删这个人的经过记录。"""
+    def forget(self, account: str, c: Any = None) -> int:
+        """撤销人脸同意时一起删这个人的经过记录。``c``:放在调用的那个事务里(跟删人脸一起)。"""
+        if c is not None:
+            return c.execute("DELETE FROM guard_passes WHERE account=?", (account,)).rowcount
         with self.db.tx() as c:
             return c.execute("DELETE FROM guard_passes WHERE account=?", (account,)).rowcount
 

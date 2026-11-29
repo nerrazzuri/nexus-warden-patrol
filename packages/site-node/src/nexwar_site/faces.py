@@ -179,11 +179,14 @@ class FaceBook:
             self._cache = None
         return self.view(account)
 
-    def remove(self, account: str) -> bool:
-        """撤销同意 / 管理员删:这个人的特征值全删。"""
+    def remove(self, account: str, *, also: Callable[[Any], Any] | None = None) -> bool:
+        """撤销同意 / 管理员删:这个人的特征值全删。``also(c)``:同一个事务里一起删的别的
+        (外审 1.1 第 23 轮 #3:经过记录 —— 一起删成或一起没删,重试照样删得干净)。"""
         with self._lock:
             with self.db.tx() as c:
                 n = c.execute("DELETE FROM face_book WHERE account=?", (account,)).rowcount
+                if also is not None:
+                    also(c)
             self._revoked[account] = self._revoked.get(account, 0) + 1
             self._cache = None
         return bool(n)

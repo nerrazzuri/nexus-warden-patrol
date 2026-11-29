@@ -836,3 +836,60 @@ def test_外审1_1_第22轮_2_落不了库就不回ACK(核, monkeypatch):
         assert _等到(lambda: got == ["dev-pir-5"])
     finally:
         rx.stop()
+
+
+def test_外审1_1_第23轮_1_落库失败的重交不吃限流额度_库好了照样收(核, monkeypatch):
+    import sqlite3
+    t = 核
+    _门磁(t, "pir-5", link={"via": "sia", "account": "1234", "zone": "5"})
+    got: list = []
+    rx = AlarmInputs(t.db, fire=lambda s, b: got.append(s), now_ms=t.clock,
+                     allow=t.desk.allow, refund=t.desk.refund)
+    real = t.db.tx
+
+    def 坏(*a, **k):
+        raise sqlite3.OperationalError("disk I/O error")
+    sia = _sia(b'"SIA-DCS"0007R0L0#1234[#1234|Nri5/BA005]')
+    try:
+        monkeypatch.setattr(t.db, "tx", 坏)
+        for _ in range(40):                                # 主机一直重发(比每分钟 30 条还多)
+            assert b'"NAK"' in rx.on_sia(sia)
+        monkeypatch.setattr(t.db, "tx", real)
+        assert b'"ACK"' in rx.on_sia(sia), "库好了:这次收下,不被当成报得太多"
+        assert _等到(lambda: got == ["dev-pir-5"])
+    finally:
+        rx.stop()
+
+
+async def test_外审1_1_第23轮_2_占了位以后派单出错_落成派失败报没狗去_不留在派单中(核, monkeypatch):
+    import sqlite3
+    t = 核
+    await t.run(12)
+    _门磁(t)
+    real = t.desk._row
+    boom = [True]
+
+    def 坏一次(rid):
+        if boom[0]:
+            boom[0] = False
+            raise sqlite3.OperationalError("database is locked")
+        return real(rid)
+    monkeypatch.setattr(t.desk, "_row", 坏一次)
+    r = await _触发(t)
+    assert r["outcome"] == "dispatch_failed", r
+    assert not t.db.query("SELECT 1 FROM incidents WHERE outcome='dispatching'")
+    assert _开着(t, "intrusion_unanswered") or _开着(t, "intrusion"), "报没狗去,不一声不吭"
+
+
+def test_外审1_1_第23轮_2_停在派单中又没人在派的_过一会儿落成派失败(核):
+    t = 核
+    _门磁(t)
+    with t.db.tx() as c:
+        iid = c.execute("INSERT INTO incidents(source, event_id, type, zone, received_at, outcome, "
+                        "note, detail, verify) VALUES ('dev-door-1','e1','intrusion','-',?,"
+                        "'dispatching','','{}',0)", (t.clock(),)).lastrowid
+    t.desk.retell()
+    assert t.desk._row(iid)["outcome"] == "dispatching", "刚占位的不抢"
+    t.clock.advance(31)
+    t.desk.retell()
+    assert t.desk._row(iid)["outcome"] == "dispatch_failed"

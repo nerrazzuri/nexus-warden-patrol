@@ -1188,7 +1188,7 @@ class Server:
         # 1.1-3:不会签名的报警设备 —— 触发网址、报警主机(SIA DC-09)、IO 模块干接点(Modbus TCP)
         from nexwar_site.alarm_in import AlarmInputs
         self.alarm_in = AlarmInputs(
-            self.db, now_ms=wall_ms, allow=self.incidents.allow,
+            self.db, now_ms=wall_ms, allow=self.incidents.allow, refund=self.incidents.refund,
             fire=lambda src, body: self.loop.call(lambda: self.incidents.handle(src, body),
                                                   timeout_s=self.dispatcher.ack_timeout_s + 5))
         self.alarm_in.alerts = self._loop_alerts

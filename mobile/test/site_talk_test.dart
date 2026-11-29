@@ -74,6 +74,20 @@ void main() {
     expect(File(rec.path!).existsSync(), isFalse, reason: '传完删掉本机的录音');
   });
 
+  testWidgets('外审 1.1 第 23 轮：录到一半离开页面，手机上的那段删掉、不发', (t) async {
+    final api = FakeApi('guard');
+    await open(t, api);
+    final g = await t.startGesture(t.getCenter(find.byKey(SiteTalk.holdKey)));
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await t.pump();
+    expect(File(rec.path!).existsSync(), isTrue);
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await g.up();
+    expect(File(rec.path!).existsSync(), isFalse, reason: '不留在手机上');
+    expect(api.talked, isEmpty);
+  });
+
   testWidgets('点一下就松开：不发，说太短', (t) async {
     final api = FakeApi('guard');
     await open(t, api);

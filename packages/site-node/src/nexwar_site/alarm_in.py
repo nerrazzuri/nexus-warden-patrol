@@ -239,6 +239,7 @@ class AlarmInputs:
 
     def __init__(self, db: Any, *, fire: Callable[[str, dict[str, Any]], Any],
                  allow: Callable[[str], bool] | None = None,
+                 refund: Callable[[str], None] | None = None,
                  now_ms: Callable[[], int], read: Callable[..., list[bool]] = read_inputs,
                  background: bool = True) -> None:
         self.db = db
@@ -251,6 +252,7 @@ class AlarmInputs:
             if background else 0
         self._fire = fire
         self._allow = allow
+        self._refund = refund
         self._now = now_ms
         self._read = read
         #: 告警台(站点主程序接上):IO 模块读不到报 P2。
@@ -323,6 +325,11 @@ class AlarmInputs:
         except Exception:
             with self._qlock:
                 self._queued -= 1
+            if self._refund is not None:         # 外审 1.1 第 23 轮 #1:没收成,限流额度退回去
+                try:
+                    self._refund(source)
+                except Exception:
+                    log.exception("设备 %s 的限流额度没退成", dev_id)
             log.exception("设备 %s 的报警没落成库:这次不收,等重交(%s)", dev_id, what)
             return {"outcome": OVERLOADED}
         self.start_worker()

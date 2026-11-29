@@ -2708,12 +2708,17 @@ class _Handler(TlsHandlerMixin):
         """外审 1.1 第 5 轮 #2:账号删了,这个人的人脸特征值、比对缓存、还没写完的登记(撤销代次)
         和经过记录一起删 —— 不然同名的新账号会继承前人的资料。"""
         out: dict[str, Any] = {}
-        if self.site.faces is not None and self.site.faces.remove(name):
-            out["faces_deleted"] = True
-        if self.site.guard_passes is not None:
-            n = self.site.guard_passes.forget(name)
-            if n:
-                out["passes_deleted"] = n
+        gp, passes = self.site.guard_passes, [0]
+
+        def _passes(c: Any) -> None:
+            passes[0] = gp.forget(name, c)
+        if self.site.faces is not None:              # 外审 1.1 第 23 轮 #3:同一个事务删
+            if self.site.faces.remove(name, also=_passes if gp is not None else None):
+                out["faces_deleted"] = True
+        elif gp is not None:
+            passes[0] = gp.forget(name)
+        if passes[0]:
+            out["passes_deleted"] = passes[0]
         return out
 
     def _faces(self, method: str, who: str | None, action: str | None, user) -> None:
@@ -2754,10 +2759,16 @@ class _Handler(TlsHandlerMixin):
         if acc != me:
             self._need(user, MANAGE)
         self._audit_target = f"faces/{acc}"
-        if not book.remove(acc):
+        # 外审 1.1 第 23 轮 #3:撤销同意:人脸和经过记录同一个事务删;人脸已经删了、经过记录还在
+        # (以前删了一半)的,再撤销一次照样删
+        gp, passes = self.site.guard_passes, [0]
+
+        def _passes(c: Any) -> None:
+            passes[0] = gp.forget(acc, c)
+        if not book.remove(acc, also=_passes if gp is not None else None) and not passes[0]:
             raise HttpError(404, "这个人没登记过")
-        if self.site.guard_passes is not None:       # 撤销同意:经过记录一起删
-            self._audit_detail = {"passes_deleted": self.site.guard_passes.forget(acc)}
+        if gp is not None:
+            self._audit_detail = {"passes_deleted": passes[0]}
         return self._send_json(200, book.view(acc) if acc == me else {"faces": book.list()})
 
     def _guard_passes(self, method: str, user) -> None:
