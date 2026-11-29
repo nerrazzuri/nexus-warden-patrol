@@ -605,7 +605,8 @@ CREATE TABLE IF NOT EXISTS alarm_inbox (
     created_ms INTEGER NOT NULL,
     next_ms    INTEGER NOT NULL,
     attempts   INTEGER NOT NULL DEFAULT 0,
-    error      TEXT NOT NULL DEFAULT ''
+    error      TEXT NOT NULL DEFAULT '',
+    told       INTEGER NOT NULL DEFAULT 0
 );
 -- 商业化 B1c:名单第一版 —— 时段 / 人员授权。
 CREATE TABLE IF NOT EXISTS authorizations (

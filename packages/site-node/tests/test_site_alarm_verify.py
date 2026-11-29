@@ -893,3 +893,32 @@ def test_外审1_1_第23轮_2_停在派单中又没人在派的_过一会儿落�
     t.clock.advance(31)
     t.desk.retell()
     assert t.desk._row(iid)["outcome"] == "dispatch_failed"
+
+
+def test_扫一遍1_1_收下的报警一直派不出去_报P1叫人_不一声不吭(核):
+    t = 核
+    _门磁(t, "pir-5", link={"via": "sia", "account": "1234", "zone": "5"})
+    calls: list = []
+    ok = [False]
+
+    def 派不成(source, body):
+        calls.append(body["event_id"])
+        if not ok[0]:
+            raise TimeoutError("事件循环卡着")
+        return {"outcome": "dispatched"}
+    rx = AlarmInputs(t.db, fire=派不成, now_ms=t.clock)
+    rx.alerts = t.alerts
+    try:
+        assert b'"ACK"' in rx.on_sia(_sia(b'"SIA-DCS"0007R0L0#1234[#1234|Nri5/BA005]'))
+        for n in range(1, alarm_in.TELL_AFTER + 2):
+            assert _等到(lambda n=n: len(calls) >= n)
+            t.clock.advance(alarm_in.RETRY_MAX_S + 1)
+        assert _等到(lambda: _开着(t, "intrusion_unanswered"))
+        [p1] = _开着(t, "intrusion_unanswered")
+        assert p1.level.name == "P1" and "pir-5" in p1.title
+        assert p1.count == 1, "只报一次,接着派"
+        ok[0] = True
+        t.clock.advance(alarm_in.RETRY_MAX_S + 1)
+        assert _等到(lambda: not t.db.query("SELECT 1 FROM alarm_inbox"))
+    finally:
+        rx.stop()

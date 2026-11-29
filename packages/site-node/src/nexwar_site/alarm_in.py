@@ -65,6 +65,9 @@ OVERLOADED = "overloaded"
 #: (秒,翻倍到上限),落库超过 :data:`INBOX_GIVEUP_MS` 还没派成的不派了(记错误日志)。
 RETRY_BASE_S, RETRY_MAX_S = 2, 60
 INBOX_GIVEUP_MS = 3600_000
+#: 扫一遍 1.1(中途失败):一条报警连着派不成这么多次(约 14 秒),报 P1「无机器人去」叫人,
+#: 照样接着重派 —— 不许一声不吭地等一小时再丢
+TELL_AFTER = 3
 #: SIA 入侵类事件码;Contact ID 入侵类(新事件 qualifier 1)。
 SIA_CODES = frozenset({"BA", "BV", "PA", "HA", "TA"})
 CID_CODES = frozenset({*range(120, 140), 144, 145})
@@ -359,10 +362,12 @@ class AlarmInputs:
     def _fire_next(self) -> bool:
         """派最早的一条到点的;回有没有派(派了就接着看下一条)。"""
         now = self._now()
-        old = self.db.query("SELECT id, dev_id FROM alarm_inbox WHERE created_ms<?",
+        old = self.db.query("SELECT * FROM alarm_inbox WHERE created_ms<?",
                             (now - INBOX_GIVEUP_MS,))
         for r in old:
             log.error("设备 %s 的报警一小时还没派成,不派了", r["dev_id"])
+            if not r["told"]:                        # 一次都没报过(比如 P1 一直报不出去):最后再报
+                self._tell_stuck(r, str(r["error"] or "一小时没派成"))
             self._done(r["id"])
         rows = self.db.query("SELECT * FROM alarm_inbox WHERE next_ms<=? ORDER BY id LIMIT 1",
                              (now,))
@@ -377,9 +382,30 @@ class AlarmInputs:
             with self.db.tx() as c:
                 c.execute("UPDATE alarm_inbox SET attempts=attempts+1, next_ms=?, error=? "
                           "WHERE id=?", (now + wait_s * 1000, str(exc)[:200], r["id"]))
+            if int(r["attempts"]) + 1 >= TELL_AFTER and not r["told"]:
+                self._tell_stuck(r, str(exc))
             return True
         self._done(r["id"])
         return True
+
+    def _tell_stuck(self, r: Any, why: str) -> None:
+        """报警收下了、派了几次都没派成:报 P1「无机器人去」(跟没核实成同一种)叫人。报成了记下。"""
+        if self.alerts is None:
+            return
+        from nexwar_site.alert_sources import SITE
+        name = r["dev_id"]
+        try:
+            self.alerts.raise_alert(
+                kind="intrusion_unanswered", robot=SITE,
+                title=f"报警器 {name} 报警,无机器人去:站点派不出去",
+                detail=f"派了 {int(r['attempts']) + 1} 次都没成({why[:150]});"
+                       "站点照样接着派,先派人去看",
+                context={"device": r["dev_id"]})
+        except Exception:
+            log.exception("设备 %s 的报警派不出去:P1 也没报成(下次再报)", r["dev_id"])
+            return
+        with self.db.tx() as c:
+            c.execute("UPDATE alarm_inbox SET told=1 WHERE id=?", (r["id"],))
 
     def _done(self, row_id: int) -> None:
         with self.db.tx() as c:
