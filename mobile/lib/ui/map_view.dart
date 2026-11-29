@@ -482,7 +482,7 @@ const int _rasterSeen = 232;
 const double _planSeenAlpha = 0.35;
 
 /// 路沿、绿化岛（站点 `CURB_GRAY`，预览、平面图一样）。
-const int _curbGray = 150;
+const int _curbGray = 110;
 
 /// 图例里底图那三样：地面、墙和障碍物、没扫到；[seen]（站点说这一版有）再加一样「看到过、狗没走过」。色块
 /// 跟图过同一个深色滤镜，跟图上看到的一个色。
@@ -509,7 +509,7 @@ List<NwLegendItem> mapBaseLegend(BuildContext context, {required bool plan, bool
                           ? Color.fromARGB((_planSeenAlpha * 255).round(), 255, 255, 255)
                           : const Color.fromARGB(255, _rasterSeen, _rasterSeen, _rasterSeen)))),
           label: tr('Scanned; not covered by the robot', '已扫描，机器人未到达')),
-    if (curb) NwLegendItem(swatch: gray(_curbGray), label: tr('Curb / raised island (avoided when planning)', '路沿、绿化岛（规划尽量绕开）')),
+    if (curb) NwLegendItem(swatch: gray(_curbGray), label: tr('Curb (dark line), raised island inside it (light fill); avoided when planning', '路沿（深灰线）、圈里的绿化岛（浅灰）；规划尽量绕开')),
     NwLegendItem(
         swatch: plan
             ? Container(
