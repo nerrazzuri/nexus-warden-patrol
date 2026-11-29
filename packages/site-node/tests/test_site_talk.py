@@ -239,3 +239,59 @@ def test_外审1_1_第18轮_2_录音没传完就断了_不存不派(站点):
     c.close()
     assert got.startswith(b"HTTP/1.1 400"), got[:80]
     assert s.talk.list("A") == [] and not s.dog.deter_on("speaker")
+
+
+def test_外审1_1_第21轮_1_录音写到一半磁盘满_不留文件也不留记录(tmp_path, monkeypatch):
+    from nexwar_site.db import SiteDB
+    desk = TalkDesk(SiteDB(tmp_path / "s.db"), tmp_path / "talk", now_ms=lambda: 1_000_000)
+    real = Path.write_bytes
+
+    def 半截(self, data):
+        real(self, data[: len(data) // 2])
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(Path, "write_bytes", 半截)
+    with pytest.raises(OSError):
+        desk.save_out("A", "gina", b"x" * 1000, "audio/mp4")
+    monkeypatch.setattr(Path, "write_bytes", real)
+    assert list((tmp_path / "talk").iterdir()) == [], "半截的删掉"
+    assert desk.list("A") == [], "没存成的不留记录"
+
+
+def test_外审1_1_第21轮_1_回话写完了记库失败_文件删掉(tmp_path):
+    import sqlite3
+
+    from nexwar_site.db import SiteDB
+    db = SiteDB(tmp_path / "s.db")
+    desk = TalkDesk(db, tmp_path / "talk", now_ms=lambda: 1_000_000)
+    want = desk.want_reply("A", "gina")
+
+    class 坏库:
+        def query(self, *a, **k):
+            return db.query(*a, **k)
+
+        def tx(self):
+            raise sqlite3.OperationalError("database is locked")
+    desk.db = 坏库()
+    with pytest.raises(sqlite3.OperationalError):
+        desk.save_reply("A", want["id"], b"RIFF....")
+    assert list((tmp_path / "talk").iterdir()) == []
+
+
+def test_外审1_1_第21轮_1_没有记录的旧录音文件_到点也删(tmp_path):
+    import os
+    import time as _t
+
+    from nexwar_site.db import SiteDB
+    desk = TalkDesk(SiteDB(tmp_path / "s.db"), tmp_path / "talk", now_ms=lambda: 1_000_000)
+    keep = desk.save_out("A", "gina", b"x" * 10, "audio/mp4")
+    root = tmp_path / "talk"
+    old = _t.time() - talk_mod.KEEP_MS / 1000 - 60
+    for name in ("0123456789abcdef.m4a", "fedcba9876543210.webm.part"):   # 以前存的时候出错留下的
+        (root / name).write_bytes(b"y")
+        os.utime(root / name, (old, old))
+    (root / "00000000000000aa.wav.part").write_bytes(b"z")                 # 正在写的:是新的
+    (root / "别的.txt").write_bytes(b"n")
+    os.utime(root / "别的.txt", (old, old))
+    desk.prune()
+    assert sorted(p.name for p in root.iterdir()) == sorted(
+        [f"{keep['id']}.m4a", "00000000000000aa.wav.part", "别的.txt"])

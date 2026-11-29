@@ -13,8 +13,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import re
 import secrets
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -32,6 +35,8 @@ MIMES = {"audio/mp4": "m4a", "audio/m4a": "m4a", "audio/x-m4a": "m4a", "audio/aa
          "audio/webm": "webm", "audio/ogg": "ogg", "audio/wav": "wav", "audio/x-wav": "wav",
          "audio/mpeg": "mp3"}
 SERVE_MIME = {v: k for k, v in reversed(list(MIMES.items()))}
+#: 录音目录里认得的文件名(编号.后缀,写到一半的多个 .part)。
+_NAME = re.compile(r"^([0-9a-f]{16})\.[a-z0-9]{2,4}(?:\.part)?$")
 
 
 class TalkError(ValueError):
@@ -48,6 +53,19 @@ class TalkDesk:
     def _file(self, tid: str, ext: str) -> Path:
         return self.root / f"{tid}.{ext}"
 
+    def _write(self, tid: str, ext: str, data: bytes) -> None:
+        """外审 1.1 第 21 轮 #1:先写 ``.part``、写完再改名 —— 正式名字下不会有半截的;
+        写不成(磁盘满)就删掉,不留没人管的文件。"""
+        self.root.mkdir(parents=True, exist_ok=True)
+        part = self._file(tid, ext + ".part")
+        try:
+            part.write_bytes(data)
+            part.replace(self._file(tid, ext))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
+            raise
+
     def save_out(self, robot: str, account: str, data: bytes, mime: str) -> dict[str, Any]:
         """保安说的一段 → 记下、存盘,回这一条。"""
         mime = (mime or "").split(";", 1)[0].strip().lower()
@@ -59,13 +77,19 @@ class TalkDesk:
         if len(data) > MAX_BYTES:
             raise TalkError(f"录音太长(最多 {MAX_SECONDS} 秒)")
         tid = secrets.token_hex(8)
-        self.root.mkdir(parents=True, exist_ok=True)
-        self._file(tid, ext).write_bytes(data)
         now = self._now()
+        # 外审 1.1 第 21 轮 #1:先登记再写文件 —— 写到一半进程没了,也有记录管着、到点删
         with self.db.tx() as c:
             c.execute("INSERT INTO talk_clips(id, robot, direction, account, ext, bytes, "
                       "created_ms, state) VALUES (?,?,?,?,?,?,?,?)",
                       (tid, robot, "out", account, ext, len(data), now, "saved"))
+        try:
+            self._write(tid, ext, data)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                with self.db.tx() as c:
+                    c.execute("DELETE FROM talk_clips WHERE id=?", (tid,))
+            raise
         return self.get(tid)
 
     def want_reply(self, robot: str, account: str) -> dict[str, Any]:
@@ -136,11 +160,15 @@ class TalkDesk:
                              "AND state='waiting'", (tid, robot))
         if not rows or not data or len(data) > 2 * MAX_BYTES:
             return False
-        self.root.mkdir(parents=True, exist_ok=True)
-        self._file(tid, "wav").write_bytes(data)
-        with self.db.tx() as c:
-            c.execute("UPDATE talk_clips SET state='recorded', bytes=? WHERE id=?",
-                      (len(data), tid))
+        self._write(tid, "wav", data)
+        try:
+            with self.db.tx() as c:
+                c.execute("UPDATE talk_clips SET state='recorded', bytes=? WHERE id=?",
+                          (len(data), tid))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                self._file(tid, "wav").unlink(missing_ok=True)
+            raise
         return True
 
     def audio(self, tid: str) -> tuple[bytes, str]:
@@ -159,6 +187,7 @@ class TalkDesk:
         gone = []
         for r in old:
             try:
+                self._file(r["id"], r["ext"] + ".part").unlink(missing_ok=True)
                 self._file(r["id"], r["ext"]).unlink(missing_ok=True)
                 gone.append(r["id"])
             except OSError:
@@ -170,4 +199,25 @@ class TalkDesk:
             with self.db.tx() as c:
                 c.executemany("DELETE FROM talk_clips WHERE id=?", [(i,) for i in gone])
             self._stuck.difference_update(gone)
+        self._sweep()
         return len(gone)
+
+    def _sweep(self) -> int:
+        """外审 1.1 第 21 轮 #1:目录里没有记录、放了超过一天的录音文件也删(以前存的时候出过错
+        留下的)。按文件自己的修改时间算:正在写的都是新的,不会误删。"""
+        if not self.root.is_dir():
+            return 0
+        known = {r["id"] for r in self.db.query("SELECT id FROM talk_clips")}
+        cut = time.time() - KEEP_MS / 1000
+        n = 0
+        for p in self.root.iterdir():
+            m = _NAME.match(p.name)
+            if m is None or m.group(1) in known:
+                continue
+            with contextlib.suppress(OSError):
+                if p.stat().st_mtime < cut:
+                    p.unlink()
+                    n += 1
+        if n:
+            log.info("删了 %d 个没有记录的旧录音文件", n)
+        return n
