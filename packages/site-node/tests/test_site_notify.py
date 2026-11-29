@@ -302,7 +302,11 @@ def test_外审1_1_第2轮_6_邮件拒了一部分_只重发拒了的(台, monke
         def login(self, *a): pass
         def send_message(self, m):
             sent.append(m["To"])
-            return dict(refuse)
+            if m["To"] in refuse:                  # 一封只一个收件人:拒了就是这一个
+                raise notify.smtplib.SMTPRecipientsRefused({m["To"]: refuse[m["To"]]})
+            return {}
+        def quit(self): pass
+        def close(self): pass
     monkeypatch.setattr(notify, "_SMTP", 假SMTP)
     n.sender = notify.Sender()
     n.save({"kind": "email", "name": "邮件", "targets": ["a@x.my", "b@x.my"], "secret": "pw",
@@ -314,7 +318,7 @@ def test_外审1_1_第2轮_6_邮件拒了一部分_只重发拒了的(台, monke
     refuse.clear()
     clock[0] += 3600_000
     n.tick()
-    assert sent == ["a@x.my, b@x.my", "b@x.my"]
+    assert sent == ["a@x.my", "b@x.my", "b@x.my"]
     assert _队(db)[0]["sent_ms"] is not None
 
 
@@ -772,3 +776,83 @@ def test_外审1_1_第15轮_1_STARTTLS回复慢_握手只用剩下的时间():
     assert _t.monotonic() - t0 < 0.85
     s.close()
     srv.close()
+
+
+def test_外审1_1_第20轮_1_邮件一个收件人卡着_别的收件人照样收到(台, monkeypatch):
+    """真 smtplib 一个一个收件人地走:RCPT 卡着的那个不挡别的,下一拍先发没试过的。"""
+    import socket
+    import threading
+    import time as _t
+    desk, n, f, clock, db = 台
+    monkeypatch.setattr(notify, "CHANNEL_BUDGET_S", 0.5)
+    stop = threading.Event()
+    got: list[str] = []
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    port = srv.getsockname()[1]
+
+    def 一个连接(conn):
+        conn.settimeout(5)
+        with conn:
+            conn.sendall(b"220 ok ESMTP\r\n")
+            buf, rcpt, body = b"", "", False
+            while not stop.is_set():
+                try:
+                    chunk = conn.recv(4096)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                buf += chunk
+                while b"\r\n" in buf:
+                    line, buf = buf.split(b"\r\n", 1)
+                    up = line.upper()
+                    if body:
+                        if line == b".":
+                            body = False
+                            got.append(rcpt)
+                            conn.sendall(b"250 queued\r\n")
+                        continue
+                    if up.startswith(b"RCPT"):
+                        rcpt = line.decode().split("<", 1)[1].rstrip(">")
+                        if rcpt.startswith("bad"):
+                            stop.wait(3)                  # 这个地址一直不回
+                            return
+                        conn.sendall(b"250 ok\r\n")
+                    elif up == b"DATA":
+                        body = True
+                        conn.sendall(b"354 go\r\n")
+                    elif up == b"QUIT":
+                        conn.sendall(b"221 bye\r\n")
+                        return
+                    else:
+                        conn.sendall(b"250 ok\r\n")
+
+    def 收():
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=一个连接, args=(conn,), daemon=True).start()
+    threading.Thread(target=收, daemon=True).start()
+    n.sender = notify.Sender()
+    n.save({"kind": "email", "name": "邮件", "targets": ["bad@x.my", "good@x.my"],
+            "secret": "pw", "config": {"host": "127.0.0.1", "port": port, "security": "none",
+                                         "from": "a@x.my"}})
+    desk.raise_alert(kind="stuck", robot="R1", title="卡住")
+    try:
+        for _ in range(3):
+            t0 = _t.monotonic()
+            n.tick()
+            assert _t.monotonic() - t0 < 1.5, "卡着的那个也拖不过这一拍的预算"
+            if "good@x.my" in got:
+                break
+            clock[0] += notify.BACKOFF_MAX_S * 1000
+    finally:
+        stop.set()
+        srv.close()
+    assert got == ["good@x.my"], "正常的地址收到了,卡着的那个没算发到"
+    row = _队(db)[0]
+    assert row["sent_ms"] is None and row["done"] == "good@x.my"

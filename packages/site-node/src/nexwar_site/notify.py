@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -549,35 +550,73 @@ class Sender:
                    ch.get("_deadline"))
 
     def _email(self, ch: dict[str, Any], msg: dict[str, str], alert: dict[str, Any]) -> None:
+        """外审 1.1 第 20 轮 #1:一个收件人一封、各自投递(走 :meth:`_each`)—— 一个地址卡着、
+        断开,不挡别的地址;没发到的记下来,下一次排到后面。连接能接着用就接着用,一个收件人把连接
+        弄坏了(超时、断开)就换一条再发下一个;连不上服务器的,剩下的不再一个个去连。"""
         cfg = ch["config"]
-        m = EmailMessage()
-        m["Subject"] = msg["head"]
-        m["From"] = cfg.get("from") or cfg.get("user")
-        m["To"] = ", ".join(ch["targets"])
-        m.set_content(msg["body"])
+        deadline = ch.get("_deadline")
+        box: dict[str, Any] = {"s": None, "down": None}
+
+        def drop() -> None:
+            s, box["s"] = box["s"], None
+            if s is not None:
+                with contextlib.suppress(Exception):
+                    s.close()
+
+        def one(to: str) -> None:
+            if box["down"] is not None:
+                raise SendError(box["down"])
+            if box["s"] is None:
+                try:
+                    box["s"] = self._smtp_open(ch)
+                except (smtplib.SMTPException, OSError, TimeoutError) as exc:
+                    box["down"] = f"邮件发不出去:{exc}"
+                    raise SendError(box["down"]) from None
+            m = EmailMessage()
+            m["Subject"] = msg["head"]
+            m["From"] = cfg.get("from") or cfg.get("user")
+            m["To"] = to
+            m.set_content(msg["body"])
+            try:
+                box["s"].send_message(m)
+            except smtplib.SMTPRecipientsRefused:     # 只拒了这一个:连接还能接着用
+                raise SendError("邮件收件人被拒") from None
+            except (smtplib.SMTPException, OSError, TimeoutError) as exc:
+                drop()
+                raise SendError(f"邮件发不出去:{exc}") from None
+            except BaseException:
+                drop()
+                raise
+        try:
+            self._each(ch["targets"], one, deadline)
+        finally:
+            s = box["s"]
+            if s is not None:
+                with contextlib.suppress(Exception):
+                    s.quit()
+            drop()
+
+    @staticmethod
+    def _smtp_open(ch: dict[str, Any]) -> smtplib.SMTP:
+        cfg = ch["config"]
         host, port = cfg["host"], int(cfg.get("port") or 587)
         sec = cfg.get("security") or "starttls"
+        if sec == "ssl":
+            s: smtplib.SMTP = _SMTP_SSL(host, port, timeout=_timeout(ch),
+                                        context=ssl.create_default_context(),
+                                        deadline=ch.get("_deadline"))
+        else:
+            s = _SMTP(host, port, timeout=_timeout(ch), deadline=ch.get("_deadline"))
         try:
-            if sec == "ssl":
-                s: smtplib.SMTP = _SMTP_SSL(host, port, timeout=_timeout(ch),
-                                            context=ssl.create_default_context(),
-                                            deadline=ch.get("_deadline"))
-            else:
-                s = _SMTP(host, port, timeout=_timeout(ch), deadline=ch.get("_deadline"))
-            with s:
-                if sec == "starttls":
-                    s.starttls(context=ssl.create_default_context())
-                if cfg.get("user"):
-                    s.login(cfg["user"], ch["secret"])
-                refused = s.send_message(m) or {}
-        except smtplib.SMTPRecipientsRefused as exc:
-            raise SendError(f"邮件收件人都被拒:{len(exc.recipients)} 个") from None
-        except (smtplib.SMTPException, OSError, TimeoutError) as exc:
-            raise SendError(f"邮件发不出去:{exc}") from None
-        if refused:                                  # 外审 1.1 第 2 轮 #6:拒了一部分的,只重发拒了的
-            bad = {str(k).lower() for k in refused}
-            raise SendError(f"邮件有 {len(refused)} 个收件人被拒",
-                            [t for t in ch["targets"] if t.lower() not in bad])
+            if sec == "starttls":
+                s.starttls(context=ssl.create_default_context())
+            if cfg.get("user"):
+                s.login(cfg["user"], ch["secret"])
+        except BaseException:
+            with contextlib.suppress(Exception):
+                s.close()
+            raise
+        return s
 
     def _webhook(self, ch: dict[str, Any], msg: dict[str, str], alert: dict[str, Any]) -> None:
         body = {"site": alert.get("site", ""), "alert_key": alert.get("key", ""),
