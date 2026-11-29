@@ -964,10 +964,16 @@ async def record_cmd(cmd: list[str], env: dict[str, str] | None, secs: int) -> b
         raise PayloadError(f"录不了音(命令起不来): {exc}") from exc
     try:
         out, err = await asyncio.wait_for(proc.communicate(), secs + 10)
-    except asyncio.TimeoutError as exc:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        raise PayloadError("录音超时") from exc
+    except BaseException as exc:
+        # 扫一遍 1.1(取消后收拾):超时、被取消(停听回话、代理退出)都连子进程一起掐、等它退,
+        # 不留 ssh / arecord 占着麦克风
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(Exception):
+            await asyncio.shield(proc.wait())
+        if isinstance(exc, asyncio.TimeoutError):
+            raise PayloadError("录音超时") from exc
+        raise
     if proc.returncode != 0 or len(out) <= 44:
         raise PayloadError("录音失败:" + (err or b"").decode("utf-8", "replace").strip()[:150])
     return out

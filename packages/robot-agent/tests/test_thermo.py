@@ -184,3 +184,40 @@ async def test_外审1_1_第16轮_1_热像一点一点慢慢回_到点算问不�
     assert _t.monotonic() - t0 < 0.9, "上一次卡着:这次直接算问不到"
     srv.shutdown()
     srv.server_close()
+
+
+async def test_扫一遍1_1_热像回的半截就断了_不拿半截的最高温度去判():
+    from http.server import ThreadingHTTPServer
+
+    xml = (b"<ThermometryUponRuleList><ThermometryUpon><maxTemperature>31.0</maxTemperature>"
+           b"</ThermometryUpon><ThermometryUpon><maxTemperature>160.0</maxTemperature>"
+           b"</ThermometryUpon></ThermometryUponRuleList>")
+    cut = xml.index(b"<ThermometryUpon><maxTemperature>160")
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml")
+            self.send_header("Content-Length", str(len(xml)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            # /cut:第二条规则(着火那条)没到就断
+            self.wfile.write(xml[:cut] if self.path == "/cut" else xml)
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, *a):
+            pass
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        whole = isapi_reader("rtsp://admin:x@127.0.0.1:554/ch1", port=srv.server_port, path="/ok")
+        assert await whole() == 160.0
+        half = isapi_reader("rtsp://admin:x@127.0.0.1:554/ch1", port=srv.server_port, path="/cut")
+        with pytest.raises(ThermoError, match="没收全"):
+            await half()                                  # 以前回 31.0:着火的那条丢了
+    finally:
+        srv.shutdown()
+        srv.server_close()

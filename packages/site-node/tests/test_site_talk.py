@@ -295,3 +295,34 @@ def test_外审1_1_第21轮_1_没有记录的旧录音文件_到点也删(tmp_pa
     desk.prune()
     assert sorted(p.name for p in root.iterdir()) == sorted(
         [f"{keep['id']}.m4a", "00000000000000aa.wav.part", "别的.txt"])
+
+
+def test_扫一遍1_1_同一段回话两个请求一起传_只收一次(tmp_path):
+    import threading
+    import time as _t
+
+    from nexwar_site.db import SiteDB
+    desk = TalkDesk(SiteDB(tmp_path / "s.db"), tmp_path / "talk", now_ms=lambda: 1_000_000)
+    want = desk.want_reply("A", "gina")
+    real = desk._write
+    busy, peak = [0], [0]
+
+    def 慢写(*a):
+        busy[0] += 1
+        peak[0] = max(peak[0], busy[0])
+        _t.sleep(0.2)
+        try:
+            real(*a)
+        finally:
+            busy[0] -= 1
+    desk._write = 慢写
+    got: list = []
+    ts = [threading.Thread(target=lambda: got.append(desk.save_reply("A", want["id"], b"RIFF....")))
+          for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert sorted(got) == [False, True], "收过了的不再收"
+    assert peak[0] == 1, "不抢同一个 .part"
+    assert [p.name for p in (tmp_path / "talk").iterdir()] == [f"{want['id']}.wav"]

@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import logging
 import re
@@ -42,6 +43,8 @@ CONFIRM_N = 2
 CLEAR_N = 3
 FAIL_N = 6
 TIMEOUT_S = 4.0
+#: 热像回的测温结果最多多大(字节);超了算问不到,不拿截掉的半截去判。
+MAX_BODY = 256 * 1024
 #: 外审 1.1 第 16 轮 #1:问一次(查域名、建连、Digest 两个来回、读正文)整个最多等多久。
 #: 套接字超时只管每一次读,对方一点一点慢慢回拦不住;到点算这一次问不到(计进失败次数)。
 READ_S = 6.0
@@ -102,11 +105,19 @@ def isapi_reader(rtsp_url: str, *, path: str = DEFAULT_PATH, port: int = 80,
     def once() -> float:
         try:
             with opener.open(url, timeout=TIMEOUT_S) as r:
-                return max_temperature(r.read(256 * 1024))
+                body = r.read(MAX_BODY + 1)
+                want = (r.headers.get("Content-Length") or "").strip()
         except urllib.error.HTTPError as exc:
             raise ThermoError(f"热像不给温度(HTTP {exc.code})") from exc
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as exc:
             raise ThermoError(f"连不上热像:{getattr(exc, 'reason', exc)}") from exc
+        # 扫一遍 1.1(半截读写):截掉的 XML 后面几条测温规则就丢了,最高温度偏低 —— 断开、
+        # 回得比说的短、太长被截的,都算这次没问到,不拿半截的值去判
+        if len(body) > MAX_BODY:
+            raise ThermoError("热像回的太长")
+        if want.isdigit() and len(body) != int(want):
+            raise ThermoError(f"热像回的没收全(连接中途断了,{len(body)}/{want} 字节)")
+        return max_temperature(body)
 
     # 外审 1.1 第 16 轮 #1:读的线程掐不断 —— 到 READ_S 不等了、算问不到;上一次的还没回完的,
     # 这一次直接算问不到(不另起线程),所以卡着的线程最多一个

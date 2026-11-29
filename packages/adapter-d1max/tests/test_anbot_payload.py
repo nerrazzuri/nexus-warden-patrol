@@ -899,3 +899,22 @@ async def test_1_1_4_放按住说话的录音走同一条ssh_aplay_配了录音�
     assert "arecord -q -D plughw:1,0 -f S16_LE -r 16000 -c 1 -d 5 -t wav" in \
         (tmp_path / "rec.log").read_text()
     await m.close()
+
+
+async def test_扫一遍1_1_听回话被取消_录音子进程一起掐掉(tmp_path):
+    import os
+
+    from nexwar_adapter_d1max.anbot import record_cmd
+    pidf = tmp_path / "pid"
+    t = asyncio.ensure_future(record_cmd(
+        ["sh", "-c", f"echo $$ > {pidf}; exec sleep 30"], None, 20))
+    for _ in range(100):
+        if pidf.exists() and pidf.read_text().strip():
+            break
+        await asyncio.sleep(0.02)
+    pid = int(pidf.read_text())
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)                                   # 不留着占麦克风

@@ -17,6 +17,7 @@ import contextlib
 import logging
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -49,6 +50,8 @@ class TalkDesk:
         self.root = Path(root)
         self._now = now_ms
         self._stuck: set[str] = set()
+        #: 扫一遍 1.1(并发):同一段回话两个请求一起传(机器人重传)时一个一个来,不抢同一个 .part
+        self._reply_lock = threading.Lock()
 
     def _file(self, tid: str, ext: str) -> Path:
         return self.root / f"{tid}.{ext}"
@@ -156,20 +159,21 @@ class TalkDesk:
 
     def save_reply(self, robot: str, tid: str, data: bytes) -> bool:
         """机器人传回话:是它的那条「等回话」才收。"""
-        rows = self.db.query("SELECT * FROM talk_clips WHERE id=? AND robot=? AND direction='in' "
-                             "AND state='waiting'", (tid, robot))
-        if not rows or not data or len(data) > 2 * MAX_BYTES:
-            return False
-        self._write(tid, "wav", data)
-        try:
-            with self.db.tx() as c:
-                c.execute("UPDATE talk_clips SET state='recorded', bytes=? WHERE id=?",
-                          (len(data), tid))
-        except BaseException:
-            with contextlib.suppress(OSError):
-                self._file(tid, "wav").unlink(missing_ok=True)
-            raise
-        return True
+        with self._reply_lock:
+            rows = self.db.query("SELECT * FROM talk_clips WHERE id=? AND robot=? "
+                                 "AND direction='in' AND state='waiting'", (tid, robot))
+            if not rows or not data or len(data) > 2 * MAX_BYTES:
+                return False
+            self._write(tid, "wav", data)
+            try:
+                with self.db.tx() as c:
+                    c.execute("UPDATE talk_clips SET state='recorded', bytes=? WHERE id=?",
+                              (len(data), tid))
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    self._file(tid, "wav").unlink(missing_ok=True)
+                raise
+            return True
 
     def audio(self, tid: str) -> tuple[bytes, str]:
         """给人听:→ (字节, Content-Type)。"""

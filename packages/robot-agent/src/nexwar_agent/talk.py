@@ -124,9 +124,9 @@ class TalkLink:
         raw = await asyncio.wrap_future(cf)     # 这边被取消:排队的跟着取消,在跑的跑完再还名额
         src = self.work / f"talk-{tid}.src"
         part = self.work / f"talk-{tid}.part.wav"      # 转成了才改名:半截的不当成放得了的
-        src.write_bytes(raw)
         ok = False
         try:
+            src.write_bytes(raw)                # 扫一遍 1.1:写到一半盘满了,.src 也在 finally 里删
             try:
                 proc = await asyncio.create_subprocess_exec(
                     self.ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-i", str(src),

@@ -1144,3 +1144,22 @@ async def test_外审1_1_第19轮_1_排队的下载被取消_名额照样还回�
     finally:
         gate.set()
         busy.set()
+
+
+async def test_扫一遍1_1_机器人写录音写到一半盘满_不留src文件(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from nexwar_agent.talk import TalkLink
+    link = TalkLink("http://127.0.0.1:9", None, tmp_path / "w")
+    monkeypatch.setattr(link, "_get", lambda tid: b"x" * 1000)
+    real = Path.write_bytes
+
+    def 半截(self, data):
+        if self.suffix == ".src":
+            real(self, data[:100])
+            raise OSError(28, "No space left on device")
+        return real(self, data)
+    monkeypatch.setattr(Path, "write_bytes", 半截)
+    with pytest.raises(OSError):
+        await link.fetch("talk:0123456789abcdef")
+    assert list((tmp_path / "w").iterdir()) == []
