@@ -131,6 +131,13 @@ final _pages = <String, Widget Function()>{
   'map wizard (prepare)': () => MapWizardPage(api: FakeApi('admin')..mapsCount = 0),
   'map wizard (drive)': () => MapWizardPage(api: _wizApi('drive')),
   'map wizard (walk)': () => MapWizardPage(api: _wizApi('walk')),
+  // 1.1-9：走太快的黄条
+  'map wizard (walk, too fast)': () => MapWizardPage(
+      api: _wizApi('walk')
+        ..previewReplies.addAll(<Object>[
+          for (var i = 0; i < 4; i++)
+            <String, dynamic>{'live': true, 'recording': true, 'fast': 'speed', 'fast_count': 1, 'fast_m': 3.2},
+        ])),
   'map wizard (built, problem)': () => MapWizardPage(
       api: _wizApi('build', build: <String, dynamic>{'state': 'ready', 'quality': <String, dynamic>{
         'verdict': 'problem', 'reasons': <dynamic>['big_shift', 'short_path'], 'path_m': 12.0, 'max_shift_m': 0.42}})),

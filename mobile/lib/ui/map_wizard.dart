@@ -14,6 +14,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../l10n.dart';
 import '../net/site_client.dart';
@@ -182,6 +183,56 @@ String walkTip(
 }
 
 double _num(Object? v) => v is num ? v.toDouble() : 0;
+
+/// 1.1-9 走太快提醒：机器人报的 `fast`（`speed` / `turn` / 没有）→ 顶上黄条、手机震一下。
+/// 慢下来 3 秒后黄条自己消失；同一种提醒最少隔 10 秒才再震（不连着震）。
+class FastWarner {
+  final DateTime Function() now;
+  FastWarner({DateTime Function()? now}) : now = now ?? DateTime.now;
+
+  static const Duration hold = Duration(seconds: 3);
+  static const Duration gap = Duration(seconds: 10);
+
+  /// 正在显示的那种（`speed` / `turn`）；不显示是 null。
+  String? shown;
+  DateTime? _slowSince;
+  final Map<String, DateTime> _buzzed = {};
+
+  /// 喂一份机器人报的 `fast`；该震就回 true。
+  bool update(Object? fast) {
+    final t = now();
+    if (fast == 'speed' || fast == 'turn') {
+      final k = fast as String;
+      shown = k;
+      _slowSince = null;
+      final last = _buzzed[k];
+      if (last == null || t.difference(last) >= gap) {
+        _buzzed[k] = t;
+        return true;
+      }
+      return false;
+    }
+    if (shown != null) {
+      _slowSince ??= t;
+      if (t.difference(_slowSince!) >= hold) {
+        shown = null;
+        _slowSince = null;
+      }
+    }
+    return false;
+  }
+
+  /// 黄条上的话（建图向导只有遥控器、手机遥控两种走法，没有跟人建图）。
+  static String text(String kind) => kind == 'turn'
+      ? tr('Turn slower: fast turns blur the map', '转慢一点：转太快图会糊')
+      : tr('Slow down: walking too fast spoils the map', '走慢一点：走太快图会不好');
+}
+
+/// 1.1-9：出图结论里的那句「录的时候有 N 段走太快，共 X m」；没快过是 null。
+String? fastSummary(int count, double metres) => count <= 0
+    ? null
+    : tr('While recording, $count stretch(es) were too fast, ${metres.toStringAsFixed(0)} m in total. Walk slower there next time.',
+        '录的时候有 $count 段走太快，共 ${metres.toStringAsFixed(0)} 米，下次那几段走慢一点。');
 
 List<Offset> _trail(Map<String, dynamic> pv) => [
       for (final p in (pv['trail'] as List? ?? const []))
@@ -368,6 +419,8 @@ class MapWizardPage extends StatefulWidget {
   static const Key doneWalkOkKey = Key('wizard-done-walk-ok');
   static const Key buildStatusKey = Key('wizard-build-status');
   static const Key verdictKey = Key('wizard-verdict');
+  static const Key fastKey = Key('wizard-too-fast');
+  static const Key fastSummaryKey = Key('wizard-too-fast-summary');
   static const Key useKey = Key('wizard-use');
   static const Key rewalkKey = Key('wizard-rewalk');
   static const Key retrySiteKey = Key('wizard-retry-site');
@@ -415,6 +468,11 @@ class _MapWizardPageState extends State<MapWizardPage> with NwAsk {
   DateTime? _lastAt;
   double? _speed, _turn;
   DateTime? _walkSince;
+  // 1.1-9：机器人报的快不快（老机器人不报：照旧按手机算的速度给提示）
+  final FastWarner _fast = FastWarner();
+  bool _robotFast = false;
+  int _fastCount = 0;
+  double _fastM = 0;
 
   // 禁行区
   Map<String, dynamic>? _zones;
@@ -924,6 +982,12 @@ class _MapWizardPageState extends State<MapWizardPage> with NwAsk {
       _lastYaw = yaw;
       _lastAt = now;
     }
+    if (pv.containsKey('fast')) {
+      _robotFast = true;
+      if (_fast.update(pv['fast'])) unawaited(HapticFeedback.heavyImpact());
+      _fastCount = (pv['fast_count'] as num?)?.toInt() ?? _fastCount;
+      _fastM = (pv['fast_m'] as num?)?.toDouble() ?? _fastM;
+    }
     setState(() => _pv = pv);
   }
 
@@ -1009,7 +1073,9 @@ class _MapWizardPageState extends State<MapWizardPage> with NwAsk {
     final control = ready is Map ? ready['control'] : null;
     final built = '${(_w?['build'] as Map?)?['state'] ?? 'pending'}';
     final tip = walkTip(
-        pathM: path, fromStartM: from, elapsed: Duration(minutes: mins), speed: _speed, turn: _turn);
+        pathM: path, fromStartM: from, elapsed: Duration(minutes: mins),
+        speed: _robotFast ? null : _speed, turn: _robotFast ? null : _turn);
+    final fastKind = _fast.shown;
     // minor #35：横屏时底下两个按钮并排一行、预览按屏幕高度来（不然底栏和预览把屏幕占满）
     final mq = MediaQuery.sizeOf(context);
     final wide = mq.width > mq.height;
@@ -1028,6 +1094,14 @@ class _MapWizardPageState extends State<MapWizardPage> with NwAsk {
         size: wide ? NwButtonSize.medium : NwButtonSize.large,
         onPressed: _busy || !live ? null : _doneWalking);
     return _scroll([
+      // 1.1-9：走太快 —— 顶上黄条
+      if (fastKind != null) ...[
+        NwNotice(
+            key: MapWizardPage.fastKey,
+            tone: NwTone.warning,
+            text: FastWarner.text(fastKind)),
+        const SizedBox(height: Nw.s8),
+      ],
       NwCard(
         key: MapWizardPage.walkStatusKey,
         padding: const EdgeInsets.symmetric(horizontal: Nw.s16, vertical: Nw.s8),
@@ -1284,7 +1358,13 @@ class _MapWizardPageState extends State<MapWizardPage> with NwAsk {
             Text(tr("No build record for this version, so its quality can't be assessed. Check the map before using it.",
                 '此版本没有建图记录，无法评估质量，请查看地图后决定是否使用。')),
           if (shift is num && verdict == 'usable') Text(tr('Stable (max correction ${(shift * 100).round()} cm)', '拼接稳定（最大修正 ${(shift * 100).round()} 厘米）')),
+          // 1.1-9：有问题时这句排最前面（下次怎么改）；能用时排在后面，只是提示
+          if (!good && fastSummary(_fastCount, _fastM) != null)
+            Text('• ${fastSummary(_fastCount, _fastM)}', key: MapWizardPage.fastSummaryKey),
           for (final r in reasons) Text('• ${qualityReasonText(r)}'),
+          if (good && fastSummary(_fastCount, _fastM) != null)
+            Text(fastSummary(_fastCount, _fastM)!, key: MapWizardPage.fastSummaryKey,
+                style: NwText.bodySmall.copyWith(color: c.textSecondary)),
           if (!good)
             Padding(
               padding: const EdgeInsets.only(top: Nw.s4),

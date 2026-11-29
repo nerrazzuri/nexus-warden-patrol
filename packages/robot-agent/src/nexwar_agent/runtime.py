@@ -1584,7 +1584,9 @@ class AgentRuntime:
             if got.get("live") and got.get("recording"):
                 got["preview_running"] = alive
             starting = self._running(self._rec_job) and self._rec_action == "start"
-            return "", got | {"starting": starting} | await self._mapping_disk()
+            # 1.1-9:建图向导走的是预览,也带上快不快(按录包轨迹算的)
+            fast = self.trail.fast_view() if self._trail_on else {}
+            return "", got | {"starting": starting} | fast | await self._mapping_disk()
         if kind.startswith("release_"):
             return await self._release_command(cmd)
         if kind in ("unbind", "wifi_confirm"):
@@ -3624,7 +3626,7 @@ class AgentRuntime:
         except Exception:  # noqa: BLE001 - 这一拍读不到:不记,下一拍再说
             return
         if o.valid:
-            self.trail.feed(o.x, o.y, o.yaw)
+            self.trail.feed(o.x, o.y, o.yaw, time.monotonic())   # 1.1-9:带时刻算快不快
 
     def _unsealed_now(self) -> int | None:
         """W30b 复查:发件箱、录像暂存里封不上、扣着不传的证据有几个(随遥测的盘况报,站点按当前值对账

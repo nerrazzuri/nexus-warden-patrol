@@ -66,7 +66,8 @@ def test_清空_上限():
     t.reset()
     t.feed(3.0, 3.0, 0.0)
     assert t.since(0) == {"points": [[0.0, 0.0]], "since": 0, "total": 1, "full": False,
-                          "epoch": e + 1, "jumps": 0}
+                          "epoch": e + 1, "jumps": 0,
+                          "fast": None, "fast_count": 0, "fast_m": 0.0}
 
 
 class 假录包:
@@ -251,3 +252,67 @@ async def test_开录还没起来_报starting_起来当场清空换一趟(tmp_pa
     m.stop_gate.set()
     await _跑(rt, broker, n=2, r=dog, c=c)
     await rt.close()
+
+
+# ------------------------------------------------------------ 1.1-9 走太快提醒
+
+
+def _walk(tr, *, mps=0.0, dps=0.0, secs=5.0, hz=10, t0=0.0, start=(0.0, 0.0, 0.0)):
+    import math as _m
+    x, y, yaw = start
+    t = t0
+    for _ in range(int(secs * hz)):
+        tr.feed(x, y, yaw, t)
+        x += mps / hz * _m.cos(yaw)
+        y += mps / hz * _m.sin(yaw)
+        yaw = _m.atan2(_m.sin(yaw + _m.radians(dps) / hz), _m.cos(yaw + _m.radians(dps) / hz))
+        t += 1 / hz
+    return (x, y, yaw), t
+
+
+def test_1_1_9_正常速度走_一次都不提醒():
+    tr = MappingTrail()
+    tr.reset()
+    _walk(tr, mps=0.5, secs=30)
+    d = tr.since(0)
+    assert d["fast"] is None and d["fast_count"] == 0 and d["fast_m"] == 0
+
+
+def test_1_1_9_走快_连着2秒才算_记几回多少米_慢下来就不算了():
+    tr = MappingTrail()
+    tr.reset()
+    end, t = _walk(tr, mps=1.2, secs=1.5)
+    assert tr.since(0)["fast"] is None, "不到 2 秒不算"
+    end, t = _walk(tr, mps=1.2, secs=4, t0=t, start=end)
+    d = tr.since(0)
+    assert d["fast"] == "speed" and d["fast_count"] == 1 and 2.0 <= d["fast_m"] <= 4.0
+    end, t = _walk(tr, mps=0.4, secs=3, t0=t, start=end)
+    assert tr.since(0)["fast"] is None
+    _walk(tr, mps=1.2, secs=4, t0=t, start=end)
+    assert tr.since(0)["fast_count"] == 2, "又快了一回"
+
+
+def test_1_1_9_原地快转_连着1秒算转太快():
+    tr = MappingTrail()
+    tr.reset()
+    _walk(tr, dps=60, secs=3)
+    d = tr.since(0)
+    assert d["fast"] == "turn" and d["fast_count"] == 1
+
+
+def test_1_1_9_不给时刻_不算快不快_老调用照旧():
+    tr = MappingTrail()
+    tr.reset()
+    for i in range(50):
+        tr.feed(i * 0.5, 0.0, 0.0)
+    d = tr.since(0)
+    assert d["fast"] is None and d["total"] > 0
+
+
+def test_1_1_9_新的一趟清零():
+    tr = MappingTrail()
+    tr.reset()
+    _walk(tr, mps=1.2, secs=4)
+    tr.reset()
+    d = tr.since(0)
+    assert d["fast"] is None and d["fast_count"] == 0 and d["fast_m"] == 0
