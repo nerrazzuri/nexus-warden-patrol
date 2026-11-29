@@ -223,6 +223,15 @@ void main() {
       expect(find.textContaining('交付工程师'), findsWidgets);
     });
 
+    testWidgets('1.1-15 第 7 条：名字框预填 —— 重建是那张图现在的名字，没起名是「站点名 地图 N」', (t) async {
+      final api = _admin()..labelHint = <String, dynamic>{'name': 'Ground floor'};
+      await _wizard(t, api);
+      expect(find.widgetWithText(TextField, 'Ground floor'), findsOneWidget);
+      expect(wizardLabelHint(<String, dynamic>{'name': null, 'site': 'Elmina', 'n': 2}), 'Elmina 地图 2');
+      expect(wizardLabelHint(<String, dynamic>{'name': null, 'site': '', 'n': 1}), '站点 地图 1');
+      expect(wizardLabelHint(null), '', reason: '老站点没有：空着');
+    });
+
     testWidgets('遥控器开：七步走完 —— 起地图号版本、开录带版本、走完停录、能用、没有禁行区、下发、标原点', (t) async {
       final api = _admin();
       await _wizard(t, api);

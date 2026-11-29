@@ -5136,7 +5136,8 @@ class _Handler(TlsHandlerMixin):
                       zones=self.site.zones, builds=getattr(self.site, "mapbuilds", None))
         if method == "GET":
             self._need(user, VIEW)
-            return self._send_json(200, {"wizard": w.view(), "maps": len(cat.list())})
+            return self._send_json(200, {"wizard": w.view(), "maps": len(cat.list()),
+                                         "label_hint": w.label_hint(self.site.site_name)})
         if method != "POST":
             raise HttpError(404, f"没有 {method} /api/map-wizard")
         self._need(user, MANAGE)

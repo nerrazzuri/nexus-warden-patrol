@@ -325,6 +325,19 @@ class _MappingPreviewViewState extends State<MappingPreviewView> {
 
 // ------------------------------------------------------------ 向导页
 
+/// 1.1-15 第 7 条：建图向导的名字框预填（站点给的 `label_hint`）。重建时是那张图现在的名字（免得随手填一个
+/// 整张图就改名了）；还没起过名是「<站点名> 地图 N」。老站点没有这个字段：空着。
+String wizardLabelHint(Object? h) {
+  if (h is! Map) return '';
+  final name = h['name'];
+  if (name is String && name.trim().isNotEmpty) return name;
+  final n = h['n'];
+  if (n is! num) return '';
+  final site = '${h['site'] ?? ''}'.trim();
+  final s = tr('${site.isEmpty ? 'Site' : site} map ${n.toInt()}', '${site.isEmpty ? '站点' : site} 地图 ${n.toInt()}');
+  return s.length > 40 ? s.substring(0, 40) : s;
+}
+
 class MapWizardPage extends StatefulWidget {
   final SiteApi api;
   final Duration poll;
@@ -439,6 +452,8 @@ class _MapWizardPageState extends State<MapWizardPage> with NwAsk {
           _siteType = '${_w!['site_type'] ?? 'indoor'}';
           _drive = '${_w!['drive'] ?? 'remote'}';
           if (_label.text.isEmpty) _label.text = '${_w!['label'] ?? ''}';
+        } else if (_label.text.isEmpty) {
+          _label.text = wizardLabelHint(w['label_hint']);
         }
         _loading = false;
         _err = '';

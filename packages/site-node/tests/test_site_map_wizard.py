@@ -346,6 +346,17 @@ def test_接口_保安能看_不能改_工程师能建(站点):
     assert code == 400 and d.get("reason") == "coming_soon", d
 
 
+def test_1_1_15_第7条_名字框预填_重建是那张图现在的名字_没起名是站点名地图N(站点):
+    gina = _tok(站点, "gina")
+    站点.api.site_name = "Elmina"
+    code, d = 站点.req("GET", "/api/map-wizard", token=gina)
+    assert code == 200 and d["label_hint"] == {"name": None, "site": "Elmina", "n": 1}
+    put_version_main(站点, "8", build=_lc(used=True, closures=1, path_m=50.0, rmse_m=0.02))
+    站点.maps.set_name("main", "Ground floor", by="olga")
+    code, d = 站点.req("GET", "/api/map-wizard", token=gina)
+    assert d["label_hint"] == {"name": "Ground floor"}, "重建:预填现在的名字,不随手改名"
+
+
 def test_接口_一版的结论_总览里也带(站点):
     put_version(站点, 站点.maps.root.parent, "8", build=_lc(used=True, closures=1, path_m=50.0,
                                                           max_shift_m=0.1))

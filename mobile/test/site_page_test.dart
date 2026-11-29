@@ -955,6 +955,9 @@ class FakeApi implements SiteApi {
   Map<String, dynamic>? wizard;
   int mapsCount = 1;
 
+  /// 1.1-15 第 7 条：站点给的名字框预填（老站点没有 = null）。
+  Map<String, dynamic>? labelHint;
+
   /// 建图那一步站点说的结果（`{state: pending|ready|failed, quality?, reason?}`）。
   Map<String, dynamic> wizardBuild = <String, dynamic>{'state': 'pending'};
   SiteError? wizardError;
@@ -964,7 +967,7 @@ class FakeApi implements SiteApi {
   Future<Map<String, dynamic>> mapWizard() async {
     calls.add('mapWizard');
     final w = wizard;
-    return <String, dynamic>{'wizard': w == null ? null : <String, dynamic>{...w, 'build': wizardBuild}, 'maps': mapsCount};
+    return <String, dynamic>{'wizard': w == null ? null : <String, dynamic>{...w, 'build': wizardBuild}, 'maps': mapsCount, if (labelHint != null) 'label_hint': labelHint};
   }
 
   @override
