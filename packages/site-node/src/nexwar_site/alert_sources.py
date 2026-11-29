@@ -182,6 +182,7 @@ class _Mem:
     fallen: bool = False
     skew: bool = False
     skew_ok_since: int | None = None    # 钟差落回「慢一点也算对上」那一段的起点(W70)
+    skew_bad_since: int | None = None   # 钟差超过报警线那一段的起点(1.1-15 第 3 条:连着超才报)
     #: W42:上次报过的 WiFi 改动(编号;空 = 没有挂着的)。
     wifi_change: str = ""
     disk80: bool = False
@@ -225,7 +226,11 @@ class _Mem:
 NOGO_CLEAR_M = 0.5
 NOGO_CLEAR_S = 5
 #: 机器人的钟慢、但在报警线以内,稳住这么久(秒)也算对上了(W70:慢的那边估计里含在途)。
-SKEW_SLOW_OK_S = 30
+#: 1.1-15 第 3 条(11-26 场景测试:16 分钟开关 8 次):30 → 60。
+SKEW_SLOW_OK_S = 60
+#: 钟差连着超过报警线这么久(秒)才报(1.1-15 第 3 条,用户 11-29「问题不大」):估计在 1–2 s 之间晃时
+#: 偶尔冒过 2 s 的那几拍不报。真坏了的钟晚 1 分钟知道。
+SKEW_RAISE_AFTER_S = 60
 
 
 class SiteAlertSources:
@@ -990,11 +995,17 @@ class SiteAlertSources:
         if isinstance(t.loc, dict):
             m.loc_reason = str(t.loc.get("reason") or "")[:200]   # 对账 S6:空闲丢定位的告警带上
         if abs(skew) > SKEW_ALARM_S and not m.skew:
-            m.skew = True
-            self.desk.raise_alert(kind="clock_skew", robot=rid, title="机器人的钟不准",
-                                  detail=f"跟站点差 {skew:+.1f} 秒(机器人该向站点主机对时,见 W09d)")
+            now = self._now()
+            if m.skew_bad_since is None:
+                m.skew_bad_since = now
+            elif now - m.skew_bad_since >= SKEW_RAISE_AFTER_S * 1000:
+                m.skew, m.skew_bad_since = True, None
+                # 自己关了还不到 10 分钟又超:重开原来那一条(次数加一),不另起一条
+                self.desk.revive(rid, "clock_skew", who="site:clock_ok")
+                self.desk.raise_alert(kind="clock_skew", robot=rid, title="机器人的钟不准",
+                                      detail=f"跟站点差 {skew:+.1f} 秒(机器人该向站点主机对时,见 W09d)")
         elif abs(skew) <= SKEW_CLEAR_S:
-            m.skew, m.skew_ok_since = False, None
+            m.skew, m.skew_ok_since, m.skew_bad_since = False, None, None
             if self.desk.has_open(rid, "clock_skew"):         # W70:钟对回来了,那条自己解决
                 self.desk.resolve_all(rid, "clock_skew", who="site:clock_ok")
         elif -SKEW_ALARM_S <= skew < 0 and m.skew:
@@ -1009,6 +1020,8 @@ class SiteAlertSources:
                 self.desk.resolve_all(rid, "clock_skew", who="site:clock_ok")
         else:
             m.skew_ok_since = None
+            if not m.skew:
+                m.skew_bad_since = None            # 在 1–2 s 之间:不算连着超
         if t.storage is not None:
             self._storage(rid, m, t.storage)
         self._wifi_change(rid, m, t)

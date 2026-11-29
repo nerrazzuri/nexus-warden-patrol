@@ -283,20 +283,63 @@ def test_狗的钟差_按一段遥测估_超过2秒报一次_回到1秒以内再
         src.on_telemetry("A", tele(0.2))
     src.on_telemetry("A", tele(0.2, transit_s=8.0))     # 一条在 broker 里憋了 8 s:不误报
     assert _kinds(desk) == []
-    for _ in range(3):
+    for _ in range(30):
+        src.on_telemetry("A", tele(3.0))
+    assert _kinds(desk) == [], "1.1-15 第 3 条:连着超 60 秒才报"
+    for _ in range(31):
         src.on_telemetry("A", tele(3.0))
     assert _kinds(desk) == ["clock_skew"] and "3" in desk.book.all()[0].detail
     for _ in range(40):                                  # 对上了(窗口滑过去)
         src.on_telemetry("A", tele(0.1))
     assert _open(desk, "A") == [], "W70:钟对回来了,那条自己解决"
-    for _ in range(10):
+    for _ in range(70):
         src.on_telemetry("B", tele(-3.0))                # 狗慢 3 s 也报(狗慢的方向要攒够 10 条)
     assert sorted(a.robot for a in desk.book.all()) == ["A", "B"]
-    src.on_telemetry("A", tele(4.0))
-    assert sum(a.count for a in desk.book.all() if a.robot == "A") == 2, "回正过再偏:再报"
+    for _ in range(62):
+        src.on_telemetry("A", tele(4.0))
+    a_rows = [a for a in desk.book.all() if a.robot == "A"]
+    assert len(a_rows) == 1 and a_rows[0].count == 2 and a_rows[0].resolved_ms is None, \
+        "回正过、10 分钟内再偏:重开原来那一条,次数加一"
 
 
-def test_W70_对时以后钟差估出来一直慢1到2秒_稳住30秒也解决(台):
+def test_钟差在1到2秒之间晃_偶尔冒过2秒不报(台):
+    """1.1-15 第 3 条(11-26 场景测试:16 分钟开关 8 次):估计在报警线上下晃,冒过去不到 60 秒就回来。"""
+    c, db, desk, src, *_ = 台
+    pose = MapPose(map_id="m", map_version="1", frame_id="map", x=0, y=0, yaw=0)
+
+    def tele(skew_s):
+        c.ms += 1000
+        return Telemetry(stamp=c.ms + int((skew_s - 0.05) * 1000), pose=pose, battery_pct=80,
+                         task_state=None, loc_quality=1.0)
+    for _ in range(16):                                  # 16 分钟:每分钟冒过 2 s 20 秒、回 1.5 s 40 秒
+        for _ in range(20):
+            src.on_telemetry("A", tele(2.6))
+        for _ in range(40):
+            src.on_telemetry("A", tele(1.5))
+    assert _kinds(desk) == []
+
+
+def test_钟差报过关了_过了10分钟再超就另起一条(台):
+    c, db, desk, src, *_ = 台
+    pose = MapPose(map_id="m", map_version="1", frame_id="map", x=0, y=0, yaw=0)
+
+    def tele(skew_s):
+        c.ms += 1000
+        return Telemetry(stamp=c.ms + int((skew_s - 0.05) * 1000), pose=pose, battery_pct=80,
+                         task_state=None, loc_quality=1.0)
+    for _ in range(62):
+        src.on_telemetry("A", tele(5.0))
+    for _ in range(40):
+        src.on_telemetry("A", tele(0.1))
+    assert _open(desk, "A") == []
+    c.ms += 11 * 60_000
+    for _ in range(62):
+        src.on_telemetry("A", tele(5.0))
+    rows = sorted(desk.book.all(), key=lambda a: a.first_ms)
+    assert len(rows) == 2 and rows[0].resolved_ms is not None and rows[1].resolved_ms is None
+
+
+def test_W70_对时以后钟差估出来一直慢1到2秒_稳住60秒也解决(台):
     """11-03 C40221 走热点 + 隧道:对时成功后 clock_skew 一直没解除(慢的那边估计里含在途)。"""
     c, db, desk, src, *_ = 台
     pose = MapPose(map_id="m", map_version="1", frame_id="map", x=0, y=0, yaw=0)
@@ -305,10 +348,10 @@ def test_W70_对时以后钟差估出来一直慢1到2秒_稳住30秒也解决(�
         c.ms += 1000
         return Telemetry(stamp=c.ms + int((skew_s - transit_s) * 1000), pose=pose, battery_pct=80,
                          task_state=None, loc_quality=1.0)
-    for _ in range(12):
+    for _ in range(72):
         src.on_telemetry("A", tele(-25.0))
     assert _open(desk, "A") != []
-    for _ in range(70):                                  # 窗口滑过去,再稳住半分钟
+    for _ in range(100):                                 # 窗口滑过去,再稳住 60 秒(1.1-15:30 → 60)
         src.on_telemetry("A", tele(-0.9, transit_s=0.6))
     assert _open(desk, "A") == []
     for _ in range(12):

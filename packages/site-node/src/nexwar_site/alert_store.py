@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from nexwar_contract import errcodes
-from nexwar_site.alerts import Alert, AlertBook, AlertNotFound, Channel, Level
+from nexwar_site.alerts import REOPEN_MS, Alert, AlertBook, AlertNotFound, Channel, Level
 from nexwar_site.db import SiteDB
 
 log = logging.getLogger(__name__)
@@ -358,6 +358,24 @@ class AlertDesk:
         return self.book.amend(key, now_ms=self._now(), title=title, detail=detail,
                                context=context)
 
+    def revive(self, robot: str, kind: str, *, who: str) -> Alert | None:
+        """1.1-15 第 3 条(时钟偏差反复跳):这一位这一种**刚被 ``who`` 自己解决**(``REOPEN_MS`` 以内)
+        的那一条重新打开、``last_ms`` 记成现在,接着再报就合进它(次数加一),不另起一条。
+        已经有开着的、或者没有够新的:``None``(照常另起)。"""
+        if self.open_of(robot, kind) is not None:
+            return None
+        now = self._now()
+        cur = [a for a in self.book.all() if a.robot == robot and a.kind == kind
+               and a.resolved_ms is not None and a.resolved_by == who
+               and now - a.resolved_ms <= REOPEN_MS]
+        if not cur:
+            return None
+        a = max(cur, key=lambda x: x.resolved_ms or 0)
+        self.book.reopen(a.key, now_ms=now)
+        a = self.book.amend(a.key, now_ms=now)
+        self._event("alert reopened", a, by=who)
+        return a
+
     def open_of(self, robot: str, kind: str) -> Alert | None:
         """这一位这一种还开着的那条(最新的);没有 ``None``。"""
         cur = [a for a in self.book.open() if a.robot == robot and a.kind == kind]
@@ -491,3 +509,6 @@ class LoopAlerts:
 
     def has_open(self, robot: str, kind: str) -> bool:
         return self._on_loop(self.desk.has_open, robot, kind)
+
+    def revive(self, robot: str, kind: str, *, who: str) -> Alert | None:
+        return self._on_loop(self.desk.revive, robot, kind, who=who)
