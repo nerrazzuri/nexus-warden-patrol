@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
+import http.client
 import logging
 import re
 import threading
@@ -53,12 +55,23 @@ class TalkLink:
         self.work = Path(work)
         self.ffmpeg = ffmpeg
         self._slots = threading.BoundedSemaphore(MAX_FETCH_HUNG)
+        # 外审 1.1 第 19 轮 #1:拉录音用自己的线程池(跟名额一样多,不排队);名额等线程真完了
+        # (或者排队的被取消掉了)才还,还且只还一次
+        self._pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=MAX_FETCH_HUNG, thread_name_prefix="talk-fetch")
 
     def _get(self, tid: str) -> bytes:
         req = urllib.request.Request(f"{self.base}/talk/{tid}")
         dl = time.monotonic() + FETCH_S
         try:
             with urllib.request.urlopen(req, context=self.ctx, timeout=TIMEOUT_S) as r:
+                # 外审 1.1 第 19 轮 #2:站点一定给长度;没给、太大的不拉,拉短了不收
+                try:
+                    want = int(r.headers.get("Content-Length", ""))
+                except ValueError:
+                    raise TalkError("站点没说这段录音多长") from None
+                if want < 0 or want > MAX_BYTES:
+                    raise TalkError("录音太大")
                 buf = bytearray()
                 while len(buf) <= MAX_BYTES:
                     if time.monotonic() > dl:
@@ -70,10 +83,12 @@ class TalkLink:
                 data = bytes(buf)
         except urllib.error.HTTPError as exc:
             raise TalkError(f"站点不给这段录音(HTTP {exc.code})") from exc
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as exc:
             raise TalkError(f"连不上站点拉录音:{exc}") from exc
         if len(data) > MAX_BYTES:
             raise TalkError("录音太大")
+        if len(data) != want:                   # 半截的喊话不放:后半句可能是关键的
+            raise TalkError(f"录音没拉完(连接中途断了,{len(data)}/{want} 字节)")
         return data
 
     def _post(self, tid: str, data: bytes) -> None:
@@ -100,12 +115,13 @@ class TalkLink:
         if not self._slots.acquire(blocking=False):
             raise TalkError("前面拉的录音还卡着,这段先不拉")
 
-        def get() -> bytes:
-            try:
-                return self._get(tid)
-            finally:
-                self._slots.release()
-        raw = await asyncio.to_thread(get)
+        try:
+            cf = self._pool.submit(self._get, tid)
+        except BaseException:
+            self._slots.release()
+            raise
+        cf.add_done_callback(lambda _f: self._slots.release())
+        raw = await asyncio.wrap_future(cf)     # 这边被取消:排队的跟着取消,在跑的跑完再还名额
         src = self.work / f"talk-{tid}.src"
         part = self.work / f"talk-{tid}.part.wav"      # 转成了才改名:半截的不当成放得了的
         src.write_bytes(raw)

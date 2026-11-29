@@ -1066,3 +1066,81 @@ async def test_外审1_1_第18轮_1_站点一点一点慢慢给录音_整次有�
         link._slots.release()
     srv.shutdown()
     srv.server_close()
+
+
+async def test_外审1_1_第19轮_2_站点给的录音半截就断了_不转不放(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from nexwar_agent.talk import TalkError, TalkLink
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            if "fedcba" not in self.path:
+                self.send_header("Content-Length", "1000")     # 说 1000,只给 500 就断
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"\0" * 500)
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, *a):
+            pass
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    link = TalkLink(f"http://127.0.0.1:{srv.server_port}", None, tmp_path / "w")
+    try:
+        with pytest.raises(TalkError, match="没拉完"):
+            await link.fetch("talk:0123456789abcdef")
+        with pytest.raises(TalkError, match="多长"):
+            await link.fetch("talk:fedcba9876543210")       # 不说多长:没法知道拉没拉全
+        assert list((tmp_path / "w").iterdir()) == [], "半截的不落盘、不转码"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+async def test_外审1_1_第19轮_1_排队的下载被取消_名额照样还回来(monkeypatch, tmp_path):
+    """线程池忙、下载还在排队时到点取消:那次的名额不能丢,线程空了以后照样能拉。"""
+    import concurrent.futures
+    import contextlib
+    import threading
+
+    from nexwar_agent import talk
+    from nexwar_agent.talk import TalkError, TalkLink
+
+    loop = asyncio.get_running_loop()
+    busy = threading.Event()
+    gate = threading.Event()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(pool)
+    pool.submit(busy.wait, 5)                           # 公用线程池被别的活占满
+    link = TalkLink("http://127.0.0.1:9", None, tmp_path / "w")
+
+    def 卡着拉(tid):
+        gate.wait(5)
+        raise TalkError("站点不给")
+    monkeypatch.setattr(link, "_get", 卡着拉)
+    try:
+        for clip in ("talk:0123456789abcdef", "talk:0123456789abcde0"):
+            t = asyncio.ensure_future(link.fetch(clip))
+            await asyncio.sleep(0.05)
+            t.cancel()                                  # 喇叭准备到点
+            with contextlib.suppress(asyncio.CancelledError):
+                await t
+        with pytest.raises(TalkError, match="卡着"):
+            await link.fetch("talk:0123456789abcde2")   # 还卡着的时候:卡着的线程仍有上限
+        gate.set()
+        busy.set()
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            if link._slots._value == talk.MAX_FETCH_HUNG:
+                break
+        with pytest.raises(TalkError, match="站点不给"):
+            await link.fetch("talk:0123456789abcde1")    # 不是「前面拉的录音还卡着」
+    finally:
+        gate.set()
+        busy.set()
