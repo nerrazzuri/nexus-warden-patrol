@@ -104,7 +104,10 @@ def overview(dispatcher: Any, db: Any, *, now_ms: int, tz: tzinfo) -> list[dict[
                     **_return_targets(db, rid, caps, getattr(dispatcher, "maps", None),
                                       getattr(dispatcher, "zones", None)),
                     # 真机 11-25:遥控放租后倒数回待命点(没在倒数是 None)
-                    "standby_countdown": getattr(dispatcher, "standby_countdown", {}).get(rid)})
+                    "standby_countdown": getattr(dispatcher, "standby_countdown", {}).get(rid),
+                    # 1.1-15 第 2 条:正在等跟机器人对钟(没在等是 None)
+                    "clock_wait": dispatcher.clock_wait(rid) if hasattr(dispatcher, "clock_wait")
+                    else None})
     return out
 
 

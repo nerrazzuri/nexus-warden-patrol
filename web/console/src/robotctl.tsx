@@ -175,6 +175,12 @@ export function RobotControl(props: {
                   onClick={() => void send(post("resume"), t("rdSent", { id: name, what: t("rdResume") }))}>{t("rdResume")}</button>}
               </div>
             )}
+            {/* 1.1-15 第 2 条:站点刚起来、机器人刚连上,钟差还不知道 —— 派不出去,说清楚在等什么 */}
+            {r.clock_wait && (
+              <div class="rc-held warn" data-clock-wait={id}>
+                <p>{t(r.clock_wait.stuck ? "rcClockStuck" : "rcClockWait", { m: Math.max(1, Math.round((props.now - r.clock_wait.since_ms) / 60_000)) })}</p>
+              </div>
+            )}
             {/* 真机 11-25:遥控松手后站点倒数再派回待命点 —— 写明它要自己走、还剩几秒,能取消 */}
             {r.standby_countdown && (
               <div class="rc-held warn" data-standby-countdown={id}>
@@ -336,10 +342,10 @@ export function cardFromUnit(u: UnitInfo): RobotCard {
 }
 
 /** 跟着实时数据走、不等概况的那几样。 */
-function liveOf(u: UnitInfo): Pick<RobotCard, "online" | "held" | "task" | "standby_countdown" | "muted"> {
+function liveOf(u: UnitInfo): Pick<RobotCard, "online" | "held" | "task" | "standby_countdown" | "muted" | "clock_wait"> {
   const st = u.robot.status as { task?: { task_id?: string } | null } | null | undefined;
   return { online: u.state !== "offline", held: (u.robot.held as RobotCard["held"]) ?? null, task: st?.task?.task_id ?? null,
-    standby_countdown: u.robot.standby_countdown ?? null, muted: u.robot.muted ?? null };
+    standby_countdown: u.robot.standby_countdown ?? null, muted: u.robot.muted ?? null, clock_wait: u.robot.clock_wait ?? null };
 }
 
 interface Plan { estimate_s?: number | null; start_ms?: number; queued?: boolean; because?: string; utc_offset_min?: number; forever?: boolean; return_pct?: number }

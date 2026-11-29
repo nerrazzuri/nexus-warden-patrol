@@ -77,6 +77,8 @@ _HEAD_TEXT = {"tail": "机器人尾为前", "unknown": "未知"}
 #: 多久没收到**实时** status 就算不新鲜(按站点自己的钟,见 ``DispatchClient.status_live_at``)。
 #: 代理空闲时每 30 s 发一次 status。
 STALE_MS = 90_000
+#: 1.1-15 第 2 条:在线这么久还对不上钟,提示从「正在对钟」改成「对不上钟」。
+CLOCK_WAIT_STUCK_MS = 3 * 60_000
 #: 遥控任务的 task_id 前缀(W00c5c)。
 TELEOP_TASK_PREFIX = "teleop-"
 #: 这几种任务跑着的时候不让趴下、蹲下(易用性 build 36 P2-16)。
@@ -243,6 +245,8 @@ class Dispatcher:
         self._telemetry_cbs: list[Callable[[str, Telemetry], None]] = []
         #: 狗的钟跟站点差多少(W09d;按一段遥测估)。
         self._skew = ClockSkew(now_ms=self._now)
+        #: 1.1-15 第 2 条:在线却还不知道钟差(站点刚起来、机器人刚连上)从哪一刻起;对上了就删。
+        self._clock_wait_since: dict[str, int] = {}
         #: 每台狗最近一次收到遥测的站点时刻(值守汇总用)。
         self.telemetry_at: dict[str, int] = {}
         #: 每台狗最近一份盘况与收到的时刻(站点的钟)。
@@ -416,6 +420,19 @@ class Dispatcher:
         """狗的钟减站点的钟(秒,按最近一段遥测估);没收到过遥测是 ``None``。"""
         return self._skew.skew_s(robot_id)
 
+    def clock_wait(self, robot_id: str) -> dict[str, Any] | None:
+        """1.1-15 第 2 条(11-26 场景测试:站点重启后派不出去、页面上什么也不说):
+        机器人在线、钟差还不知道 → ``{"since_ms", "stuck"}``;超过 :data:`CLOCK_WAIT_STUCK_MS`
+        还没对上 ``stuck`` 是真。
+        不在线、或者钟差知道了:``None``。"""
+        c = self.clients.get(robot_id)
+        if not self._fresh(c) or self.clock_skew_s(robot_id) is not None:
+            self._clock_wait_since.pop(robot_id, None)
+            return None
+        now = self._now()
+        since = self._clock_wait_since.setdefault(robot_id, now)
+        return {"since_ms": since, "stuck": now - since > CLOCK_WAIT_STUCK_MS}
+
     def robot_view(self, robot_id: str) -> dict[str, Any] | None:
         rec = self.registry.get(robot_id)
         if rec is None:
@@ -445,6 +462,8 @@ class Dispatcher:
                # W76:正在跑几圈的巡逻 → 第几圈 / 共几圈(0 = 一直巡逻);跟机器人卡片一个算法
                "lap": _lap_of(self.db, robot_id, c),
                "loc": self._loc_view(c), "clock_skew_s": _round1(self.clock_skew_s(robot_id)),
+               # 1.1-15 第 2 条:正在等跟机器人对钟(没在等是 None)
+               "clock_wait": self.clock_wait(robot_id),
                # W09e:最近一份遥测里的 RTK 解(没配 RTK、老狗都是 None)
                "rtk": c.telemetry.rtk if c is not None and c.telemetry is not None else None,
                # 电量(整数百分数):跟机器人卡片(``robot_overview``)一个口径,不新鲜就是 None

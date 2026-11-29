@@ -344,6 +344,25 @@ class _SiteRobotPageState extends State<SiteRobotPage> with NwAsk {
         ]),
       ));
 
+  Widget _clockWait(NwColors c, Map w) {
+    final since = w['since_ms'];
+    final min = since is num ? ((DateTime.now().millisecondsSinceEpoch - since) / 60000).round().clamp(1, 9999) : 1;
+    final stuck = w['stuck'] == true;
+    return Padding(
+        padding: const EdgeInsets.fromLTRB(Nw.s16, 0, Nw.s16, 12),
+        child: NwCard(
+          key: const Key('robot-clock-wait'),
+          tone: NwTone.warning,
+          child: Text(
+              stuck
+                  ? tr("Can't sync the clock with the robot for $min min, so patrols and moves can't be sent. Check that the robot gets its time from the site host.",
+                      '已经 $min 分钟对不上机器人的钟，派不了巡逻、派不了它走。请检查机器人是不是向站点主机对时。')
+                  : tr('Syncing the clock with the robot (usually under a minute). Patrols and moves can be sent once it is done.',
+                      '正在跟机器人对钟（一般不到 1 分钟），对好了才能派巡逻、派它走。'),
+              style: NwText.bodySmall.copyWith(color: c.text)),
+        ));
+  }
+
   static bool _hasSound(Map<String, dynamic>? v) {
     final caps = v?['capabilities'];
     final tasks = caps is Map ? caps['tasks'] : null;
@@ -1146,6 +1165,8 @@ class _SiteRobotPageState extends State<SiteRobotPage> with NwAsk {
               ]),
             )),
       // 真机 11-25：遥控松手后站点倒数再派回待命点 —— 写明它要自己走、大约还剩几秒，能取消
+      // 1.1-15 第 2 条：站点刚起来、机器人刚连上，钟差还不知道 —— 派不出去，说清楚在等什么
+      if (v?['clock_wait'] is Map) _clockWait(c, v!['clock_wait'] as Map),
       if (v?['standby_countdown'] is Map) _returnCountdown(c, v!, s?.canAbort ?? false),
       if (teleop && needsStand(v))
         Padding(

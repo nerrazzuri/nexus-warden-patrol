@@ -1758,6 +1758,27 @@ void main() {
     expect(returnCountdownS(v, now: DateTime.fromMillisecondsSinceEpoch(due - 9100)), 10);
   });
 
+  testWidgets('1.1-15 第 2 条：等跟机器人对钟 —— 在等写正在对钟', (t) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final v = Map<String, dynamic>.of(siteFixture('site_robot'))
+      ..['clock_wait'] = <String, dynamic>{'since_ms': now - 20000, 'stuck': false};
+    await openRobot(t, FakeApi('guard', robotView: v));
+    expect(find.byKey(const Key('robot-clock-wait')), findsOneWidget);
+    expect(find.textContaining('正在跟机器人对钟'), findsOneWidget);
+  });
+
+  testWidgets('1.1-15 第 2 条：3 分钟没对上钟写对不上和几分钟', (t) async {
+    final v = Map<String, dynamic>.of(siteFixture('site_robot'))
+      ..['clock_wait'] = <String, dynamic>{'since_ms': DateTime.now().millisecondsSinceEpoch - 4 * 60000, 'stuck': true};
+    await openRobot(t, FakeApi('guard', robotView: v));
+    expect(find.textContaining('已经 4 分钟对不上'), findsOneWidget);
+  });
+
+  testWidgets('1.1-15 第 2 条：没在等对钟就没有这一块', (t) async {
+    await openRobot(t, FakeApi('guard', robotView: Map<String, dynamic>.of(siteFixture('site_robot'))));
+    expect(find.byKey(const Key('robot-clock-wait')), findsNothing);
+  });
+
   testWidgets('1.1-1 人脸登记：本人勾同意才能拍；拍坏了说原因；能删掉', (t) async {
     final api = FakeApi('guard');
     var shots = 0;

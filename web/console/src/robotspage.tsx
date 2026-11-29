@@ -50,6 +50,8 @@ export interface RobotCard {
   standby_countdown?: { after: string; due_ms: number } | null;
   /** 真机 11-25:谁点的静音。 */
   muted?: string | null;
+  /** 1.1-15 第 2 条:正在等跟机器人对钟(站点刚起来、机器人刚连上);没在等 / 老站点没有。 */
+  clock_wait?: { since_ms: number; stuck: boolean } | null;
 }
 export interface Deter { outputs: string[]; max_s: number; tts: boolean; clips: string[];
   /** 第三档 #41:能念哪几种语言(竞品只会中文;英文靠 Orin 上合成)。没报 = 不知道,不挡。 */

@@ -303,7 +303,8 @@ def test_狗的钟差_按一段遥测估_超过2秒报一次_回到1秒以内再
 
 
 def test_钟差在1到2秒之间晃_偶尔冒过2秒不报(台):
-    """1.1-15 第 3 条(11-26 场景测试:16 分钟开关 8 次):估计在报警线上下晃,冒过去不到 60 秒就回来。"""
+    """1.1-15 第 3 条(11-26 场景测试:16 分钟开关 8 次):
+    估计在报警线上下晃,冒过去不到 60 秒就回来。"""
     c, db, desk, src, *_ = 台
     pose = MapPose(map_id="m", map_version="1", frame_id="map", x=0, y=0, yaw=0)
 
@@ -311,7 +312,7 @@ def test_钟差在1到2秒之间晃_偶尔冒过2秒不报(台):
         c.ms += 1000
         return Telemetry(stamp=c.ms + int((skew_s - 0.05) * 1000), pose=pose, battery_pct=80,
                          task_state=None, loc_quality=1.0)
-    for _ in range(16):                                  # 16 分钟:每分钟冒过 2 s 20 秒、回 1.5 s 40 秒
+    for _ in range(16):                  # 16 分钟:每分钟冒过 2 s 20 秒、回 1.5 s 40 秒
         for _ in range(20):
             src.on_telemetry("A", tele(2.6))
         for _ in range(40):

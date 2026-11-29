@@ -1002,8 +1002,9 @@ class SiteAlertSources:
                 m.skew, m.skew_bad_since = True, None
                 # 自己关了还不到 10 分钟又超:重开原来那一条(次数加一),不另起一条
                 self.desk.revive(rid, "clock_skew", who="site:clock_ok")
-                self.desk.raise_alert(kind="clock_skew", robot=rid, title="机器人的钟不准",
-                                      detail=f"跟站点差 {skew:+.1f} 秒(机器人该向站点主机对时,见 W09d)")
+                self.desk.raise_alert(
+                    kind="clock_skew", robot=rid, title="机器人的钟不准",
+                    detail=f"跟站点差 {skew:+.1f} 秒(机器人该向站点主机对时,见 W09d)")
         elif abs(skew) <= SKEW_CLEAR_S:
             m.skew, m.skew_ok_since, m.skew_bad_since = False, None, None
             if self.desk.has_open(rid, "clock_skew"):         # W70:钟对回来了,那条自己解决
