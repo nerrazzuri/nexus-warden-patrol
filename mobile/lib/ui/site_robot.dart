@@ -881,10 +881,10 @@ class _SiteRobotPageState extends State<SiteRobotPage> with NwAsk {
 
   @override
   Widget build(BuildContext context) {
-    final light = widget.light;
-    return Theme(
-        data: nwTheme(light ? Brightness.light : Brightness.dark),
-        child: Builder(builder: (context) => _page(context)));
+    // 1.1-15 第 9 条（11-26 场景测试）：从「现场」进来的（含「机器人设置」）原来写死浅色，手机是深色时
+    // 整页发白 —— 改成跟着 App 现在的深浅色走，跟别的页一样。从「现在」进来的值守页照旧深色。
+    if (widget.light) return _page(context);
+    return Theme(data: nwTheme(Brightness.dark), child: Builder(builder: (context) => _page(context)));
   }
 
   Widget _page(BuildContext context) {
