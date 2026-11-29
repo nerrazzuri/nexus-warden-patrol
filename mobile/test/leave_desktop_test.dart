@@ -9,7 +9,7 @@ import 'package:nexwar_patrol/store/site_store.dart';
 import 'package:nexwar_patrol/ui/nw/nw_shell.dart';
 import 'package:nexwar_patrol/ui/nw/nw_site_dir.dart';
 import 'package:nexwar_patrol/ui/site_list.dart';
-import 'package:nexwar_patrol/ui/site_tabs.dart' show leaveConfirmKey;
+import 'package:nexwar_patrol/ui/site_tabs.dart' show leaveConfirmKey, switchAccountKey;
 
 import 'site_page_test.dart' show FakeApi;
 import 'support/fake_site.dart';
@@ -91,4 +91,40 @@ void main() {
       });
     }
   }
+
+  testWidgets('1.1-15 第 5 条：换个账号登录 —— 注销这次，直接回这个站点的登录页，账号框空着，站点还在列表里', (t) async {
+    final apis = <_RealLogout>[];
+    final store = MemorySiteStore([
+      SiteEntry(name: '庄园', url: 'https://h:1', fingerprint: 'ab' * 32, username: 'gina')
+    ]);
+    await t.pumpWidget(MaterialApp(home: SiteListPage(store: store, apiFactory: (_) {
+      final a = _RealLogout('guard');
+      apis.add(a);
+      return a;
+    })));
+    await t.pumpAndSettle();
+    await t.tap(find.text('庄园'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const Key('site-password')), 'pw');
+    await t.tap(find.text('登录'));
+    await t.pumpAndSettle();
+    expect(find.byType(NwShell), findsOneWidget);
+    await t.tap(find.byKey(NwShell.siteKey));
+    await t.pumpAndSettle();
+    await t.scrollUntilVisible(find.byKey(switchAccountKey), 200,
+        scrollable: find.descendant(of: find.byType(SiteDirectory), matching: find.byType(Scrollable)).first);
+    await t.pumpAndSettle();
+    final first = apis.last;
+    await t.tap(find.byKey(switchAccountKey));
+    for (var i = 0; i < 40; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expect(first.pushLog, contains('logout'), reason: '上一个人的登录注销了');
+    expect(find.byType(NwShell), findsNothing);
+    expect(find.byKey(const Key('site-password')), findsOneWidget, reason: '直接是这个站点的登录页');
+    expect(find.widgetWithText(TextField, 'gina'), findsNothing, reason: '账号框空着');
+    expect((await store.load()).single.name, '庄园', reason: '站点还在列表里');
+  });
 }

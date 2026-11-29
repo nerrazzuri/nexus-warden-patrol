@@ -24,7 +24,7 @@ import '../site_recordings.dart';
 import '../site_releases.dart';
 import '../site_ob.dart';
 import '../site_runs.dart';
-import '../site_tabs.dart' show AccountsPage, leaveConfirmKey;
+import '../site_tabs.dart' show AccountsPage, leaveConfirmKey, switchAccount, switchAccountKey;
 import 'nw_layout_hub.dart';
 import 'nw_theme.dart';
 
@@ -198,6 +198,11 @@ class _AccountBlockState extends State<_AccountBlock> {
           row(SiteDirectory.facesKey, tr('Face enrolment', '人脸登记'),
               tr('So the robot recognises you as staff', '让机器人认得你是工作人员'),
               () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => FaceEnrolPage(api: widget.api)))),
+          Divider(height: 1, thickness: 1, color: c.outline),
+          // 1.1-15 第 5 条：换班用这个 —— 回到这个站点的登录页，站点留在列表里
+          row(switchAccountKey, tr('Sign in with another account', '换个账号登录'),
+              tr('For shift change: back to this site\'s sign-in page', '换班用：回到这个站点的登录页'),
+              () => switchAccount(context)),
           Divider(height: 1, thickness: 1, color: c.outline),
           row(SiteDirectory.leaveKey, tr('Leave site', '退出站点'),
               tr("Return to the site list; this phone stops receiving this site's alerts", '回到站点列表；这台手机不再收这个站点的报警'),
