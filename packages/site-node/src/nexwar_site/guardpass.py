@@ -40,6 +40,11 @@ HOWS = ("face", "phone_confirmed")
 SUPERVISOR_ROLES = ("admin", "owner")
 
 
+def delete_rows(c: Any, account: str) -> int:
+    """外审 1.1 第 24 轮 #3:在调用方的事务里删这个账号的经过记录
+    (建号 / 删号用;这张表只由本模块写)。"""
+    return c.execute("DELETE FROM guard_passes WHERE account=?", (account,)).rowcount
+
 class GuardPasses:
     def __init__(self, db: SiteDB, *, now_ms: Callable[[], int], faces: Any = None,
                  desk: Any = None, zone_of: Callable[[str], str | None] | None = None) -> None:
@@ -151,9 +156,9 @@ class GuardPasses:
     def forget(self, account: str, c: Any = None) -> int:
         """撤销人脸同意时一起删这个人的经过记录。``c``:放在调用的那个事务里(跟删人脸一起)。"""
         if c is not None:
-            return c.execute("DELETE FROM guard_passes WHERE account=?", (account,)).rowcount
+            return delete_rows(c, account)
         with self.db.tx() as c:
-            return c.execute("DELETE FROM guard_passes WHERE account=?", (account,)).rowcount
+            return delete_rows(c, account)
 
     def forget_orphans(self) -> int:
         """外审 1.1 第 6 轮 #4:账号已经不在了的经过记录全删(站点启动时跑一次)。"""

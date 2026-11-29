@@ -922,3 +922,66 @@ def test_扫一遍1_1_收下的报警一直派不出去_报P1叫人_不一声不
         assert _等到(lambda: not t.db.query("SELECT 1 FROM alarm_inbox"))
     finally:
         rx.stop()
+
+
+def test_外审1_1_第24轮_1_老库没有told列_升级后照样派_过期的照样收拾(tmp_path):
+    import sqlite3
+
+    from nexwar_site.db import SiteDB
+    p = tmp_path / "site.db"
+    db = SiteDB(p)
+    db.close()
+    raw = sqlite3.connect(str(p))                     # 第 22/23 轮版本的库:alarm_inbox 没有 told
+    raw.execute("ALTER TABLE alarm_inbox DROP COLUMN told")
+    raw.execute("INSERT INTO alarm_inbox(dev_id, source, body, created_ms, next_ms) VALUES "
+                "('pir-1','dev-pir-1','{\"event_id\":\"old\"}',1000,1000)")
+    raw.execute("INSERT INTO alarm_inbox(dev_id, source, body, created_ms, next_ms) VALUES "
+                "('pir-2','dev-pir-2','{\"event_id\":\"new\"}',?,?)",
+                (alarm_in.INBOX_GIVEUP_MS + 5000, alarm_in.INBOX_GIVEUP_MS + 5000))
+    raw.commit()
+    raw.close()
+    db = SiteDB(p)
+    fired: list = []
+    now = [alarm_in.INBOX_GIVEUP_MS + 6000]
+    rx = AlarmInputs(db, fire=lambda s, b: fired.append(b["event_id"]) or {"outcome": "x"},
+                     now_ms=lambda: now[0])
+    rx.start_worker()                                 # 站点启动时起(上次没派完的接着派)
+    try:
+        assert {r[1] for r in db.query("PRAGMA table_info(alarm_inbox)")} >= {"told"}
+        assert _等到(lambda: fired == ["new"]), fired
+        assert _等到(lambda: not db.query("SELECT 1 FROM alarm_inbox"))
+    finally:
+        rx.stop()
+        db.close()
+
+
+def test_外审1_1_第24轮_2_过期时补报P1没报成_不删_好了再报(核):
+    t = 核
+    _门磁(t, "pir-5", link={"via": "sia", "account": "1234", "zone": "5"})
+    rx = AlarmInputs(t.db, fire=lambda s, b: (_ for _ in ()).throw(TimeoutError("卡着")),
+                     now_ms=t.clock)
+    rx.alerts = t.alerts
+    real = t.alerts.raise_alert
+    down = [True]
+
+    def 报(**kw):
+        if down[0]:
+            raise TimeoutError("告警写不进")
+        return real(**kw)
+    t.alerts.raise_alert = 报
+    try:
+        assert b'"ACK"' in rx.on_sia(_sia(b'"SIA-DCS"0007R0L0#1234[#1234|Nri5/BA005]'))
+        t.clock.advance(alarm_in.INBOX_GIVEUP_MS // 1000 + 5)
+        rx._kick.set()
+        assert _等到(lambda: t.db.query("SELECT 1 FROM alarm_inbox WHERE next_ms>?",
+                                       (t.clock(),)))
+        assert t.db.query("SELECT 1 FROM alarm_inbox"), "P1 没报成:留着,不一声不吭地丢"
+        assert not _开着(t, "intrusion_unanswered")
+        down[0] = False
+        t.clock.advance(alarm_in.RETRY_MAX_S + 1)
+        rx._kick.set()
+        assert _等到(lambda: bool(_开着(t, "intrusion_unanswered")))
+        assert _等到(lambda: not t.db.query("SELECT 1 FROM alarm_inbox"))
+    finally:
+        t.alerts.raise_alert = real
+        rx.stop()

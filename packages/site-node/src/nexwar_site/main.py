@@ -804,12 +804,8 @@ def cmd_add_admin(home: Path, name: str, password: str, role: str = "admin",
     _load(home)
     db = SiteDB(home / "site.db")
     try:
+        # 外审 1.1 第 6 轮 #4、第 24 轮 #3:同名旧账号留下的人脸资料、经过记录在建号的事务里一起删
         Accounts(db, now_ms=wall_ms).add(name, password, role=role, display_name=display_name)
-        # 外审 1.1 第 6 轮 #4:同名旧账号留下的人脸资料、经过记录,新人不继承
-        from nexwar_site.faces import FaceBook
-        from nexwar_site.guardpass import GuardPasses
-        FaceBook(db, now_ms=wall_ms).remove(name)
-        GuardPasses(db, now_ms=wall_ms).forget(name)
     finally:
         db.close()
 

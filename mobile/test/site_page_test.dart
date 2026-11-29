@@ -457,8 +457,12 @@ class FakeApi implements SiteApi {
   }
   @override
   Future<List<Map<String, dynamic>>> talks(String robotId) async => talkList;
+  Completer<void>? talkAudioGate;
   @override
-  Future<Uint8List> talkAudio(String id) async => Uint8List.fromList(const [82, 73, 70, 70]);
+  Future<Uint8List> talkAudio(String id) async {
+    await talkAudioGate?.future;
+    return Uint8List.fromList(const [82, 73, 70, 70]);
+  }
   /// 常用喊话（第三档 #41）；null = 老站点没有这个接口（抛错）。
   List<Map<String, String>>? voicePresetList = <Map<String, String>>[];
   @override

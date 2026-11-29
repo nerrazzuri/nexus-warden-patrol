@@ -57,22 +57,43 @@ Future<void> Function(Uint8List bytes, String id) playTalk = _play;
 VideoPlayerController? _player;
 File? _playing;
 
+/// 外审 1.1 第 24 轮 #4：每停一次加一；放的过程中（写文件、初始化）一看变了就是已经停了 / 离开页面了，
+/// 晚到的这一段只删不放。
+int _playGen = 0;
+
 /// 外审 1.1 第 23 轮（Minor）：录音是个人数据，站点只留一天 —— 手机上听过的那份不留着：
 /// 放下一段、离开对讲页都删掉；临时目录里以前留下的（App 被杀等）顺手删。
 Future<void> _play(Uint8List bytes, String id) async {
+  await stopTalkPlayback();
+  final gen = _playGen;
   final dir = await talkTempDir();
   final f = File('${dir.path}/talk-$id.audio');
-  await stopTalkPlayback();
-  await f.writeAsBytes(bytes, flush: true);
+  if (gen != _playGen) return;
   _playing = f;
+  await f.writeAsBytes(bytes, flush: true);
+  if (gen != _playGen) return _drop(null, f);
   _sweepTalkFiles(dir, keep: f.path);
   final p = _player = VideoPlayerController.file(f);
   await p.initialize();
+  if (gen != _playGen) return _drop(p, f);
   await p.play();
+}
+
+/// 停晚了（页面已经关了）的那一段：播放器放掉、文件删掉。
+Future<void> _drop(VideoPlayerController? p, File f) async {
+  try {
+    await p?.dispose();
+  } catch (_) {}
+  try {
+    if (f.existsSync()) f.deleteSync();
+  } on FileSystemException {
+    // 删不掉的下次放的时候再删
+  }
 }
 
 /// 停掉正在放的那段，删掉它的临时文件。
 Future<void> stopTalkPlayback() async {
+  _playGen++;
   final p = _player, f = _playing;
   _player = null;
   _playing = null;
@@ -287,7 +308,9 @@ class _SiteTalkState extends State<SiteTalk> {
 
   Future<void> _playRow(String id) async {
     try {
-      await playTalk(await widget.api.talkAudio(id), id);
+      final bytes = await widget.api.talkAudio(id);
+      if (!mounted) return; // 外审 1.1 第 24 轮 #4：下载的时候离开了页面，不放、不落文件
+      await playTalk(bytes, id);
     } on SiteError catch (e) {
       _say(tr('Cannot play: $e', '放不了：$e'));
     } catch (e) {

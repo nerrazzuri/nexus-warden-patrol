@@ -2,6 +2,7 @@ import 'dart:async';
 // 1.1-4 远程喊话：机器人报了 `talk` 才有「按住说话」；按住录、松开把录音传给站点（m4a）；点一下就松开的不发；
 // 报了 `mic` 才有「听回话」，点了请机器人录 10 秒；最近的对讲能点开听。竖屏 390×1400。
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,6 +41,7 @@ const Map<String, dynamic> _caps = <String, dynamic>{
 };
 
 void main() {
+  final realPlay = playTalk; // 有的测试换成假的；这里留一份真的
   late _FakeRecorder rec;
   late Directory tmp;
   setUp(() {
@@ -86,6 +88,37 @@ void main() {
     await g.up();
     expect(File(rec.path!).existsSync(), isFalse, reason: '不留在手机上');
     expect(api.talked, isEmpty);
+  });
+
+  testWidgets('外审 1.1 第 24 轮 #4：下载录音的时候离开页面，下载完了不放', (t) async {
+    final api = FakeApi('guard')
+      ..talkList = <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'fedcba9876543210', 'direction': 'in', 'account': 'gina', 'created_ms': 1, 'state': 'recorded', 'bytes': 3200},
+      ]
+      ..talkAudioGate = Completer<void>();
+    String? played;
+    playTalk = (b, id) async => played = id;
+    await open(t, api);
+    await t.tap(find.descendant(of: find.byKey(SiteTalk.rowKey('fedcba9876543210')), matching: find.byIcon(Icons.play_arrow_rounded)));
+    await t.pump();
+    await t.pumpWidget(const SizedBox());
+    api.talkAudioGate!.complete();
+    await t.pumpAndSettle();
+    expect(played, isNull, reason: '页面已经关了');
+  });
+
+  test('外审 1.1 第 24 轮 #4：放的路上停了（离开页面），晚到的这一段不落文件、不放', () async {
+    final gate = Completer<void>();
+    talkTempDir = () async {
+      await gate.future;
+      return tmp;
+    };
+    final f = realPlay(Uint8List.fromList(const [1, 2, 3]), 'abc');
+    await Future<void>.delayed(Duration.zero); // 走到等临时目录那一步
+    await stopTalkPlayback();
+    gate.complete();
+    await f;
+    expect(File('${tmp.path}/talk-abc.audio').existsSync(), isFalse);
   });
 
   testWidgets('点一下就松开：不发，说太短', (t) async {

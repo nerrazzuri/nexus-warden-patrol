@@ -362,15 +362,24 @@ class AlarmInputs:
     def _fire_next(self) -> bool:
         """派最早的一条到点的;回有没有派(派了就接着看下一条)。"""
         now = self._now()
-        old = self.db.query("SELECT * FROM alarm_inbox WHERE created_ms<?",
-                            (now - INBOX_GIVEUP_MS,))
+        cut = now - INBOX_GIVEUP_MS
+        old = self.db.query("SELECT * FROM alarm_inbox WHERE created_ms<? AND next_ms<=?",
+                            (cut, now))
         for r in old:
-            log.error("设备 %s 的报警一小时还没派成,不派了", r["dev_id"])
-            if not r["told"]:                        # 一次都没报过(比如 P1 一直报不出去):最后再报
-                self._tell_stuck(r, str(r["error"] or "一小时没派成"))
-            self._done(r["id"])
-        rows = self.db.query("SELECT * FROM alarm_inbox WHERE next_ms<=? ORDER BY id LIMIT 1",
-                             (now,))
+            # 外审 1.1 第 24 轮 #2:一小时还没派成的不派了;一次都没报过 P1 的最后再报,**报成了才删**
+            # (报不出去的留着,隔一会儿再报 —— 不许一声不吭地丢)。一条出错不挡后面的新报警。
+            try:
+                if r["told"] or self._tell_stuck(r, str(r["error"] or "一小时没派成")):
+                    log.error("设备 %s 的报警一小时还没派成,不派了(已报 P1)", r["dev_id"])
+                    self._done(r["id"])
+                else:
+                    with self.db.tx() as c:
+                        c.execute("UPDATE alarm_inbox SET next_ms=? WHERE id=?",
+                                  (now + RETRY_MAX_S * 1000, r["id"]))
+            except Exception:
+                log.exception("设备 %s 一小时没派成的报警这一轮没收拾好(下一轮再来)", r["dev_id"])
+        rows = self.db.query("SELECT * FROM alarm_inbox WHERE next_ms<=? AND created_ms>=? "
+                             "ORDER BY id LIMIT 1", (now, cut))
         if not rows:
             return False
         r = rows[0]
@@ -388,10 +397,11 @@ class AlarmInputs:
         self._done(r["id"])
         return True
 
-    def _tell_stuck(self, r: Any, why: str) -> None:
-        """报警收下了、派了几次都没派成:报 P1「无机器人去」(跟没核实成同一种)叫人。报成了记下。"""
+    def _tell_stuck(self, r: Any, why: str) -> bool:
+        """报警收下了、派了几次都没派成:报 P1「无机器人去」(跟没核实成同一种)叫人。报成了记下,回
+        ``True``;没报成回 ``False``(调用方留着这一条,下次再报)。"""
         if self.alerts is None:
-            return
+            return True
         from nexwar_site.alert_sources import SITE
         name = r["dev_id"]
         try:
@@ -403,9 +413,13 @@ class AlarmInputs:
                 context={"device": r["dev_id"]})
         except Exception:
             log.exception("设备 %s 的报警派不出去:P1 也没报成(下次再报)", r["dev_id"])
-            return
-        with self.db.tx() as c:
-            c.execute("UPDATE alarm_inbox SET told=1 WHERE id=?", (r["id"],))
+            return False
+        try:
+            with self.db.tx() as c:
+                c.execute("UPDATE alarm_inbox SET told=1 WHERE id=?", (r["id"],))
+        except Exception:  # P1 已经报了,只是没记下:下次再报一次只会叠到同一条告警上
+            log.exception("设备 %s 的报警:P1 报了,没记下", r["dev_id"])
+        return True
 
     def _done(self, row_id: int) -> None:
         with self.db.tx() as c:

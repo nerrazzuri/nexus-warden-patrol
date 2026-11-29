@@ -1169,6 +1169,7 @@ _ADDED_COLUMNS = (
     ("notify_outbox", "done", "TEXT NOT NULL DEFAULT ''"),          # 外审 1.1 #6:已发到的收件人
     ("notify_outbox", "first_sent_ms", "INTEGER"),                   # 外审 1.1 #6:算一小时上限
     ("notify_outbox", "tried", "TEXT NOT NULL DEFAULT ''"),         # 外审 1.1 第 6 轮 #2:试过没发到
+    ("alarm_inbox", "told", "INTEGER NOT NULL DEFAULT 0"),           # 外审 1.1 第 24 轮 #1
 )
 
 

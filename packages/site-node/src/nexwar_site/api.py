@@ -2533,7 +2533,7 @@ class _Handler(TlsHandlerMixin):
                                                    by=str(user))
             except AuthError as exc:
                 raise HttpError(400, str(exc)) from exc
-            self._forget_person(name)
+            self._forgot(name)
             self._audit_target = name
             out = {"name": name, "password": pw, "expires_ms": until, "accounts": acc.list()}
             if d.get("vpn") is True:
@@ -2550,10 +2550,10 @@ class _Handler(TlsHandlerMixin):
             if name == str(user):
                 raise HttpError(400, "不能删自己")
             try:
-                acc.remove(name)
+                self._audit_detail = acc.remove(name)    # 外审 1.1 第 24 轮 #3:资料同一个事务删
             except AuthError as exc:
                 raise HttpError(404 if "没有账号" in str(exc) else 400, str(exc)) from exc
-            self._audit_detail = self._forget_person(name)
+            self._forgot(name)
             return self._send_json(200, {"accounts": acc.list()})
         if path == "/api/accounts":
             if method == "GET":
@@ -2569,8 +2569,8 @@ class _Handler(TlsHandlerMixin):
                         display_name=d.get("display_name", ""))
             except AuthError as exc:
                 raise HttpError(400, str(exc)) from exc
-            # 外审 1.1 第 5 轮 #2:同名的旧账号以前删掉时留下的(升级前删的),新人不能继承
-            self._forget_person(str(d.get("name")))
+            # 外审 1.1 第 5 轮 #2、第 24 轮 #3:同名旧账号留下的资料在建号的事务里删了,这里清内存
+            self._forgot(str(d.get("name")))
             return self._send_json(200, {"accounts": acc.list()})
         if method != "POST":
             raise HttpError(405, "只支持 POST")
@@ -2704,22 +2704,12 @@ class _Handler(TlsHandlerMixin):
                 raise HttpError(400, str(exc)) from exc
         return self._send_json(200, {"authorizations": book.list(with_active=True)})
 
-    def _forget_person(self, name: str) -> dict[str, Any]:
-        """外审 1.1 第 5 轮 #2:账号删了,这个人的人脸特征值、比对缓存、还没写完的登记(撤销代次)
-        和经过记录一起删 —— 不然同名的新账号会继承前人的资料。"""
-        out: dict[str, Any] = {}
-        gp, passes = self.site.guard_passes, [0]
-
-        def _passes(c: Any) -> None:
-            passes[0] = gp.forget(name, c)
-        if self.site.faces is not None:              # 外审 1.1 第 23 轮 #3:同一个事务删
-            if self.site.faces.remove(name, also=_passes if gp is not None else None):
-                out["faces_deleted"] = True
-        elif gp is not None:
-            passes[0] = gp.forget(name)
-        if passes[0]:
-            out["passes_deleted"] = passes[0]
-        return out
+    def _forgot(self, name: str) -> None:
+        """外审 1.1 第 5 轮 #2、第 24 轮 #3:账号建 / 删了,这个人的人脸特征值、经过记录
+        已经在那个事务里删了(``accounts.forget_person_rows``);这里清人脸的比对缓存、
+        作废还没写完的登记。"""
+        if self.site.faces is not None:
+            self.site.faces.dropped(name)
 
     def _faces(self, method: str, who: str | None, action: str | None, user) -> None:
         """1.1-1 人脸登记:``GET /api/faces`` 名单(``manage``);``GET /api/faces/me`` 自己的;
@@ -3403,7 +3393,7 @@ class _Handler(TlsHandlerMixin):
                 self._confirm(user, d)
                 out = desk.approve(rid, role=d.get("role"), by=str(user))
                 self._audit_detail = out
-                self._forget_person(str(out["name"]))  # 外审 1.1 第 6 轮 #4:批准建号也不继承旧资料
+                self._forgot(str(out["name"]))  # 外审 1.1 第 6 轮 #4:批准建号也不继承旧资料
             else:
                 desk.reject(rid, by=str(user))
                 out = {"ok": True}

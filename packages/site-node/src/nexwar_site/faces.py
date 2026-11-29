@@ -40,6 +40,12 @@ YUNET = "face_detection_yunet_2023mar.onnx"
 SFACE = "face_recognition_sface_2021dec.onnx"
 
 
+def delete_rows(c: Any, account: str) -> int:
+    """外审 1.1 第 24 轮 #3:在调用方的事务里删这个账号的人脸特征值
+    (建号 / 删号用;这张表只由本模块写)。"""
+    return c.execute("DELETE FROM face_book WHERE account=?", (account,)).rowcount
+
+
 class FaceError(ValueError):
     """登记不成(接口回 400,原因是给人看的)。"""
 
@@ -190,6 +196,13 @@ class FaceBook:
             self._revoked[account] = self._revoked.get(account, 0) + 1
             self._cache = None
         return bool(n)
+
+    def dropped(self, account: str) -> None:
+        """外审 1.1 第 24 轮 #3:账号建 / 删时库里的行已经在那个事务里删了
+        (``accounts.forget_person_rows``),这里只清内存:比对缓存重建、还没写完的登记作废。"""
+        with self._lock:
+            self._revoked[account] = self._revoked.get(account, 0) + 1
+            self._cache = None
 
     def forget_orphans(self) -> list[str]:
         """外审 1.1 第 6 轮 #4:账号已经不在了的登记(升级前删账号留下的)全删,免得同名的新账号继承。

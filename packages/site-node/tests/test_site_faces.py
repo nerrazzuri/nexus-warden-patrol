@@ -277,3 +277,56 @@ def test_外审1_1_第23轮_3_人脸已经删了_经过记录还在的_再撤销
     code, d = s.req("POST", "/api/faces/me/remove", token=gina)
     assert code == 200, d
     assert not s.db.query("SELECT 1 FROM guard_passes WHERE account='gina'")
+
+
+def _删经过记录会坏(s, on: bool) -> None:
+    with s.db.tx() as c:
+        if on:
+            c.execute("CREATE TRIGGER t24 BEFORE DELETE ON guard_passes "
+                      "BEGIN SELECT RAISE(ABORT, 'database is locked'); END")
+        else:
+            c.execute("DROP TRIGGER t24")
+
+
+def test_外审1_1_第24轮_3_建同名账号时清旧资料出错_账号也不建_重试照样建(站点):
+    from nexwar_site.guardpass import GuardPasses
+    s = 站点
+    s.api.guard_passes = GuardPasses(s.db, now_ms=lambda: 5, faces=s.api.faces)
+    alice = _登(s, "alice")
+    s.api.faces.add_photo("zed", consent=True, jpeg_b64=_照("face:6"))      # 前人留下的
+    s.api.guard_passes.seen("R1", "zed", how="face", score=0.9)
+    _删经过记录会坏(s, True)
+    code, _ = s.req("POST", "/api/accounts", {"name": "zed", "password": PW, "role": "guard"},
+                    token=alice)
+    assert code >= 500
+    assert s.req("POST", "/api/login", {"name": "zed", "password": PW})[0] != 200, \
+        "清旧资料没成:新账号也没建,不能登录继承前人的记录"
+    _删经过记录会坏(s, False)
+    code, d = s.req("POST", "/api/accounts", {"name": "zed", "password": PW, "role": "guard"},
+                    token=alice)
+    assert code == 200, d
+    assert not s.db.query("SELECT 1 FROM face_book WHERE account='zed'")
+    assert not s.db.query("SELECT 1 FROM guard_passes WHERE account='zed'")
+    me = [0.0] * 128
+    me[6] = 1.0
+    assert s.api.faces.match(me) is None
+
+
+def test_外审1_1_第24轮_3_删账号时删资料出错_账号也不删_重试照样删干净(站点):
+    from nexwar_site.guardpass import GuardPasses
+    s = 站点
+    s.api.guard_passes = GuardPasses(s.db, now_ms=lambda: 5, faces=s.api.faces)
+    gina, alice = _登(s, "gina"), _登(s, "alice")
+    assert s.req("POST", "/api/faces/me/photo", {"consent": True, "jpeg_b64": _照("face:1")},
+                 token=gina)[0] == 200
+    assert s.api.guard_passes.seen("R1", "gina", how="face", score=0.9) > 0
+    _删经过记录会坏(s, True)
+    code, _ = s.req("POST", "/api/accounts/gina/remove", token=alice)
+    assert code >= 500
+    assert s.db.query("SELECT 1 FROM accounts WHERE name='gina'"), "一起回滚:账号还在"
+    assert s.db.query("SELECT 1 FROM face_book WHERE account='gina'")
+    _删经过记录会坏(s, False)
+    code, d = s.req("POST", "/api/accounts/gina/remove", token=alice)
+    assert code == 200, d
+    assert not s.db.query("SELECT 1 FROM face_book WHERE account='gina'")
+    assert not s.db.query("SELECT 1 FROM guard_passes WHERE account='gina'")
