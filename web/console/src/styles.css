@@ -2661,6 +2661,10 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; }
 .tl-key .tl-charge { position: static; display: inline-block; width: 14px; height: 6px; transform: none; vertical-align: middle; }
 /* 用户 11-15:清噪点做成编辑器里的一个工具 —— 候选红圈,点一下留着(灰虚线) */
 .me-speck { fill: transparent; stroke: var(--c-error); stroke-width: 3; cursor: pointer; }
+/* 1.1-11 拖顶点:选中那一块的角点(实心,能拖)、边中点(淡,拖了加点);蓝色只给选中 */
+.me-vtx .me-handle { fill: var(--c-surface); stroke: var(--c-primary); stroke-width: 2.5; cursor: grab; touch-action: none; }
+.me-vtx .me-mid { fill: var(--c-primary); opacity: 0.35; stroke: none; cursor: copy; touch-action: none; }
+.me-vtx .me-handle:hover, .me-vtx .me-mid:hover { opacity: 1; stroke-width: 3.5; }
 .me-speck.kept { stroke: var(--c-textSecondary); stroke-dasharray: 4 3; }
 .me-noise { display: flex; flex-direction: column; gap: var(--sp-2); }
 .me-noise .btn { align-self: flex-start; }
