@@ -96,12 +96,13 @@
     }
   },
   "clock_skew_s": 0.0,
+  "clock_wait": null,
   "commands": [
     {
       "ack_reason": "",
       "ack_result": "accepted",
-      "command_id": "cmd-35fcdb75b2a3",
-      "issued_at": 1795744034225,
+      "command_id": "cmd-462e78e08f11",
+      "issued_at": 1795967814295,
       "issued_by": "incident:nvr",
       "kind": "goto",
       "payload": {
@@ -117,25 +118,25 @@
       },
       "priority": 80,
       "robot_id": "A",
-      "task_id": "incident-ba13c67bdccc"
+      "task_id": "incident-0b557290329b"
     },
     {
       "ack_reason": "",
       "ack_result": "accepted",
-      "command_id": "cmd-055eff887e57",
-      "issued_at": 1795744033565,
+      "command_id": "cmd-2601ead6ff18",
+      "issued_at": 1795967814246,
       "issued_by": "alice",
       "kind": "abort",
       "payload": {},
       "priority": 0,
       "robot_id": "A",
-      "task_id": "task-7fd04becebfe"
+      "task_id": "task-efa8b5bdf256"
     },
     {
       "ack_reason": "",
       "ack_result": "accepted",
-      "command_id": "cmd-ab306d355cda",
-      "issued_at": 1795744032862,
+      "command_id": "cmd-da25bee008ab",
+      "issued_at": 1795967813251,
       "issued_by": "alice",
       "kind": "goto",
       "payload": {
@@ -151,63 +152,73 @@
       },
       "priority": 60,
       "robot_id": "A",
-      "task_id": "task-7fd04becebfe"
+      "task_id": "task-efa8b5bdf256"
     }
   ],
   "devices": null,
-  "enrolled_at": 1795744032358,
+  "enrolled_at": 1795967813141,
   "events": [
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-4278f3ab3b",
       "data": {
         "reason": "起飞前检查未通过: device_ready(急停处于按下状态)",
-        "task_id": "incident-ba13c67bdccc"
+        "task_id": "incident-0b557290329b"
       },
       "kind": "task_failed",
-      "seq": 5,
-      "stamp": 1795744034475
+      "seq": 6,
+      "stamp": 1795967814803
     },
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-4278f3ab3b",
       "data": {
-        "distance_m": 0.16,
-        "task_id": "incident-ba13c67bdccc"
+        "distance_m": 0.48,
+        "task_id": "incident-0b557290329b"
       },
       "kind": "task_progress",
-      "seq": 4,
-      "stamp": 1795744034474
+      "seq": 5,
+      "stamp": 1795967814803
     },
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-4278f3ab3b",
       "data": {
         "reason": "abort",
-        "task_id": "task-7fd04becebfe"
+        "task_id": "task-efa8b5bdf256"
       },
       "kind": "task_aborted",
-      "seq": 3,
-      "stamp": 1795744034123
+      "seq": 4,
+      "stamp": 1795967814763
     },
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-4278f3ab3b",
+      "data": {
+        "distance_m": 3.5,
+        "task_id": "task-efa8b5bdf256"
+      },
+      "kind": "task_progress",
+      "seq": 3,
+      "stamp": 1795967814100
+    },
+    {
+      "boot_id": "boot-4278f3ab3b",
       "data": {
         "distance_m": 4.0,
-        "task_id": "task-7fd04becebfe"
+        "task_id": "task-efa8b5bdf256"
       },
       "kind": "task_progress",
       "seq": 2,
-      "stamp": 1795744033095
+      "stamp": 1795967813301
     },
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-4278f3ab3b",
       "data": {
         "faults": []
       },
       "kind": "robot_fault",
       "seq": 1,
-      "stamp": 1795744032506
+      "stamp": 1795967813186
     }
   ],
-  "expires_at": 1796744032359,
+  "expires_at": 1796967813142,
   "fresh": true,
   "held": null,
   "home_bad": false,
@@ -216,7 +227,7 @@
   "loc": {
     "anchored": true,
     "pose": {
-      "x": 0.36,
+      "x": 0.6,
       "y": 0.0,
       "yaw": 0.0
     },
@@ -257,9 +268,9 @@
   "standby_bad": false,
   "standby_countdown": null,
   "status": {
-    "boot_id": "boot-88de8de467",
+    "boot_id": "boot-4278f3ab3b",
     "control_epoch": 1,
-    "last_seen": 1795744034476,
+    "last_seen": 1795967814804,
     "online": true,
     "ready": {
       "control": true,
