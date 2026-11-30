@@ -1327,9 +1327,19 @@ class _Handler(TlsHandlerMixin):
         level = (q.get("level") or [""])[0] or None
         if level is not None and level not in ("P1", "P2", "P3"):
             raise HttpError(400, "level 要是 P1、P2 或 P3")
+        # 1.1-14 H2 / H3:大类、状态、保安那张表、汇总 —— 网页按整天查,不是只筛拿到的那一页
+        groups = [g for g in (q.get("group") or [""])[0].split(",") if g]
+        if any(g not in ("intrusion", "help", "offline") for g in groups):
+            raise HttpError(400, "group 只能是 intrusion、help、offline")
+        status = (q.get("status") or [""])[0] or None
+        if status not in (None, "open", "closed"):
+            raise HttpError(400, "status 只能是 open 或 closed")
+        guard_view = (q.get("view") or [""])[0] == "guard"
+        summary = (q.get("summary") or [""])[0] == "1"
         return self.site.loop.call(lambda: _sync(
             self.site.alerts.history, since_ms=since, until_ms=until, kinds=kinds or None,
-            robot=robot, level=level, limit=limit, offset=offset))
+            robot=robot, level=level, limit=limit, offset=offset, groups=groups or None,
+            status=status, guard_view=guard_view, summary=summary))
 
     def _alerts(self, method: str, path: str, user) -> None:
         """告警与值守(W00c5a)。看:``view``;确认、解决:``handle_alerts``,人取登录账号。"""

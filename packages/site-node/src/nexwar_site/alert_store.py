@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from nexwar_contract import errcodes
+from nexwar_site.alert_audience import AUDIENCE_OF, GUARD_AUDIENCES
 from nexwar_site.alerts import REOPEN_MS, Alert, AlertBook, AlertNotFound, Channel, Level
 from nexwar_site.db import SiteDB
 
@@ -49,6 +50,10 @@ _COLS = ("key", "level", "kind", "robot", "title", "detail", "first_ms", "last_m
          "acked_by", "acked_ms", "resolved_by", "resolved_ms", "escalated", "context",
          "shelved_by", "shelved_ms", "shelved_until_ms", "shelved_reason", "verdict")
 
+
+# 1.1-14:网页报警记录的大类(起火跟入侵算一类,网页上就是「入侵 / 起火」那一格)
+_GROUP: dict[str, str] = {"intrusion": "intrusion", "fire": "intrusion", "help": "help",
+                          "offline": "offline"}
 
 def _from_row(r: Any) -> Alert:
     return Alert(key=r["key"], level=Level(r["level"]), kind=r["kind"], robot=r["robot"],
@@ -448,11 +453,34 @@ class AlertDesk:
 
     def history(self, *, since_ms: int, until_ms: int, kinds: list[str] | None = None,
                 robot: str | None = None, level: str | None = None, limit: int = 200,
-                offset: int = 0) -> dict[str, Any]:
+                offset: int = 0, groups: list[str] | None = None, status: str | None = None,
+                guard_view: bool = False, summary: bool = False) -> dict[str, Any]:
         """某一段时间里出过的报警(这段时间里触发过、或还开着跨进来的),按第一次触发倒序;能翻页。
-        原来报警记录只拿最近 500 条在网页里按日期筛:站点跑几周以后,一个月前的那天就是空的。"""
+        原来报警记录只拿最近 500 条在网页里按日期筛:站点跑几周以后,一个月前的那天就是空的。
+
+        1.1-14 H2 / H3:网页报警记录的筛选放到这里查(原来只筛网页拿到的那一页,计数也不对):
+        ``groups`` 按大类(``intrusion``(含起火)/ ``help`` / ``offline``)、``status``(``open`` /
+        ``closed``)、``guard_view``(保安那张表:四类、P3 只留「授权的人在场」,
+        跟网页 guardSees 一样)。
+        ``summary``:再回那一段的汇总(不看大类、状态、机器人筛选):各大类多少、没关多少、误报多少、
+        谁关的各多少、各机器人 / 摄像头多少、按小时(从 ``since_ms`` 起每小时一格,
+        最多 24 格)多少。"""
         where = ["last_ms >= ?", "first_ms < ?"]
         args: list[Any] = [since_ms, until_ms]
+        if guard_view:
+            gk = [k for k, a in AUDIENCE_OF.items() if a in GUARD_AUDIENCES]
+            where.append(f"((kind IN ({','.join('?' * len(gk))}) AND level != 'P3') "
+                         "OR kind = 'authorized_person')")
+            args += gk
+        base_where, base_args = list(where), list(args)
+        if groups:
+            gk = [k for k, a in AUDIENCE_OF.items() if _GROUP.get(a) in groups]
+            where.append(f"kind IN ({','.join('?' * len(gk))})" if gk else "0")
+            args += gk
+        if status == "open":
+            where.append("resolved_ms IS NULL")
+        elif status == "closed":
+            where.append("resolved_ms IS NOT NULL")
         if kinds:
             where.append(f"kind IN ({','.join('?' * len(kinds))})")
             args += kinds
@@ -466,8 +494,40 @@ class AlertDesk:
         total = self.db.query(f"SELECT COUNT(*) AS n FROM alerts WHERE {w}", tuple(args))[0]["n"]
         rows = self.db.query(f"SELECT * FROM alerts WHERE {w} ORDER BY first_ms DESC, key "
                              "LIMIT ? OFFSET ?", (*args, limit, offset))
-        return {"alerts": [_from_row(r).to_wire() for r in rows], "total": total,
-                "limit": limit, "offset": offset}
+        out: dict[str, Any] = {"alerts": [_from_row(r).to_wire() for r in rows], "total": total,
+                               "limit": limit, "offset": offset}
+        if summary:
+            out["summary"] = self._summary(" AND ".join(base_where), tuple(base_args),
+                                           since_ms, until_ms)
+        return out
+
+    def _summary(self, w: str, args: tuple[Any, ...], since_ms: int,
+                 until_ms: int) -> dict[str, Any]:
+        """``history(summary=True)`` 的那一份汇总(网页报警记录选了某天,上面那几个数)。"""
+        rows = self.db.query("SELECT kind, robot, first_ms, resolved_ms, resolved_by, acked_by, "
+                             f"verdict FROM alerts WHERE {w}", args)
+        groups = {"intrusion": 0, "help": 0, "offline": 0}
+        by: dict[str, int] = {}
+        robots: dict[str, int] = {}
+        n_hours = max(1, min(24, -(-(until_ms - since_ms) // 3_600_000)))
+        hours = [0] * n_hours
+        open_n = false_n = 0
+        for r in rows:
+            g = _GROUP.get(AUDIENCE_OF.get(r["kind"], "owner"))
+            if g:
+                groups[g] += 1
+            robots[r["robot"]] = robots.get(r["robot"], 0) + 1
+            if r["resolved_ms"] is None:
+                open_n += 1
+            else:
+                who = r["resolved_by"] or r["acked_by"] or ""
+                by[who] = by.get(who, 0) + 1
+            if r["verdict"] == "false_alarm":
+                false_n += 1
+            h = (max(r["first_ms"], since_ms) - since_ms) // 3_600_000
+            hours[min(max(int(h), 0), n_hours - 1)] += 1
+        return {"total": len(rows), "groups": groups, "open": open_n, "false_alarm": false_n,
+                "by": by, "robots": robots, "hours": hours}
 
     def open_counts(self) -> dict[str, dict[str, int]]:
         """每台狗(以及 ``site``)未解决的告警按级别计数。"""
