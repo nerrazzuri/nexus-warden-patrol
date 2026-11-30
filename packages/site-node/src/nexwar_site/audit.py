@@ -124,6 +124,17 @@ def _titled(db: Any, detail: Any) -> Any:
             return {**detail, "mission_title": name}
     return detail
 
+def _person(actor: str) -> str:
+    """执行人里的账号名(``login:名字``、``apply:名字`` 去掉前缀;
+    站点自己、刷脸登录、接收口不算人)。"""
+    if actor.startswith(("site", "source:", "login:bio:")) or not actor:
+        return ""
+    for p in ("login:", "apply:"):
+        if actor.startswith(p):
+            return actor[len(p):]
+    return actor
+
+
 class AuditLog:
     def __init__(self, db: SiteDB, *, now_ms: Callable[[], int]) -> None:
         self.db = db
@@ -145,7 +156,9 @@ class AuditLog:
 
     def search(self, *, since_ms: int = 0, until_ms: int = 2 ** 53, actor: str | None = None,
                group: str | None = None, limit: int = 200, offset: int = 0) -> dict[str, Any]:
-        """全站活动日志:一段时间里、某个人、某类操作;新的在前,能翻页,带总数。"""
+        """全站活动日志:一段时间里、某个人、某类操作;新的在前,能翻页,带总数。
+        1.1-14 H9:按时间排(时间一样再按编号),原来只按编号。``actors``:这段时间里出现过的人
+        (登录那种 ``login:名字`` 算本人;网页「按人」下拉用,经理没有账号列表的权限)。"""
         where = ["a.at >= ?", "a.at < ?"]
         args: list[Any] = [since_ms, until_ms]
         if actor:
@@ -158,17 +171,21 @@ class AuditLog:
         w = " AND ".join(where)
         total = self.db.query(f"SELECT COUNT(*) AS n FROM audit a WHERE {w}", tuple(args))[0]["n"]
         rows = self.db.query(f"SELECT a.*, c.role AS actor_role FROM audit a LEFT JOIN accounts c "
-                             f"ON c.name = a.actor WHERE {w} ORDER BY a.id DESC LIMIT ? OFFSET ?",
+                             f"ON c.name = a.actor WHERE {w} ORDER BY a.at DESC, a.id DESC "
+                             "LIMIT ? OFFSET ?",
                              (*args, int(limit), int(offset)))
+        names = self.db.query("SELECT DISTINCT actor FROM audit a WHERE a.at >= ? AND a.at < ?",
+                              (since_ms, until_ms))
+        actors = sorted({_person(r["actor"]) for r in names} - {""})
         return {"audit": [dict(r) | {"detail": _titled(self.db, decode_detail(r["detail"]))}
                           for r in rows],
-                "total": total, "limit": limit, "offset": offset}
+                "total": total, "limit": limit, "offset": offset, "actors": actors}
 
     def list(self, limit: int = 200, actor: str | None = None) -> list[dict[str, Any]]:
         """新的在前。``actor``:只看这个人做的(W44 第二期,用户页「他做过什么」)。每行带
         ``actor_role``(这个账号现在的角色;删了的账号、站点自己是 ``None``)。"""
         where, args = ("WHERE a.actor=?", (actor,)) if actor is not None else ("", ())
         rows = self.db.query(f"SELECT a.*, c.role AS actor_role FROM audit a LEFT JOIN accounts c "
-                             f"ON c.name = a.actor {where} ORDER BY a.id DESC LIMIT ?",
+                             f"ON c.name = a.actor {where} ORDER BY a.at DESC, a.id DESC LIMIT ?",
                              (*args, int(limit)))
         return [dict(r) | {"detail": _titled(self.db, decode_detail(r["detail"]))} for r in rows]

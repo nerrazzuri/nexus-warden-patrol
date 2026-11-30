@@ -17,6 +17,7 @@ import { MapCanvas } from "./mapcanvas";
 import { type PreviewMeta } from "./mapview";
 import { recentActivity } from "./shifttl";
 import { notAccepted, type CommandReply } from "./posepick";
+import { TalkPanel } from "./talkpanel";
 import { CLIP_KEY, langName, POSTURE_KEY, PresetEditor, STROBE_S, taskWhat, type Posture, type RobotCard, type VoicePreset } from "./robotspage";
 import { pageAllowed } from "./shell";
 import { Sign, stateSign } from "./signs";
@@ -174,6 +175,12 @@ export function RobotControl(props: {
                   onClick={() => void send(post("resume"), t("rdSent", { id: name, what: t("rdResume") }))}>{t("rdResume")}</button>}
               </div>
             )}
+            {/* 1.1-15 第 2 条:站点刚起来、机器人刚连上,钟差还不知道 —— 派不出去,说清楚在等什么 */}
+            {r.clock_wait && (
+              <div class="rc-held warn" data-clock-wait={id}>
+                <p>{t(r.clock_wait.stuck ? "rcClockStuck" : "rcClockWait", { m: Math.max(1, Math.round((props.now - r.clock_wait.since_ms) / 60_000)) })}</p>
+              </div>
+            )}
             {/* 真机 11-25:遥控松手后站点倒数再派回待命点 —— 写明它要自己走、还剩几秒,能取消 */}
             {r.standby_countdown && (
               <div class="rc-held warn" data-standby-countdown={id}>
@@ -316,10 +323,11 @@ export function cardFromUnit(u: UnitInfo): RobotCard {
     home_bad?: boolean; standby_bad?: boolean };
   const tasks = (rb.capabilities?.tasks ?? {}) as Record<string, unknown>;
   const fresh = u.state !== "offline";
-  const d = tasks.deter as { outputs?: unknown[]; max_s?: number; tts?: boolean; clips?: unknown[]; tts_langs?: unknown[] } | undefined;
+  const d = tasks.deter as { outputs?: unknown[]; max_s?: number; tts?: boolean; clips?: unknown[]; tts_langs?: unknown[]; talk?: boolean } | undefined;
   const deter = fresh && d && Array.isArray(d.outputs) && d.outputs.length > 0
     ? { outputs: d.outputs.map(String), max_s: Number(d.max_s ?? 600), tts: !!d.tts, clips: (d.clips ?? []).map(String),
-      ...(Array.isArray(d.tts_langs) ? { tts_langs: d.tts_langs.map(String) } : {}) } : null;
+      ...(Array.isArray(d.tts_langs) ? { tts_langs: d.tts_langs.map(String) } : {}),
+      ...(d.talk ? { talk: true } : {}) } : null;
   const modes = (tasks.posture as { modes?: unknown[] } | undefined)?.modes;
   return {
     robot_id: rb.robot_id, name: rb.name ?? "", revoked: rb.revoked, expires_at: 0, battery_pct: u.battery,
@@ -334,10 +342,10 @@ export function cardFromUnit(u: UnitInfo): RobotCard {
 }
 
 /** 跟着实时数据走、不等概况的那几样。 */
-function liveOf(u: UnitInfo): Pick<RobotCard, "online" | "held" | "task" | "standby_countdown" | "muted"> {
+function liveOf(u: UnitInfo): Pick<RobotCard, "online" | "held" | "task" | "standby_countdown" | "muted" | "clock_wait"> {
   const st = u.robot.status as { task?: { task_id?: string } | null } | null | undefined;
   return { online: u.state !== "offline", held: (u.robot.held as RobotCard["held"]) ?? null, task: st?.task?.task_id ?? null,
-    standby_countdown: u.robot.standby_countdown ?? null, muted: u.robot.muted ?? null };
+    standby_countdown: u.robot.standby_countdown ?? null, muted: u.robot.muted ?? null, clock_wait: u.robot.clock_wait ?? null };
 }
 
 interface Plan { estimate_s?: number | null; start_ms?: number; queued?: boolean; because?: string; utc_offset_min?: number; forever?: boolean; return_pct?: number }
@@ -468,6 +476,8 @@ function Voice({ r, name, busy, off, send, post, admin, say }: {
                   onClick={() => void send(deter({ output: "speaker", on: false }), t("rdSpeakStopped", { id: name }))}>{t("rdSpeakStop")}</button>
               </form>
             )}
+            {/* 1.1-4 远程喊话:按住说话、听回话 */}
+            {d.talk && <TalkPanel robot={r.robot_id} name={name} listen={d.outputs.includes("mic")} disabled={dis} say={say} />}
             {/* 外审 1 #5:不会 TTS 的机器人放录好的话也要能停 */}
             {!tts && d.clips.length > 0 && (
               <div class="rc-row"><button type="button" class="btn" data-speak-stop="1" disabled={dis}

@@ -28,6 +28,7 @@ import 'problem_report.dart';
 import 'site_add.dart';
 import 'site_health.dart' show shareBundle;
 import 'site_scan.dart';
+import 'site_tabs.dart' show switchAccountResult;
 
 const Key newCodeFieldKey = Key('site-new-code');
 const Key newCodeOkKey = Key('site-new-code-ok');
@@ -211,7 +212,7 @@ class _SiteListPageState extends State<SiteListPage> {
     await _open(entry);
   }
 
-  Future<void> _open(SiteEntry s) async {
+  Future<void> _open(SiteEntry s, {bool fresh = false}) async {
     String? account0;
     String? used;
     var byPassword = false;
@@ -220,14 +221,16 @@ class _SiteListPageState extends State<SiteListPage> {
     // 用户 11-20：这个站点开过指纹登录、这部手机还能用指纹 → 登录页先给「用指纹登录」
     // （先问能不能用指纹：不能用的手机、桌面版不碰记录文件）
     final keys = widget.bioKeys;
-    final book = await keys.available() ? await _bioBook() : null;
+    // 1.1-15 第 5 条：换个账号登录 —— 不弹上一个人的指纹
+    final book = !fresh && await keys.available() ? await _bioBook() : null;
     final bio = book == null ? null : await bioRecordFor(keys, book, s, DateTime.now().millisecondsSinceEpoch);
     if (!mounted) return;
     // 口令在登录页上收（2026-10-14 重做：原来是弹窗）。登录不了人留在那一页、原因摆在那一页上，
     // 改了能再试；登上了那一页带着连好的客户端退回来，下面的顺序跟原来一样。
     final api = await nav.push<SiteApi>(MaterialPageRoute<SiteApi>(
         builder: (_) => SiteLoginPage(
-            site: s,
+            // 1.1-15 第 5 条：换个账号登录 —— 登录页账号框空着（站点记录本身不动，下面按它认）
+            site: fresh ? s.copyWith(username: '') : s,
             signIn: (account, password) async {
               // POC 11-05：同一个站点几个地址（不同网）：按顺序试，连不上（状态 0）换下一个
               final errs = <String>[];
@@ -344,6 +347,11 @@ class _SiteListPageState extends State<SiteListPage> {
     } catch (_) {}
     a.close();
     messenger.clearSnackBars();   // 退场那 300 毫秒里外壳又弹的
+    if (why == switchAccountResult) {
+      // 1.1-15 第 5 条：直接再开这个站点的登录页，账号框空着
+      if (mounted) await _open(s, fresh: true);
+      return;
+    }
     if (why != null) messenger.showSnackBar(SnackBar(content: Text(why)));
   }
 

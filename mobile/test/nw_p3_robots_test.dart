@@ -252,6 +252,17 @@ void main() {
       await t.pumpWidget(const SizedBox());
     });
 
+    testWidgets('1.1-15 第 9 条：机器人设置页跟着 App 的深浅色走，手机深色时不再写死浅色', (t) async {
+      for (final b in [Brightness.dark, Brightness.light]) {
+        await t.pumpWidget(MaterialApp(
+            theme: nwTheme(b),
+            home: SiteRobotPage(key: UniqueKey(), api: FakeApi('admin', robotView: busyView()), robotId: 'A', light: true, settings: true)));
+        await t.pumpAndSettle();
+        expect(Theme.of(t.element(find.byKey(SiteRobotPage.settingsTabKey))).brightness, b);
+      }
+      await t.pumpWidget(const SizedBox());
+    });
+
     testWidgets('App V2 S-robot-set：浅色页「操作 | 设置」；管理员的设置页签有位置、排查与维护；保安没有这些', (t) async {
       await t.pumpWidget(MaterialApp(
           home: SiteRobotPage(api: FakeApi('admin', robotView: busyView()), robotId: 'A', light: true)));

@@ -9,6 +9,7 @@ status/event/reconcile 落库并推给订阅者(站点 API 的 SSE)。
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import queue
@@ -59,11 +60,25 @@ def auto_issuer(by: str) -> bool:
 #: 进事件列表就刷屏了)。
 QUIET_EVENTS = ("release_progress",)
 
+
+def private_view(e: Event) -> Event:
+    """外审 1.1 #1:带生物特征的事件(``face_seen`` 的人脸特征值)不落库、不进事件流 —— 只给
+    回调(认保安)看原样;库里、推出去的只剩几张脸、多远。"""
+    if e.kind != "face_seen":
+        return e
+    faces = e.data.get("faces")
+    n = len(faces) if isinstance(faces, list) else 0
+    dist = [f.get("dist_m") for f in faces[:10] if isinstance(f, dict)] \
+        if isinstance(faces, list) else []
+    return dataclasses.replace(e, data={"faces": n, "dist_m": dist, "redacted": True})
+
 _HEAD_TEXT = {"tail": "机器人尾为前", "unknown": "未知"}
 
 #: 多久没收到**实时** status 就算不新鲜(按站点自己的钟,见 ``DispatchClient.status_live_at``)。
 #: 代理空闲时每 30 s 发一次 status。
 STALE_MS = 90_000
+#: 1.1-15 第 2 条:在线这么久还对不上钟,提示从「正在对钟」改成「对不上钟」。
+CLOCK_WAIT_STUCK_MS = 3 * 60_000
 #: 遥控任务的 task_id 前缀(W00c5c)。
 TELEOP_TASK_PREFIX = "teleop-"
 #: 这几种任务跑着的时候不让趴下、蹲下(易用性 build 36 P2-16)。
@@ -230,6 +245,8 @@ class Dispatcher:
         self._telemetry_cbs: list[Callable[[str, Telemetry], None]] = []
         #: 狗的钟跟站点差多少(W09d;按一段遥测估)。
         self._skew = ClockSkew(now_ms=self._now)
+        #: 1.1-15 第 2 条:在线却还不知道钟差(站点刚起来、机器人刚连上)从哪一刻起;对上了就删。
+        self._clock_wait_since: dict[str, int] = {}
         #: 每台狗最近一次收到遥测的站点时刻(值守汇总用)。
         self.telemetry_at: dict[str, int] = {}
         #: 每台狗最近一份盘况与收到的时刻(站点的钟)。
@@ -368,11 +385,12 @@ class Dispatcher:
     def _on_event(self, robot_id: str, e: Event) -> None:
         if self._closed:
             return
+        shown = private_view(e)
         with self.db.tx() as c:
             cur = c.execute("INSERT OR IGNORE INTO events(robot_id, boot_id, seq, event_id, kind, "
                             "data, stamp, received_at) VALUES (?,?,?,?,?,?,?,?)",
-                            (robot_id, e.boot_id, e.seq, e.event_id, e.kind, json.dumps(e.data),
-                             e.stamp, self._now()))
+                            (robot_id, e.boot_id, e.seq, e.event_id, e.kind,
+                             json.dumps(shown.data), e.stamp, self._now()))
             fresh = cur.rowcount == 1
         if not fresh:
             return                          # 站点重启后 broker 补投的旧事件:库里有了,不再推
@@ -383,7 +401,7 @@ class Dispatcher:
                 cb(robot_id, e)
             except Exception:
                 log.exception("事件回调炸了(%s %s),其余照常", robot_id, e.kind)
-        self.feed.publish({"kind": "event", "robot_id": robot_id, "event": e.to_wire()})
+        self.feed.publish({"kind": "event", "robot_id": robot_id, "event": shown.to_wire()})
 
     def on_event(self, cb: Callable[[str, Event], None]) -> None:
         self._event_cbs.append(cb)
@@ -401,6 +419,19 @@ class Dispatcher:
     def clock_skew_s(self, robot_id: str) -> float | None:
         """狗的钟减站点的钟(秒,按最近一段遥测估);没收到过遥测是 ``None``。"""
         return self._skew.skew_s(robot_id)
+
+    def clock_wait(self, robot_id: str) -> dict[str, Any] | None:
+        """1.1-15 第 2 条(11-26 场景测试:站点重启后派不出去、页面上什么也不说):
+        机器人在线、钟差还不知道 → ``{"since_ms", "stuck"}``;超过 :data:`CLOCK_WAIT_STUCK_MS`
+        还没对上 ``stuck`` 是真。
+        不在线、或者钟差知道了:``None``。"""
+        c = self.clients.get(robot_id)
+        if not self._fresh(c) or self.clock_skew_s(robot_id) is not None:
+            self._clock_wait_since.pop(robot_id, None)
+            return None
+        now = self._now()
+        since = self._clock_wait_since.setdefault(robot_id, now)
+        return {"since_ms": since, "stuck": now - since > CLOCK_WAIT_STUCK_MS}
 
     def robot_view(self, robot_id: str) -> dict[str, Any] | None:
         rec = self.registry.get(robot_id)
@@ -431,6 +462,8 @@ class Dispatcher:
                # W76:正在跑几圈的巡逻 → 第几圈 / 共几圈(0 = 一直巡逻);跟机器人卡片一个算法
                "lap": _lap_of(self.db, robot_id, c),
                "loc": self._loc_view(c), "clock_skew_s": _round1(self.clock_skew_s(robot_id)),
+               # 1.1-15 第 2 条:正在等跟机器人对钟(没在等是 None)
+               "clock_wait": self.clock_wait(robot_id),
                # W09e:最近一份遥测里的 RTK 解(没配 RTK、老狗都是 None)
                "rtk": c.telemetry.rtk if c is not None and c.telemetry is not None else None,
                # 电量(整数百分数):跟机器人卡片(``robot_overview``)一个口径,不新鲜就是 None
@@ -1196,6 +1229,9 @@ class Dispatcher:
                               else f"{robot_id} 的聚光灯不分左右")
         if req.color and req.color not in caps.get("strobe_colors", []):
             raise Unsupported(f"{robot_id} 的警灯没有 {req.color} 色")
+        if req.clip.startswith("talk:") and req.output == "speaker" and not caps.get("talk"):
+            # 1.1-4:老代理不认 talk:,按能力在这里挡
+            raise Unsupported(f"{robot_id} 的版本放不了按住说话的录音(要升级机器人软件)")
         if req.on and not self._fresh(c):
             raise DispatchRefused(f"{robot_id} 不在线或状态不新鲜")
         if req.on:

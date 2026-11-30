@@ -1,4 +1,5 @@
 // 今天的巡逻(W53):日程的每一轮和临时巡逻按时间排,一行一趟。值班页左下角。站点 GET /api/patrols/today。
+import { addDays } from "./datefield";
 import { byText, siteKnown, siteStr, siteText } from "./sitetext";
 import { useEffect, useState } from "preact/hooks";
 import { missingReason, plainReason } from "./alertinfo";
@@ -114,8 +115,12 @@ export function TodayPatrols({ retryMs = 5_000, canFix = false, onItems, title, 
     <section class="today" aria-label={t("tdTitle")}>
       <h3 class="today-h row">
         <span>{past ? t("tdTitleDay", { d: day }) : title ?? t("tdTitle")}</span>
-        <input type="date" class="push small" aria-label={t("tdPickDay")} title={t("tdPickDay")} value={day || today}
-          max={today || undefined} onChange={(e) => setDay(e.currentTarget.value === today ? "" : e.currentTarget.value)} />
+        {/* 1.1-14 H10:原来这里是个没字的日期框;往天的去「巡逻记录」页按天看 */}
+        <a class="push small" href="#/patrols?day=" data-td-past="1" onClick={(e) => {
+          e.preventDefault();
+          const y = today ? addDays(today, -1) : "";
+          location.hash = y ? `#/patrols?day=${y}` : "#/patrols";
+        }}>{t("tdPastLink")}</a>
         {past && <button type="button" class="btn sm" onClick={() => setDay("")}>{t("alToday")}</button>}
       </h3>
       {failed && <p class="warn small" role="status">{t("loadRetry")}</p>}

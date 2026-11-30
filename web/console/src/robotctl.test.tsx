@@ -372,6 +372,25 @@ describe("真机 11-25:遥控松手后先倒数再回待命点", () => {
   });
 });
 
+describe("1.1-15 第 2 条:等跟机器人对钟", () => {
+  it("在等写「正在对钟」;3 分钟没对上写「对不上」和几分钟;没在等就没有", async () => {
+    const u = idle();
+    (u.robot as { clock_wait?: unknown }).clock_wait = { since_ms: NOW - 20_000, stuck: false };
+    const c = show("guard", u);
+    const box = await waitFor(() => { const b = c.querySelector('[data-clock-wait="A"]'); expect(b).not.toBeNull(); return b!; });
+    expect(box.textContent).toContain("Syncing the clock");
+    cleanup();
+    const u2 = idle();
+    (u2.robot as { clock_wait?: unknown }).clock_wait = { since_ms: NOW - 4 * 60_000, stuck: true };
+    const c2 = show("guard", u2);
+    await waitFor(() => expect(c2.querySelector('[data-clock-wait="A"]')!.textContent).toContain("for 4 min"));
+    cleanup();
+    const c3 = show("guard", idle());
+    await waitFor(() => expect(c3.querySelector(".rc-task-now")).not.toBeNull());
+    expect(c3.querySelector("[data-clock-wait]")).toBeNull();
+  });
+});
+
 describe("真机 11-25:静音", () => {
   it("有喇叭的机器人有「静音」;点了发 on:true;静音着写谁点的、按钮变「取消静音」", async () => {
     const c = show("guard", idle());

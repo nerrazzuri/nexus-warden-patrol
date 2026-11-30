@@ -224,8 +224,10 @@ def test_外审R2_armed_now_给受力警报用(台):
     assert t.w.armed_now("A") is True
     _站在(t, 25, 4)
     assert t.w.armed_now("A") is False
-    t.arming.set_mode("home", by="olga")              # 手动留守:老约定,不报
+    t.arming.set_mode("home", by="olga")              # 手动留守:1.1-15 第 6 条,在布防的防区里算
     _站在(t, 3, 4)
+    assert t.w.armed_now("A") is True
+    _站在(t, 15, 4)                                    # 不在任何防区里:不算
     assert t.w.armed_now("A") is False
 
 
@@ -753,3 +755,58 @@ async def test_真机1125_静音_当场停喇叭警笛_见人只开灯_重新布
     await _拍(w)
     assert "A" not in w.muted and d.voice[-1] is True, "撤防再布防:静音自动解除"
     assert await w.mute("A", False, by="gina") is False
+
+
+def _留守台(台):
+    """1.1-15 第 6 条:手动(不按时间表),画了 gate(0–10)、house(20–30);house 标「留守时撤防」。"""
+    from nexwar_site.areas import AreaBook
+    t = 台
+    areas = AreaBook(t.db, now_ms=lambda: t.ms[0])
+    areas.set("m", "1", "gate", [[0, 0], [10, 0], [10, 10], [0, 10]], by="olga")
+    areas.set("m", "1", "house", [[20, 0], [30, 0], [30, 10], [20, 10]], by="olga")
+    t.w.areas = areas
+    t.d.clients["A"].status.ready = SimpleNamespace(loc_ok=True)
+    t.d.telemetry_at, t.d.stale_ms = {"A": t.ms[0]}, 10_000
+    t.arming.set_zone_home("house", False)               # 留守时不布防
+    return t
+
+
+@pytest.mark.parametrize("x,y,want", [
+    (3, 4, True),      # 在还布防的防区里:报
+    (25, 4, False),    # 在「留守时撤防」的防区里:不报
+    (15, 4, False),    # 不在任何防区里:不报(布防时是宁可报)
+])
+def test_1_1_15_第6条_手动留守_只在布防的防区里报看见人(台, x, y, want):
+    t = _留守台(台)
+    t.arming.set_mode("home", by="olga")
+    _站在(t, x, y)
+    t.d.persons("A", present=True, count=1)
+    t.w.tick()
+    assert ([a["kind"] for a in t.w.alerts.raised] == ["dog_sees_person"]) is want
+
+
+def test_1_1_15_第6条_手动留守_位置说不清一概不报(台):
+    t = _留守台(台)
+    t.arming.set_mode("home", by="olga")
+    _站在(t, 3, 4)
+    t.d.clients["A"].status.ready = SimpleNamespace(loc_ok=False)   # 定位丢了
+    t.d.persons("A", present=True, count=1)
+    t.w.tick()
+    assert t.w.alerts.raised == []
+    t.d.clients["A"].status.ready = SimpleNamespace(loc_ok=True)
+    t.ms[0] += 20_000                                    # 位置停更了
+    t.w.tick()
+    assert t.w.alerts.raised == []
+
+
+def test_1_1_15_第6条_临时撤防_撤的防区不报_别的防区照报(台):
+    t = _留守台(台)
+    t.arming.set_mode("visitor", by="olga", zones=["gate"], minutes=30)
+    _站在(t, 3, 4)
+    t.d.persons("A", present=True, count=1)
+    t.w.tick()
+    assert t.w.alerts.raised == []
+    t.arming.set_zone_home("house", True)                # 留守时也布防
+    _站在(t, 25, 4)
+    t.w.tick()
+    assert [a["kind"] for a in t.w.alerts.raised] == ["dog_sees_person"]

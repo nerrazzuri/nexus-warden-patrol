@@ -629,6 +629,10 @@ class SiteMapPreviewPage extends StatefulWidget {
   static const Key confirmKey = Key('zone-confirm');
   static const Key confirmOkKey = Key('zone-confirm-ok');
   static Key deleteKey(String id) => Key('zone-del-$id');
+  /// 1.1-15 第 4 条：区域那一行（长按改名）、名字框、名字框的「确定」。
+  static Key rowKey(String id) => Key('zone-row-$id');
+  static const Key nameFieldKey = Key('zone-name');
+  static const Key nameOkKey = Key('zone-name-ok');
   /// 决策 65：画禁行区时标「硬禁区」（水体、落差：遥控也开不进去）。
   static const Key hardKey = Key('zone-hard');
   /// 决策 66：临时区多久到期（下拉框；里面每一项按秒，null = 一直有效）。
@@ -765,11 +769,23 @@ class _SiteMapPreviewPageState extends State<SiteMapPreviewPage> with NwAsk {
     final pts = [
       for (final p in _draft) [double.parse(p.dx.toStringAsFixed(2)), double.parse(p.dy.toStringAsFixed(2))]
     ];
+    // 1.1-15 第 4 条：画完弹名字框，预填「禁行区 N」，可以改（跟网页一样：不重名、最长 64 字）；
+    // 点「取消」就用预填的那个，画的不丢
+    final taken = [for (final z in _zoneList) '${z['label'] ?? ''}'.trim()];
+    final base = switch (kind) {
+      'nogo' => tr('No-go zone', '禁行区'),
+      'erase' => tr('Erased area', '抹掉区'),
+      'wall' => tr('Virtual wall', '虚拟墙'),
+      _ => tr('Speed-limit zone', '限速区'),
+    };
+    final fresh = freshZoneName(base, taken);
+    final label = await _askName(fresh, taken) ?? fresh;
+    if (!mounted) return;
     // 虚拟墙（2026-10-15）：只给画的线，多边形（约 0.3 m 宽的禁行带）站点算
     final zone = <String, dynamic>{
       'id': id,
       'kind': kind == 'wall' ? 'nogo' : kind,
-      'label': switch (kind) { 'nogo' => '禁行区', 'erase' => '抹掉区', 'wall' => '虚拟墙', _ => '限速区' },
+      'label': label,
       if (kind == 'wall') 'wall': pts else 'polygon': pts,
       if (kind == 'slow') 'max_speed_mps': double.parse(_speed.toStringAsFixed(1)),
       if ((kind == 'nogo' || kind == 'erase' || kind == 'wall') && _hard) 'hard': true,
@@ -788,6 +804,47 @@ class _SiteMapPreviewPageState extends State<SiteMapPreviewPage> with NwAsk {
                 '已保存：第 $next 版（仅收紧，无需重新确认）')
             : tr('Saved: revision $next (changed; confirm again)',
                 '已保存：第 $next 版（有改动，需重新确认）'));
+  }
+
+  /// 名字框：返回改好的名字；取消是 null。重名、空、超过 64 字的「确定」点不了。
+  Future<String?> _askName(String initial, List<String> taken) {
+    final ctl = TextEditingController(text: initial);
+    return showDialog<String>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+              final v = ctl.text.trim();
+              final dup = v != initial.trim() && taken.contains(v);
+              final ok = v.isNotEmpty && v.length <= zoneNameMax && !dup;
+              return AlertDialog(
+                title: Text(tr('Name', '名称')),
+                content: TextField(
+                    key: SiteMapPreviewPage.nameFieldKey,
+                    controller: ctl,
+                    autofocus: true,
+                    maxLength: zoneNameMax,
+                    onChanged: (_) => set(() {}),
+                    decoration: InputDecoration(
+                        errorText: dup ? tr('"$v" is already used on this map', '这张图上已经有「$v」了') : null)),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Cancel', '取消'))),
+                  TextButton(
+                      key: SiteMapPreviewPage.nameOkKey,
+                      onPressed: ok ? () => Navigator.pop(ctx, v) : null,
+                      child: Text(tr('OK', '确定'))),
+                ],
+              );
+            }));
+  }
+
+  /// 1.1-15 第 4 条：长按区域那一行改名。
+  Future<void> _rename(Map<String, dynamic> z) async {
+    final cur = '${z['label'] ?? ''}'.trim();
+    final taken = [for (final o in _zoneList) if (o['id'] != z['id']) '${o['label'] ?? ''}'.trim()];
+    final v = await _askName(cur, taken);
+    if (v == null || v == cur || !mounted) return;
+    final next = _rev + 1;
+    await _save([for (final o in _zoneList) o['id'] == z['id'] ? <String, dynamic>{...o, 'label': v} : o],
+        (auto) => tr('Renamed: revision $next', '已改名：第 $next 版'));
   }
 
   Future<void> _confirm() async {
@@ -1387,8 +1444,11 @@ class _SiteMapPreviewPageState extends State<SiteMapPreviewPage> with NwAsk {
       if (prop != null) ..._proposalPanel(prop, admin),
       if (zones.isEmpty) Text(tr('No zones drawn', '未绘制区域')),
       for (final z in zones)
-        Row(children: [
-          Expanded(child: Text(zoneTitle(z) + _untilText(z['until_ms']))),
+        Row(key: SiteMapPreviewPage.rowKey('${z['id']}'), children: [
+          Expanded(
+              child: GestureDetector(
+                  onLongPress: admin && _drawing == null && !_busy ? () => _rename(z) : null,
+                  child: Text(zoneTitle(z) + _untilText(z['until_ms'])))),
           if (admin && _drawing == null)
             IconButton(
                 key: SiteMapPreviewPage.deleteKey('${z['id']}'),
@@ -1477,6 +1537,17 @@ List<Offset>? zoneWallPixels(Map<String, dynamic> z, Offset Function(double, dou
 }
 
 /// 区域在列表、勾选里怎么写（种类 + 名字 + id）：禁行、硬禁区、抹掉（台账 44）、限速。
+/// 1.1-15 第 4 条：区域名最长几个字（跟网页、站点的 64 一样）。
+const int zoneNameMax = 64;
+
+/// 默认名已经有了就往后加「2」「3」……（跟网页 `freshName` 一样）。
+String freshZoneName(String base, List<String> taken) {
+  if (!taken.contains(base)) return base;
+  for (var i = 2;; i++) {
+    if (!taken.contains('$base $i')) return '$base $i';
+  }
+}
+
 String zoneTitle(Map<String, dynamic> z, {bool withId = true}) {
   final idEn = withId ? ' (${z['id']})' : '', idZh = withId ? '\uFF08${z['id']}\uFF09' : '';
   final label = z['label'] ?? '';

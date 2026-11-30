@@ -100,9 +100,10 @@
         }
       },
       "clock_skew_s": 0.0,
+      "clock_wait": null,
       "devices": null,
-      "enrolled_at": 1795744032358,
-      "expires_at": 1796744032359,
+      "enrolled_at": 1795967813141,
+      "expires_at": 1796967813142,
       "fresh": true,
       "held": null,
       "home_bad": false,
@@ -111,7 +112,7 @@
       "loc": {
         "anchored": true,
         "pose": {
-          "x": 0.36,
+          "x": 0.6,
           "y": 0.0,
           "yaw": 0.0
         },
@@ -152,9 +153,9 @@
       "standby_bad": false,
       "standby_countdown": null,
       "status": {
-        "boot_id": "boot-88de8de467",
+        "boot_id": "boot-4278f3ab3b",
         "control_epoch": 1,
-        "last_seen": 1795744034476,
+        "last_seen": 1795967814804,
         "online": true,
         "ready": {
           "control": true,

@@ -211,7 +211,9 @@ Widget mapBaseImage(BuildContext context, Uint8List bytes, {required bool plan, 
 
 // ------------------------------------------------------------ 片区
 
-/// 点在不在多边形里（奇偶规则）。
+/// 点在不在多边形里（奇偶规则）。1.1-15 第 1 条：路线编辑器也用。
+bool pointInPolygon(Offset p, List<Offset> poly) => _inside(p, poly);
+
 bool _inside(Offset p, List<Offset> poly) {
   var inside = false;
   for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {

@@ -22,7 +22,11 @@ export function zoneSub(name: string, line: string): string {
 import { closesLoop, type NavZones, polyPx, toMap, type OwnLayer } from "./layoutpage";
 import { MapCanvas } from "./mapcanvas";
 import { DiffDialog } from "./mapmgmt";
-import { apply, closedLoop, type Display, type GridOp, type History, newTerrain, redo, screenRect, start, summary, type TerrainKind, undo, type ZoneDraft } from "./mapeditops";
+import { apply, checkShape, closedLoop, type Display, type GridOp, type History, insertPoint, isLine, midpoints, minPoints, movePoint, newTerrain, openRing,
+  otherVertices, redo, removePoint, screenRect, type ShapeRef, shapePoints, snap, start, summary, type TerrainKind, translate, undo, withPoints,
+  type ZoneDraft } from "./mapeditops";
+import { clientToMap } from "./routes";
+import { clickGuard, startDrag, swallowClick } from "./dragpt";
 import { pointInPolygon, type PreviewMeta, type Pt, toPx } from "./mapview";
 import { siteKnown } from "./sitetext";
 
@@ -67,6 +71,25 @@ export function editTarget(hash: string): { map_id: string; version: string; fro
   return m && v ? { map_id: m, version: v, ...(from ? { from } : {}) } : null;
 }
 
+/** 1.1-11:松手检查不合格的原因 → 界面上的话。 */
+const WHY_KEY = { crossed: "meVtxCrossed", tiny: "meVtxTiny", outside: "meVtxOutside" } as const;
+
+/** 1.1-11:地图的范围(米;拖到外面不行)。 */
+function bounds(m: PreviewMeta): { x0: number; y0: number; x1: number; y1: number } {
+  return { x0: m.left_x, x1: m.left_x + m.width * m.m_per_px, y1: m.top_y, y0: m.top_y - m.height * m.m_per_px };
+}
+
+/** 点离折线不到 ``d`` 米。 */
+function nearLine([x, y]: Pt, pts: Pt[], d: number): boolean {
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+    const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    const u = L ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L)) : 0;
+    if (Math.hypot(ax + u * dx - x, ay + u * dy - y) <= d) return true;
+  }
+  return false;
+}
+
 function errText(e: unknown): string {
   return t("failed", { why: e instanceof ApiError ? e.message : String(e) });
 }
@@ -97,6 +120,11 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
   const [loadedZones, setLoadedZones] = useState<ZoneDraft[]>([]);
   const [form, setForm] = useState(false);
   const [sel, setSel] = useState<string | null>(null);
+  // 1.1-11 拖顶点:选中的那一块(禁行区等、虚拟墙、区域名、特殊地面)、正在拖的那一份点(松手才进历史)
+  const [vsel, setVsel] = useState<ShapeRef | null>(null);
+  const [drag, setDrag] = useState<{ ref: ShapeRef; pts: Pt[] } | null>(null);
+  const canvasRoot = useRef<HTMLDivElement | null>(null);
+  const guard = useRef(clickGuard());
   const [renaming, setRenaming] = useState(false);
   const [result, setResult] = useState(false);
   // 易用性第 6 轮 W6-11:默认方框(画笔点几下没反应,要找「完成绘制」)
@@ -190,7 +218,10 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
   const change = (f: Parameters<typeof apply>[1]) => setHist((h) => (h ? apply(h, f) : h));
   const grid = tool === "erase" || tool === "obstacle";
   const need = grid ? (shape === "stroke" ? 1 : 2) : tool === "wall" ? 2 : isZone(tool) || tool === "region" || tool === "terrain" ? 3 : 0;
+  // 1.1-11:拖着的时候按拖着的那一份画(松手才进历史)
+  const shown = now && drag ? withPoints(now, drag.ref, drag.pts) : now;
   const zonesNow = now?.zones ?? [];
+  const zonesShown = shown?.zones ?? [];
   const zoneDiff = zoneChanges(loadedZones, zonesNow);
   const first = hist ? (hist.past[0] ?? hist.now) : null;
   const displayDirty = !!first && JSON.stringify(now?.display) !== JSON.stringify(first.display);
@@ -220,8 +251,9 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
     if (!meta) return;
     if (!need) {                                                // 没选画的工具:点图上的区域选中它
       const at = toMap(meta, px, py);
-      const hit = zonesNow.find((z) => !z.wall && z.polygon.length >= 3 && pointInPolygon(at, z.polygon));
-      setSel(hit ? hit.id : null);
+      const ref = hitShape(at);
+      setVsel(ref);
+      setSel(ref?.kind === "zone" ? zonesNow[ref.index].id : null);
       return;
     }
     if (isZone(tool) && tool !== "wall" && closesLoop(meta, pts, px, py)) { setForm(true); return; }
@@ -229,6 +261,61 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
     const next = [...pts, p];
     if (grid && shape !== "stroke" && next.length === 2) finish(next);
     else setPts(next);
+  }
+
+  /** 1.1-11:点到的是哪一块(禁行区等 → 虚拟墙 → 特殊地面 → 区域名;虚拟墙按离线 0.5 m 以内算)。 */
+  function hitShape(at: Pt): ShapeRef | null {
+    if (!now) return null;
+    const zi = now.zones.findIndex((z) => !z.wall && z.polygon.length >= 3 && pointInPolygon(at, z.polygon));
+    if (zi >= 0) return { kind: "zone", index: zi };
+    const wi = now.zones.findIndex((z) => Array.isArray(z.wall) && nearLine(at, z.wall, 0.5));
+    if (wi >= 0) return { kind: "zone", index: wi };
+    const ti = now.display.terrain.findIndex((tr) => tr.polygon.length >= 3 && pointInPolygon(at, tr.polygon));
+    if (ti >= 0) return { kind: "terrain", index: ti };
+    const ri = now.display.regions.findIndex((g) => g.polygon.length >= 3 && pointInPolygon(at, g.polygon));
+    return ri >= 0 ? { kind: "region", index: ri } : null;
+  }
+
+  /** 1.1-11:按住一个顶点 / 边中点开始拖。``mid``:拖的是第 i 条边的中点(在那里加一个点)。
+   *  Shift:整块平移;Alt:不吸附。松手检查,不合格弹回去、说原因;合格算一步(能撤销)。 */
+  function grab(ref: ShapeRef, i: number, mid: boolean) {
+    return (e: PointerEvent) => {
+      if (!now || !meta) return;
+      const base = openRing(shapePoints(now, ref) ?? []);
+      const line = isLine(now, ref);
+      const start0 = mid ? midpoints(base, !line)[i] : base[i];
+      const pts0 = mid ? insertPoint(base, i, start0) : base;
+      const at = mid ? i + 1 : i;
+      const whole = e.shiftKey && !mid;
+      const noSnap = e.altKey;
+      const others = otherVertices(now, ref);
+      let cur = pts0;
+      startDrag(e, guard.current, (cx, cy) => {
+        const m = clientToMap(canvasRoot.current, meta, cx, cy);
+        if (!m) return;
+        cur = whole ? translate(pts0, m[0] - start0[0], m[1] - start0[1])
+          : movePoint(pts0, at, noSnap ? m : snap(m, others));
+        setDrag({ ref, pts: cur });
+      }, (moved) => {
+        setDrag(null);
+        if (!moved) return;
+        const why = checkShape(cur, line, bounds(meta));
+        if (why) { say(t(WHY_KEY[why])); return; }
+        change((st) => withPoints(st, ref, cur));
+      });
+    };
+  }
+
+  /** 1.1-11:双击(手机上长按)顶点删掉它;不够数说「最少 N 个点」。 */
+  function dropPoint(ref: ShapeRef, i: number) {
+    if (!now || !meta) return;
+    const base = openRing(shapePoints(now, ref) ?? []);
+    const min = minPoints(now, ref);
+    const next = removePoint(base, i, min);
+    if (!next) { say(t("meVtxMin", { n: min })); return; }
+    const why = checkShape(next, isLine(now, ref), bounds(meta));
+    if (why) { say(t(WHY_KEY[why])); return; }
+    change((st) => withPoints(st, ref, next));
   }
 
   async function save() {
@@ -339,7 +426,7 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
             <span class="small">{t("meDraftBanner", { v: target.version, from: origin })}</span>
             <span class="row wrap push">
               <button type="button" class="btn sm" data-preview="1" disabled={dirty} title={dirty ? t("meSaveFirst") : undefined}
-                onClick={() => { setPreview((p) => !p); setTool(null); setPts([]); setSel(null); }}>{preview ? t("meKeepEditing") : t("mePreview")}</button>
+                onClick={() => { setPreview((p) => !p); setTool(null); setPts([]); setSel(null); setVsel(null); }}>{preview ? t("meKeepEditing") : t("mePreview")}</button>
               <button type="button" class="btn sm" data-compare="1" onClick={() => setDiffing(true)}>{t("meCompare", { from: origin })}</button>
               <button type="button" class="btn sm primary" data-release="1" disabled={dirty || busy} title={dirty ? t("meSaveFirst") : undefined}
                 onClick={() => setReleasing(true)}>{t("mePublishBtn")}</button>
@@ -356,13 +443,26 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
       {stale && <div class="ly-conflict" role="alert">{t("meStale")}</div>}
       {loadErr && <div class="ly-conflict me-loaderr" role="alert">{t("meLoadErr")}</div>}
       <div class="ly-tab">
-        <div class={result || preview ? "me-canvas result" : "me-canvas"}>
+        <div class={result || preview ? "me-canvas result" : "me-canvas"} ref={canvasRoot} onClickCapture={(e) => swallowClick(guard.current, e)}>
           {Map({
             drawing: !preview && need > 0,
             onPick: preview ? undefined : pick,
             legend: zoneLegend(zonesNow),
             marks: (sc) => <>
-              {zonesNow.map((z) => zoneName(sc, z))}
+              {zonesShown.map((z) => zoneName(sc, z))}
+              {/* 1.1-11:选中的那一块:顶点(能拖、双击 / 长按删)、边中点(拖了在那里加一个点) */}
+              {!preview && tool === null && vsel && shown && (() => {
+                const pts = openRing(shapePoints(shown, vsel) ?? []);
+                const line = isLine(shown, vsel);
+                return <g class="me-vtx" data-vtx-of={`${vsel.kind}:${vsel.index}`}>
+                  {midpoints(pts, !line).map(([x, y], i) => { const [sx, sy] = sc.map(x, y);
+                    return <circle key={`m${i}`} cx={sx} cy={sy} r={5} class="me-mid" data-mid={i} pointer-events="all" onPointerDown={grab(vsel, i, true)} />; })}
+                  {pts.map(([x, y], i) => { const [sx, sy] = sc.map(x, y);
+                    return <circle key={`v${i}`} cx={sx} cy={sy} r={7} class="me-handle" data-vtx={i} pointer-events="all" onPointerDown={grab(vsel, i, false)}
+                      onDblClick={(e) => { e.stopPropagation(); dropPoint(vsel, i); }}
+                      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); dropPoint(vsel, i); }} />; })}
+                </g>;
+              })()}
               {tool === "noise" && noise?.specks.map((x) => {
                 const [sx, sy] = sc.map(x.x, x.y);
                 const kept = noiseSkip.has(x.id);
@@ -384,7 +484,7 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
               const B = toMap(meta, b[0], b[1]);
               if (done) { setRect(null); finish([A, B]); } else setRect([A, B]);
             } : undefined,
-            areas: now?.display.regions.map((r) => ({ name: r.name, pts: r.polygon, kind: "region" as const })),
+            areas: shown?.display.regions.map((r) => ({ name: r.name, pts: r.polygon, kind: "region" as const })),
             world: meta && now ? <>
               {bm && bmSize && (() => {
                 const x = (bm.x - meta.left_x) / meta.m_per_px;
@@ -393,9 +493,9 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
                   width={bmSize[0] * bm.scale / meta.m_per_px} height={bmSize[1] * bm.scale / meta.m_per_px}
                   transform={`rotate(${bm.rotate_deg} ${x} ${y})`} />;
               })()}
-              {zonesNow.map((z) => zoneShape(meta, z, z.id === sel))}
+              {zonesShown.map((z) => zoneShape(meta, z, z.id === sel))}
               {(nav?.held ?? []).map((z) => <polygon key={`held-${z.id}`} points={polyPx(meta, z.polygon)} class="nogo-area held" />)}
-              {now.display.terrain.map((tr) => <polygon key={tr.id} class={`me-terrain ${tr.kind}`} points={polyPx(meta, tr.polygon)}><title>{t(`terr_${tr.kind}` as Key)}</title></polygon>)}
+              {(shown ?? now).display.terrain.map((tr) => <polygon key={tr.id} class={`me-terrain ${tr.kind}`} points={polyPx(meta, tr.polygon)}><title>{t(`terr_${tr.kind}` as Key)}</title></polygon>)}
               {now.ops.map((o, i) => o.shape === "rect"
                 ? <polygon key={i} class={`me-op ${o.op}`} points={polyPx(meta, [o.points[0], [o.points[1][0], o.points[0][1]], o.points[1], [o.points[0][0], o.points[1][1]]])} />
                 : closedLoop(o)
@@ -432,7 +532,7 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
                 <p class="small muted">{t(g)}</p>
                 <div class="row wrap">
                   {ks.map((k) => (
-                    <button key={k} type="button" aria-pressed={tool === k} data-tool={k} onClick={() => { setTool(k); setPts([]); setSel(null); }}>{t(TOOL_KEY[k])}</button>
+                    <button key={k} type="button" aria-pressed={tool === k} data-tool={k} onClick={() => { setTool(k); setPts([]); setSel(null); setVsel(null); }}>{t(TOOL_KEY[k])}</button>
                   ))}
                 </div>
               </div>
@@ -468,7 +568,7 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
           {isZone(tool) && <p class="muted small">{tool === "wall" ? t("vwallDrawHint", { n: pts.length, w: 0.3 })
             : tool === "nzErase" ? t("eraseDrawHint", { n: pts.length }) : t("navDrawHint", { n: pts.length })}</p>}
           {tool === "nzErase" && <p class="muted small" data-erase-tip="1">{t("drawEraseTip")}</p>}
-          {tool === null && !preview && <p class="muted small">{t("mePickTool")}</p>}
+          {tool === null && !preview && <p class="muted small">{t(vsel ? "meVtxHint" : "mePickTool")}</p>}
           {tool === "noise" && (
             <div class="me-noise" data-noise-panel="1">
               {noiseErr && <p class="error small" role="alert">{noiseErr}</p>}
@@ -510,10 +610,10 @@ function Editor({ say, target, Canvas }: { say: Say; target: Target; Canvas?: Fu
               {zonesNow.map((z) => (
                 <li key={z.id} class={z.id === sel ? "row on" : "row"}>
                   <span><button type="button" class={z.id === sel ? "linklike on" : "linklike"} data-pick-zone={z.id}
-                    onClick={() => setSel(z.id === sel ? null : z.id)}><b>{siteKnown(z.label) || z.id}</b></button> <span class="muted small nowrap">{zoneSub(siteKnown(z.label) || z.id, nogoLine(z))}</span></span>
+                    onClick={() => { const on = z.id === sel; setSel(on ? null : z.id); setVsel(on ? null : { kind: "zone", index: zonesNow.indexOf(z) }); }}><b>{siteKnown(z.label) || z.id}</b></button> <span class="muted small nowrap">{zoneSub(siteKnown(z.label) || z.id, nogoLine(z))}</span></span>
                   {z.id === sel && <button type="button" class="btn sm push" data-rename="1" onClick={() => setRenaming(true)}>{t("lyRename")}</button>}
                   <button type="button" class={z.id === sel ? "btn sm danger" : "btn sm danger push"} data-remove-zone={z.id}
-                    onClick={() => { change((st) => ({ ...st, zones: st.zones.filter((o) => o.id !== z.id) })); setSel(null); }}>{t("remove")}</button>
+                    onClick={() => { change((st) => ({ ...st, zones: st.zones.filter((o) => o.id !== z.id) })); setSel(null); setVsel(null); }}>{t("remove")}</button>
                 </li>
               ))}
             </ul>

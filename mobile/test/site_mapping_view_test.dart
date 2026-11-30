@@ -307,9 +307,16 @@ void main() {
     await t.pump();
     await t.tap(find.byKey(SiteMapPreviewPage.finishKey));
     await t.pumpAndSettle();
+    // 1.1-15 第 4 条：画完弹名字框，预填「禁行区」，能改
+    expect(find.widgetWithText(TextField, '禁行区'), findsOneWidget);
+    await t.enterText(find.byKey(SiteMapPreviewPage.nameFieldKey), '鱼池边');
+    await t.pump();
+    await t.tap(find.byKey(SiteMapPreviewPage.nameOkKey));
+    await t.pumpAndSettle();
     expect(api.calls, contains('saveZones estate-1:8 base=0'));
     final z = api.savedZones.single.single;
     expect(z['kind'], 'nogo');
+    expect(z['label'], '鱼池边');
     final poly = (z['polygon'] as List).cast<List>();
     expect(poly.length, 3);
     // 像素 (20, 10) → 地图 (-10 + 2, 5 - 1) = (-8, 4)
@@ -358,6 +365,8 @@ void main() {
     await t.ensureVisible(find.byKey(SiteMapPreviewPage.finishKey));
     await t.tap(find.byKey(SiteMapPreviewPage.finishKey));
     await t.pumpAndSettle();
+    await t.tap(find.byKey(SiteMapPreviewPage.nameOkKey)); // 1.1-15 第 4 条：名字框用预填的
+    await t.pumpAndSettle();
     final z = api.savedZones.single.single;
     expect(z['kind'], 'nogo');
     expect(z['hard'], isTrue);
@@ -394,6 +403,34 @@ void main() {
     expect(s.wall![1], const Offset(120, 50));
   });
 
+  testWidgets('1.1-15 第 4 条：长按区域改名；跟别的重名不让确定', (t) async {
+    final api = FakeApi('admin')
+      ..zonesView = <String, dynamic>{
+        'revision': 1,
+        'zones': <dynamic>[
+          {'id': 'pond', 'kind': 'nogo', 'label': '池子', 'polygon': [[0, 0], [1, 0], [1, 1]]},
+          {'id': 'gate', 'kind': 'nogo', 'label': '大门', 'polygon': [[2, 0], [3, 0], [3, 1]]},
+        ],
+        'confirmed': null, 'confirm_text': 'x'};
+    await t.pumpWidget(MaterialApp(home: SiteMapPreviewPage(api: api, mapId: 'estate-1', version: '8')));
+    await t.pumpAndSettle();
+    await openZonePanel(t);
+    await t.ensureVisible(find.byKey(SiteMapPreviewPage.rowKey('pond')));
+    await t.longPress(find.descendant(of: find.byKey(SiteMapPreviewPage.rowKey('pond')), matching: find.byType(Text)));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(SiteMapPreviewPage.nameFieldKey), '大门');
+    await t.pump();
+    expect(find.textContaining('已经有「大门」了'), findsOneWidget);
+    expect(t.widget<TextButton>(find.byKey(SiteMapPreviewPage.nameOkKey)).onPressed, isNull);
+    await t.enterText(find.byKey(SiteMapPreviewPage.nameFieldKey), '鱼池');
+    await t.pump();
+    await t.tap(find.byKey(SiteMapPreviewPage.nameOkKey));
+    await t.pumpAndSettle();
+    final saved = api.savedZones.single;
+    expect([for (final z in saved) z['label']], ['鱼池', '大门']);
+    expect(saved.first['polygon'], [[0, 0], [1, 0], [1, 1]], reason: '只改名字');
+  });
+
   testWidgets('管理员画限速区带速度；删一个；别人先改了说清楚', (t) async {
     final api = FakeApi('admin')
       ..zonesView = <String, dynamic>{
@@ -414,6 +451,8 @@ void main() {
       await t.pump();
     }
     await t.tap(find.byKey(SiteMapPreviewPage.finishKey));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(SiteMapPreviewPage.nameOkKey)); // 1.1-15 第 4 条：名字框用预填的
     await t.pumpAndSettle();
     final saved = api.savedZones.single;
     expect(saved.map((z) => z['id']), ['pond', 'z2']);
@@ -470,6 +509,8 @@ void main() {
     await t.pumpAndSettle();
     await drawTriangle(t);
     await tapVis(t, find.byKey(SiteMapPreviewPage.finishKey));
+    await t.tap(find.byKey(SiteMapPreviewPage.nameOkKey));
+    await t.pumpAndSettle();
     final z = api.savedZones.single.single;
     expect(z['kind'], 'nogo');
     expect(z['hard'], isTrue);
@@ -625,5 +666,10 @@ void main() {
 
   test('解码用的 PNG 是真的（Image.memory 认得）', () {
     expect(fakePreviewPng.sublist(0, 8), Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]));
+  });
+
+  test('1.1-15 第 4 条：默认名重了往后加 2、3（跟网页一样）', () {
+    expect(freshZoneName('禁行区', const []), '禁行区');
+    expect(freshZoneName('禁行区', const ['禁行区', '禁行区 2']), '禁行区 3');
   });
 }

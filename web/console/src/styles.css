@@ -1136,6 +1136,13 @@ img.cam-live { width: 100%; max-height: 60vh; object-fit: contain; background: #
 .sys-row > .muted { min-width: 140px; }
 .sys-row.bad b { color: var(--c-error); }
 .sys-row.warn b { color: var(--c-warning); }
+/* 1.1-2 告警渠道 */
+.sys-notify td.bad { color: var(--c-error); }
+.sys-notify .sp-table { margin-bottom: var(--sp-3); }
+.nt-form { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) 0; border-top: 1px solid var(--c-outline); }
+.nt-form .field { display: flex; flex-direction: column; gap: var(--sp-1); }
+.nt-form .field input, .nt-form .field select { min-height: 40px; }
+@media (max-width: 760px) { .sys-notify .sp-table { display: block; overflow-x: auto; } }
 .up-rel { display: flex; flex-direction: column; gap: var(--sp-2); padding: 8px 0; border-bottom: 1px solid var(--c-outline); }
 .up-robot { display: inline-flex; gap: var(--sp-1); align-items: center; margin-right: 12px; }
 
@@ -1646,7 +1653,7 @@ input[type="file"] { max-width: 100%; min-width: 0; }            /* 上传按钮
   .duty-map .maplegend { flex-wrap: wrap; overflow-x: visible; }
 }
 .datebox { display: inline-flex; align-items: flex-end; gap: var(--sp-2); }
-.datebox input { width: 11ch; }
+.datebox input { width: 11ch; min-width: calc(10ch + 28px); box-sizing: content-box; }
 /* 第 3 轮 zh N15:地图管理的版本行不以「·」开头(每一项整块换行) */
 .mm-counts > span, .mm-dogs-on > span { display: inline-block; margin-right: 12px; }
 .codebox { field-sizing: content; min-height: 6lh; }
@@ -2112,6 +2119,16 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; }
 .rc-say { display: grid; grid-template-columns: 120px minmax(0, 1fr) 96px 96px; gap: var(--sp-2); }
 .rc-say .btn { justify-content: center; }
 .rc-deter-body { flex-direction: row; flex-wrap: wrap; }
+/* 1.1-4 远程喊话 */
+.tk { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.tk-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.tk-hold { min-width: 200px; min-height: 48px; justify-content: center; touch-action: none; user-select: none; -webkit-user-select: none; }
+.tk-hold.is-rec { color: var(--c-error); border: 1px solid var(--c-error); background: var(--c-errorSoft); }
+.tk-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+.tk-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-width: 0; }
+.tk-who { font-weight: 600; }
+.tk-list audio { height: 32px; max-width: 100%; }
+@media (max-width: 760px) { .tk-hold { flex: 1 1 100%; } }
 .rc-deter-body .btn, .rc-deter-body select { min-width: 112px; justify-content: center; }
 .rc-side { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .rc-side > .rc-sec:first-child { border-top: 0; }
@@ -2246,6 +2263,27 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; }
 /* 交班留言 */
 .notes-write .btn { align-self: flex-start; min-width: 128px; justify-content: center; }
 .notes-main { padding-bottom: 16px; }
+/* 1.1-5 值班簿 */
+.ob-write select, .ob-write input { min-height: 40px; }
+.ob-fixing { display: flex; gap: var(--sp-2); align-items: baseline; margin: 0; font-weight: 600; }
+.ob-head { display: flex; flex-wrap: wrap; gap: var(--sp-3); justify-content: space-between; align-items: flex-end; }
+.ob-tools { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.ob-tools input[type=date] { min-height: 36px; }
+.gp-tools { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-2); }
+.gp-tools input[type=date], .gp-tools select { min-height: 36px; }
+.ob-table { width: 100%; border-collapse: collapse; }
+.ob-table th, .ob-table td { text-align: left; vertical-align: top; padding: 8px 12px; border-bottom: 1px solid var(--c-outline); }
+.ob-table th { font-size: 13px; color: var(--c-textSecondary); font-weight: 600; }
+.ob-table td.mono { white-space: nowrap; }
+.ob-table tr.ob-auto td { color: var(--c-textSecondary); }
+.ob-table tr.ob-fixed .ob-text { text-decoration: line-through; color: var(--c-textSecondary); }
+.ob-table .ob-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .ob-table thead { display: none; }
+  .ob-table tr { display: grid; grid-template-columns: auto auto 1fr; gap: 2px var(--sp-2); padding: 8px 0; border-bottom: 1px solid var(--c-outline); }
+  .ob-table td { border: 0; padding: 0 4px; }
+  .ob-table td:nth-child(4) { grid-column: 1 / -1; }
+}
 .notes-list { list-style: none; margin: 0; padding: 0; }
 .notes-list li { padding: 12px 16px; border-bottom: 1px solid var(--c-outline); max-width: 920px; }
 .notes-list header { display: flex; gap: var(--sp-3); align-items: baseline; }
@@ -2623,6 +2661,10 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; }
 .tl-key .tl-charge { position: static; display: inline-block; width: 14px; height: 6px; transform: none; vertical-align: middle; }
 /* 用户 11-15:清噪点做成编辑器里的一个工具 —— 候选红圈,点一下留着(灰虚线) */
 .me-speck { fill: transparent; stroke: var(--c-error); stroke-width: 3; cursor: pointer; }
+/* 1.1-11 拖顶点:选中那一块的角点(实心,能拖)、边中点(淡,拖了加点);蓝色只给选中 */
+.me-vtx .me-handle { fill: var(--c-surface); stroke: var(--c-primary); stroke-width: 2.5; cursor: grab; touch-action: none; }
+.me-vtx .me-mid { fill: var(--c-primary); opacity: 0.35; stroke: none; cursor: copy; touch-action: none; }
+.me-vtx .me-handle:hover, .me-vtx .me-mid:hover { opacity: 1; stroke-width: 3.5; }
 .me-speck.kept { stroke: var(--c-textSecondary); stroke-dasharray: 4 3; }
 .me-noise { display: flex; flex-direction: column; gap: var(--sp-2); }
 .me-noise .btn { align-self: flex-start; }
@@ -2773,3 +2815,25 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; }
   .rc-kv > span { flex: 1 1 100%; }
   .rc-kv > .btn, .rc-row > .btn { flex: 1 1 0; min-width: 0; }
 }
+
+/* 1.1-14 H11 统一日期框:年-月-日文字 + 前后一天 + 日历(原生选择器藏起来,只借它的弹层) */
+.datefield { display: inline-flex; align-items: center; gap: 2px; position: relative; }
+.datefield .df-text { width: 10.5ch; box-sizing: content-box; font-variant-numeric: tabular-nums; text-align: center; }
+.datefield .df-text[aria-invalid="true"] { border-color: var(--c-error); }
+.datefield .df-step, .datefield .df-cal { min-width: 32px; padding-inline: 6px; }
+.datefield .df-native { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
+
+/* 1.1-14 H3 报警记录:那天的汇总、按小时小柱子、连续报警折成一组 */
+.ev-daysum { padding: 10px 16px 12px; border-bottom: 1px solid var(--c-outline); }
+.ev-daysum p { margin: 0 0 4px; }
+.ev-hours { width: 100%; height: 32px; display: block; }
+.ev-hours rect { fill: var(--c-outline); }
+.ev-hours rect.on { fill: var(--c-text); opacity: 0.55; }
+.ev-hours-axis { display: flex; justify-content: space-between; font-size: 11px; }
+.ev-fold td { background: var(--c-surface); }
+.ev-fold-n { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* 1.1-14 H5 / H12:那天的交班留言、同一天的其它记录 */
+.ev-daynotes { padding: 8px 16px 10px; border-bottom: 1px solid var(--c-outline); }
+.ev-daynotes ul { margin: 4px 0; }
+.day-links { margin: 12px 16px; }

@@ -61,6 +61,13 @@ Future<void> leaveSite(BuildContext context) async {
 const Key leaveSiteKey = Key('leave-site');
 const Key leaveConfirmKey = Key('leave-site-confirm');
 
+/// 1.1-15 第 5 条（11-26 场景测试）：换班时下一个保安点「换个账号登录」—— 外壳带着这个退回站点列表，站点列表注销
+/// 这次登录以后直接再开**这个站点**的登录页（账号框空着、不弹指纹），站点留在列表里，不用重新扫站点码。
+const String switchAccountResult = '\u0000switch-account';
+const Key switchAccountKey = Key('switch-account');
+
+void switchAccount(BuildContext context) => Navigator.of(context, rootNavigator: true).pop(switchAccountResult);
+
 /// 一个入口：图标、名字、一句说明。
 class _Entry extends StatelessWidget {
   final Key entryKey;
@@ -1421,6 +1428,12 @@ class MeTab extends StatelessWidget {
                     '报警处理、机器人无法派出等常见问题。'),
                 onTap: () => _push(context, HelpPage(role: s?.role ?? '', api: api))),
             const SizedBox(height: Nw.s16),
+            NwButton(
+                buttonKey: switchAccountKey,
+                icon: Icons.switch_account_rounded,
+                label: tr('Sign in with another account', '换个账号登录'),
+                onPressed: () => switchAccount(context)),
+            const SizedBox(height: Nw.s8),
             NwButton(
                 buttonKey: leaveKey,
                 variant: NwButtonVariant.outline,

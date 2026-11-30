@@ -390,6 +390,8 @@ class SiteRouteEditorPage extends StatefulWidget {
   static const Key canvasKey = Key('route-canvas');
   static const Key zonesKey = Key('route-zones');
   static const Key walkedLegendKey = Key('route-walked-legend');
+  static const Key zonesLegendKey = Key('route-zones-legend');
+  static Key nogoPointKey(int i) => Key('route-nogo-pt-$i');
   static const Key saveKey = Key('route-save');
   static const Key deleteKey = Key('route-delete');
   static const Key deleteOkKey = Key('route-delete-ok');
@@ -430,6 +432,11 @@ class _SiteRouteEditorPageState extends State<SiteRouteEditorPage> with NwAsk {
   int? _sel;
   _Mode _mode = _Mode.add;
   final Map<int, String> _problems = {};
+
+  /// 1.1-15 第 1 条：建图轨迹、禁行区两层默认开，可以各自关；这张图的禁行区（点落进去当场标红）。
+  bool _showWalked = true;
+  bool _showZones = true;
+  List<Map<String, dynamic>> _nogos = const [];
   /// 11-05 现场第 15、35 条：刚存下的这一版里要原地转又贴墙的点（只提醒；一改就清掉）。
   final Map<int, String> _warns = {};
   String? _msg;
@@ -474,9 +481,32 @@ class _SiteRouteEditorPageState extends State<SiteRouteEditorPage> with NwAsk {
 
   Future<(Map<String, dynamic>, Uint8List, bool)> _load() async {
     final meta = await widget.api.mapPreview(widget.mapId, widget.version);
+    _nogos = [
+      for (final z in (meta['zones'] as List? ?? const []))
+        if (z is Map<String, dynamic> && z['kind'] == 'nogo' && z['wall'] is! List && z['polygon'] is List) z,
+    ];
     final (png, plan) = await loadMapBase(widget.api, widget.mapId, widget.version, MapGeo.fromPreview(meta));
     return (meta, png, plan);
   }
+
+  /// 1.1-15 第 1 条：第 [i] 个点落在哪个禁行区里（名字）；不在是 null。站点查出来的原因优先（[_problems]）。
+  String? _inNogo(int i) {
+    if (i >= _pts.length) return null;
+    final p = Offset(_pts[i].x, _pts[i].y);
+    for (final z in _nogos) {
+      final poly = [
+        for (final q in z['polygon'] as List)
+          if (q is List && q.length >= 2 && q[0] is num && q[1] is num) Offset((q[0] as num).toDouble(), (q[1] as num).toDouble()),
+      ];
+      if (poly.length >= 3 && pointInPolygon(p, poly)) {
+        final l = '${z['label'] ?? ''}';
+        return l.isEmpty ? '${z['id']}' : zoneLabelText(l);
+      }
+    }
+    return null;
+  }
+
+  bool _bad(int i) => _problems.containsKey(i) || _inNogo(i) != null;
 
   @override
   void dispose() {
@@ -857,14 +887,16 @@ class _SiteRouteEditorPageState extends State<SiteRouteEditorPage> with NwAsk {
     ];
     final line = [for (final p in _pts) px(p.x, p.y)];
     // 易用性 37 第十一轮 P2：画路线时看得到建图走过的路（站点 preview 的 walked）和禁行区、虚拟墙、限速区
-    final walked = [
+    final walkedAll = [
       for (final p in (meta['walked'] as List? ?? const []))
         if (p is List && p.length >= 2 && p[0] is num && p[1] is num) px((p[0] as num).toDouble(), (p[1] as num).toDouble()),
     ];
-    final zones = [
+    final walked = _showWalked ? walkedAll : const <Offset>[];
+    final zonesAll = [
       for (final z in (meta['zones'] as List? ?? const []))
         if (z is Map<String, dynamic> && z['kind'] != 'erase') z,
     ];
+    final zones = _showZones ? zonesAll : const <Map<String, dynamic>>[];
     final shapes = [
       for (final z in zones)
         ZoneShape.of(z, wall: zoneWallPixels(z, px), [
@@ -872,17 +904,23 @@ class _SiteRouteEditorPageState extends State<SiteRouteEditorPage> with NwAsk {
             if (p is List && p.length >= 2 && p[0] is num && p[1] is num) px((p[0] as num).toDouble(), (p[1] as num).toDouble()),
         ]),
     ];
-    final nogo = zones.any((z) => z['kind'] == 'nogo');
+    // 1.1-15 第 1 条：图例两项点一下就开关那一层
+    Widget toggle(Key key, bool on, VoidCallback flip, Widget swatch, String label) => FilterChip(
+        key: key,
+        selected: on,
+        showCheckmark: true,
+        visualDensity: VisualDensity.compact,
+        onSelected: (_) => setState(flip),
+        label: Row(mainAxisSize: MainAxisSize.min, children: [swatch, const SizedBox(width: Nw.s4), Text(label)]));
     final legend = [
-      if (walked.length >= 2)
-        NwLegendItem(
-            key: SiteRouteEditorPage.walkedLegendKey,
-            swatch: Container(width: 14, height: 4, color: _walkedColor.withValues(alpha: 0.5)),
-            label: tr('Path walked while mapping', '建图时走过的路')),
-      if (nogo)
-        NwLegendItem(
-            swatch: Container(width: 10, height: 10, decoration: BoxDecoration(border: Border.all(color: Colors.red, width: 1.5))),
-            label: tr('No-go zone', '禁行区')),
+      if (walkedAll.length >= 2)
+        toggle(SiteRouteEditorPage.walkedLegendKey, _showWalked, () => _showWalked = !_showWalked,
+            Container(width: 14, height: 4, color: _walkedColor.withValues(alpha: 0.5)),
+            tr('Path walked while mapping', '建图时走过的路')),
+      if (zonesAll.isNotEmpty)
+        toggle(SiteRouteEditorPage.zonesLegendKey, _showZones, () => _showZones = !_showZones,
+            Container(width: 10, height: 10, decoration: BoxDecoration(border: Border.all(color: Colors.red, width: 1.5))),
+            tr('No-go and speed-limit zones', '禁行区、限速区')),
     ];
     final canvas = LayoutBuilder(
         builder: (context, box) => ClipRect(
@@ -941,7 +979,7 @@ class _SiteRouteEditorPageState extends State<SiteRouteEditorPage> with NwAsk {
                                                         label: '${i + 1}',
                                                         labelAngle: -rad,
                                                         selected: i == _sel,
-                                                        accent: _problems.containsKey(i) ? c.error : _warns.containsKey(i) ? c.warning : c.tertiary,
+                                                        accent: _bad(i) ? c.error : _warns.containsKey(i) ? c.warning : c.tertiary,
                                                         surface: c.surface,
                                                         text: c.text))))),
                                 ]))))))));
@@ -998,9 +1036,9 @@ class _SiteRouteEditorPageState extends State<SiteRouteEditorPage> with NwAsk {
                               }),
                           child: Padding(
                               padding: const EdgeInsets.symmetric(vertical: Nw.s8),
-                              child: Text('${i + 1}. ${_pts[i].name}${_problems.containsKey(i) ? '  !' : ''}',
+                              child: Text('${i + 1}. ${_pts[i].name}${_bad(i) ? '  !' : ''}',
                                   style: NwText.bodyMedium.copyWith(
-                                      color: _problems.containsKey(i) ? c.error : c.text))))),
+                                      color: _bad(i) ? c.error : c.text))))),
                   if (edit) ...[
                     IconButton(
                         key: SiteRouteEditorPage.upKey(i),
@@ -1019,6 +1057,13 @@ class _SiteRouteEditorPageState extends State<SiteRouteEditorPage> with NwAsk {
                         onPressed: () => _remove(i)),
                   ],
                 ])),
+          // 1.1-15 第 1 条：落进禁行区的点当场说（站点查过的那几个照站点说的）
+          for (var i = 0; i < _pts.length; i++)
+            if (!_problems.containsKey(i) && _inNogo(i) != null)
+              Text(tr('${i + 1}. ${_pts[i].name}: inside no-go zone ${_inNogo(i)}, the robot can\'t go there',
+                      '${i + 1}. ${_pts[i].name}：在禁行区「${_inNogo(i)}」里，机器人去不了'),
+                  key: SiteRouteEditorPage.nogoPointKey(i),
+                  style: NwText.bodySmall.copyWith(color: c.error)),
           if (_problems.isNotEmpty) ...[
             nwGap8,
             for (final e in _problems.entries)

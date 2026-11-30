@@ -278,6 +278,48 @@ def test_按日期在站点查报警_能翻页_按类型机器人筛(站点):
         assert s.req("GET", f"/api/alerts?{bad}", token=alice)[0] == 400, bad
 
 
+def test_报警按天_大类状态保安视图在站点查_带汇总(站点):
+    """1.1-14 H2 / H3:网页报警记录的筛选原来只筛拿到的那一页,计数也不变;
+    选了往天看不到那天的汇总。"""
+    s = 站点
+    alice = _登(s, "alice")
+    gina = _登(s, "gina")
+    old = 1_700_000_000_000
+    hour = 3_600_000
+
+    async def 报():
+        s.desk.raise_alert(kind="intrusion", robot="A", title="有人")
+        s.desk.raise_alert(kind="stuck", robot="B", title="卡住")
+        s.desk.raise_alert(kind="robot_offline", robot="C", title="掉线")
+        s.desk.raise_alert(kind="disk_80", robot="site", title="硬盘")     # 管理员那类,保安表里没有
+    s.loop.call(报)
+    _等(lambda: _告警(s, alice, "disk_80"))
+    a = _告警(s, gina, "stuck")
+    code, _ = s.req("POST", f"/api/alerts/{_键(a)}/resolve", {"verdict": "false_alarm"}, token=gina)
+    assert code == 200
+    with s.desk.db.tx() as c:   # 挪到同一天:入侵 01 点、卡住 03 点、掉线 03 点、硬盘 05 点
+        for robot, h in (("A", 1), ("B", 3), ("C", 3), ("site", 5)):
+            c.execute("UPDATE alerts SET first_ms = ?, last_ms = ? WHERE robot = ?",
+                      (old + h * hour, old + h * hour + 10, robot))
+    rng = f"since={old}&until={old + 24 * hour}&view=guard"
+    code, d = s.req("GET", f"/api/alerts?{rng}&summary=1", token=alice)
+    assert code == 200, d
+    assert d["total"] == 3, "保安那张表不含硬盘"
+    sm = d["summary"]
+    assert sm["total"] == 3 and sm["groups"] == {"intrusion": 1, "help": 1, "offline": 1}
+    assert sm["open"] == 2 and sm["false_alarm"] == 1 and sm["by"] == {"gina": 1}
+    assert sm["robots"] == {"A": 1, "B": 1, "C": 1}
+    assert len(sm["hours"]) == 24 and sm["hours"][1] == 1 and sm["hours"][3] == 2
+    q = f"{rng}&group=help,offline&status=open&summary=1"
+    code, d = s.req("GET", f"/api/alerts?{q}", token=alice)
+    assert [x["robot"] for x in d["alerts"]] == ["C"] and d["total"] == 1
+    assert d["summary"]["total"] == 3, "汇总不看大类、状态筛选"
+    code, d = s.req("GET", f"/api/alerts?since={old}&until={old + 24 * hour}", token=alice)
+    assert d["total"] == 4 and "summary" not in d, "不带 view 照旧全给"
+    for bad in ("group=owner", "status=maybe"):
+        assert s.req("GET", f"/api/alerts?{rng}&{bad}", token=alice)[0] == 400, bad
+
+
 def test_全站活动日志_按日期人类别查_翻页_导出CSV(站点):
     """liang-d5 第 5 轮前:「11 月 5 日晚上谁撤的防、谁派的机器人」—— 按日期、人、类别查,能导出。"""
     import urllib.request

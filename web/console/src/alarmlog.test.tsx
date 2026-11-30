@@ -47,14 +47,29 @@ beforeEach(() => {
       }
       return Promise.resolve(json({ latest: note, recent: note ? [note] : [] }));
     }
+    if (url.startsWith("/api/ob?")) return Promise.resolve(json({ entries: [
+      { at_ms: at(8, 1), source: "handover", category: "handover", text: "北门的灯坏了", author: "wang", robot: "" },
+      { at_ms: at(9, 0), source: "manual", category: "other", text: "手写的", author: "wang", robot: "" },
+    ] }));
     if (url.startsWith("/api/duty-settings")) return Promise.resolve(duty ? json(duty) : json({}, 404));
     if (url.startsWith("/api/alerts?since=")) {
       // 按日期查(站点那边):只回那天的,带总数;记下来给翻页的测试看
       const q = new URLSearchParams(url.split("?")[1]);
       dayCalls.push(url);
-      const got = alerts.filter((a) => a.first_ms >= Number(q.get("since")) && a.first_ms < Number(q.get("until")));
+      const inDay = alerts.filter((a) => a.first_ms >= Number(q.get("since")) && a.first_ms < Number(q.get("until")));
+      // 1.1-14 H2:大类、状态、来源站点那边筛;汇总不看筛选
+      const grp = (a: Alert) => (a.audience === "fire" ? "intrusion" : a.audience);
+      const groups = q.get("group")?.split(",") ?? [];
+      const got = inDay.filter((a) => !groups.length || groups.includes(grp(a) ?? ""))
+        .filter((a) => !q.get("status") || (q.get("status") === "open") === (a.resolved_ms == null))
+        .filter((a) => !q.get("robot") || a.robot === q.get("robot"));
+      const count = (g: string) => inDay.filter((a) => grp(a) === g).length;
+      const robots: Record<string, number> = {};
+      for (const a of inDay) robots[a.robot] = (robots[a.robot] ?? 0) + 1;
+      const summary = { total: inDay.length, groups: { intrusion: count("intrusion"), help: count("help"), offline: count("offline") },
+        open: inDay.filter((a) => a.resolved_ms == null).length, false_alarm: 0, by: {}, robots, hours: new Array(24).fill(0) };
       const off = Number(q.get("offset") ?? 0), lim = Number(q.get("limit") ?? 500);
-      return Promise.resolve(json({ alerts: got.slice(off, off + lim), total: dayTotal ?? got.length }));
+      return Promise.resolve(json({ alerts: got.slice(off, off + lim), total: dayTotal ?? got.length, summary }));
     }
     if (url.startsWith("/api/alerts")) return Promise.resolve(json({ alerts, limit: 500, truncated }));
     return Promise.resolve(json({}, 404));
@@ -78,6 +93,47 @@ describe("报警记录页", () => {
     await waitFor(() => expect(rows(c).length).toBe(1));
     expect((c.querySelector('[data-status="open"]') as HTMLInputElement).checked).toBe(true);
     expect(c.querySelector("[data-al-older]")).toBeNull();
+  });
+
+  it("1.1-14 H2 H3:选了某天,筛选去站点查、标题是站点的总数、上面有那天的汇总;连续的同一种折成一组", async () => {
+    alerts = [
+      alert({ key: "i1", first_ms: at(1, 2), context: { zone: "北门" } as never }),
+      alert({ key: "i2", first_ms: at(1, 5), context: { zone: "北门" } as never }),
+      alert({ key: "i3", first_ms: at(1, 8), context: { zone: "北门" } as never }),
+      alert({ key: "s1", kind: "stuck", audience: "help", level: "P2", title: "卡住", first_ms: at(3, 0) }),
+    ];
+    const { container: c } = page();
+    fireEvent.change(c.querySelector("select[data-scope]")!, { target: { value: "today" } });
+    await waitFor(() => expect(c.querySelector("[data-daysum]")).not.toBeNull());
+    expect(c.querySelector("[data-daysum]")!.textContent).toContain("那天共 4 条：入侵 / 起火 3，机器人要帮忙 1，掉线 0");
+    // 三条北门入侵折成一组,一行 + 卡住一行
+    await waitFor(() => expect(c.querySelectorAll("tr[data-fold]")).toHaveLength(1));
+    const fold = c.querySelector("tr[data-fold]")!;
+    expect(fold.textContent).toContain("×3");
+    expect(fold.textContent).toContain("01:02–01:08");
+    expect(rows(c).filter((r) => !r.hasAttribute("data-fold"))).toHaveLength(1);
+    fireEvent.click(fold);
+    await waitFor(() => expect(rows(c).filter((r) => !r.hasAttribute("data-fold"))).toHaveLength(4));
+    // 勾「机器人要帮忙」:去站点按整天查,标题写站点回的条数
+    fireEvent.click(c.querySelector('[data-kind="help"]')!);
+    await waitFor(() => expect(dayCalls.at(-1)).toContain("group=help"));
+    await waitFor(() => expect(c.querySelector("h1")!.textContent).toContain("今天 1 条报警"));
+    expect(c.querySelector('[data-kind="intrusion"]')!.parentElement!.textContent).toContain("· 3");
+  });
+
+  it("1.1-14 H5 H12:地址带 ?day= 直接看那天;写出那天的交班留言、带「看那天的值班簿」和同一天的别的记录", async () => {
+    location.hash = "#/alarms?day=2026-10-27";
+    alerts = [alert({ key: "x", first_ms: at(3, 0) })];
+    const { container: c } = page();
+    await waitFor(() => expect(c.querySelector("[data-day-notes]")).not.toBeNull());
+    expect((c.querySelector("select[data-scope]") as HTMLSelectElement).value).toBe("date");
+    const notes = c.querySelector("[data-day-notes]")!;
+    expect(notes.getAttribute("data-day-notes")).toBe("1");
+    expect(notes.textContent).toContain("北门的灯坏了");
+    expect(notes.textContent).not.toContain("手写的");
+    expect(c.querySelector("[data-day-book]")!.getAttribute("href")).toBe("#/ob?day=2026-10-27");
+    expect(c.querySelector('[data-day-link="patrols"]')!.getAttribute("href")).toBe("#/patrols?day=2026-10-27");
+    location.hash = "";
   });
 
   it("实测查出:站点给的「在哪」写在位置一栏", async () => {
@@ -223,7 +279,7 @@ describe("报警记录页", () => {
 
   it("左栏四个标签:报警 / 录像 / 巡逻记录(真机 11-20)/ 交班留言", async () => {
     const { container: c } = page();
-    expect(Array.from(c.querySelectorAll(".ev-tabs a")).map((a) => a.getAttribute("href"))).toEqual(["#/alarms", "#/recordings", "#/patrols", "#/notes"]);
+    expect(Array.from(c.querySelectorAll(".ev-tabs a")).map((a) => a.getAttribute("href"))).toEqual(["#/alarms", "#/recordings", "#/patrols", "#/notes", "#/ob"]);
   });
 });
 

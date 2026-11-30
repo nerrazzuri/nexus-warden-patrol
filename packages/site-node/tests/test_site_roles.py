@@ -47,8 +47,27 @@ def test_只看只能看_经理能派能排日程不能遥控_保安能派不能
     assert s.req("POST", "/api/robots/A/standby", {"name": "x"}, token=gina)[0] == 403
     assert s.req("POST", "/api/bundles", {"path": "/nope"}, token=gina)[0] == 403
     assert s.req("GET", "/api/accounts", token=gina)[0] == 403
-    assert s.req("GET", "/api/audit", token=gina)[0] == 403
+    # 1.1-14 H4:保安看活动日志只看到自己做的(问别人的也一样);经理看全部;只读的不能看
+    code, d = s.req("GET", "/api/audit?actor=alice", token=gina)
+    assert code == 200 and d["audit"], d
+    assert all(r["actor"] in ("gina", "login:gina") for r in d["audit"]), d
+    code, d = s.req("GET", "/api/audit?since=0&until=9999999999999", token=olga)
+    assert code == 200 and {"alice", "gina", "olga"} <= set(d["actors"]), d
+    assert any(r["actor"].endswith("alice") for r in d["audit"])
+    assert s.req("GET", "/api/audit", token=vic)[0] == 403
     assert s.req("GET", "/api/accounts", token=alice)[0] == 200
+
+
+def test_活动日志按时间排_时间一样按编号(站点):
+    """1.1-14 H9:「新的在前」原来按编号排;补记的旧事排到了最前面。"""
+    s = 站点
+    alice = _登(s, "alice")
+    s.api.audit.record(actor="x", action="later", target="")
+    s.api.audit.record(actor="x", action="earlier", target="")
+    with s.api.audit.db.tx() as c:   # 后写进来的那条其实更早
+        c.execute("UPDATE audit SET at = at - 3600000 WHERE action = 'earlier'")
+    code, d = s.req("GET", "/api/audit?since=0&until=9999999999999&actor=x", token=alice)
+    assert [r["action"] for r in d["audit"]] == ["later", "earlier"], d
 
 
 def test_管理员加账号_改角色_停用_令牌立刻作废(站点):

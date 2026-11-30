@@ -360,6 +360,16 @@ class MapWizard:
         st["step"] = step
         return self._save(st)
 
+    def label_hint(self, site_name: str) -> dict[str, Any]:
+        """1.1-15 第 7 条(11-26 场景测试:重建同一张图时名字框是空的,随手填一个整张图就改名了):
+        向导要建的那张图(没给地图号 = :data:`DEFAULT_MAP`)已经有名字 → ``{"name": 它}``;没有 →
+        ``{"name": None, "site": 站点名, "n": 第几张图}``,App 按语言拼「<站点名> 地图 N」。"""
+        names = self.cat.names() if hasattr(self.cat, "names") else {}
+        if names.get(DEFAULT_MAP):
+            return {"name": names[DEFAULT_MAP]}
+        ids = {m["map_id"] for m in self.cat.list()}
+        return {"name": None, "site": site_name, "n": len(ids | {DEFAULT_MAP})}
+
     def _start(self, d: dict[str, Any], by: str) -> dict[str, Any]:
         cur = self._raw()
         if cur is not None and d.get("replace") is not True:

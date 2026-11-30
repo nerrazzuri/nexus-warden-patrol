@@ -69,6 +69,8 @@ export interface Robot {
   standby_countdown?: { after: string; due_ms: number } | null;
   /** 真机 11-25:谁点的静音(停喇叭警笛、见人只开灯,到下次布防);没静音 / 老站点没有。 */
   muted?: string | null;
+  /** 1.1-15 第 2 条:正在等跟机器人对钟(站点刚起来、机器人刚连上);没在等 / 老站点没有。 */
+  clock_wait?: { since_ms: number; stuck: boolean } | null;
   /** 易用性第 6 轮 W6-01:当前那版图上有没有原点(没有就出不了发;没报地图 / 老站点 = 不知道)。 */
   home_set?: boolean | null;
   loc?: {

@@ -28,6 +28,8 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from nexwar_site import faces as _faces
+from nexwar_site import guardpass as _guardpass
 from nexwar_site.db import SiteDB
 from nexwar_site.permissions import ROLES
 
@@ -154,6 +156,17 @@ def _client_kind(stored: str | None) -> str:
     return kind if kind in CLIENT_KINDS else ""
 
 
+def forget_person_rows(c: Any, name: str) -> dict[str, Any]:
+    """外审 1.1 第 24 轮 #3:这个账号名下的人脸特征值、经过记录,在建号 / 删号的**同一个事务**里删
+    (以前建号提交了再另删,删失败新人就能登录、继承前人的记录,重试又被「已存在」挡住)。
+    删号时删的是本人的;建号时删的是同名旧账号留下的。站点里的比对缓存由调用方另清
+    (``FaceBook.dropped``)。"""
+    faces = _faces.delete_rows(c, name)
+    passes = _guardpass.delete_rows(c, name)
+    return ({"faces_deleted": True} if faces else {}) | (
+        {"passes_deleted": passes} if passes else {})
+
+
 class Accounts:
     def __init__(self, db: SiteDB, *, now_ms: Callable[[], int], idle_ms: int = IDLE_MS,
                  abs_ms: int = ABS_MS) -> None:
@@ -187,12 +200,14 @@ class Accounts:
             c.execute("INSERT INTO accounts(name, role, salt, pw_hash, created_at, display_name) "
                       "VALUES (?,?,?,?,?,?)", (name, role, salt, _hash(password, salt),
                                                self._now(), display_name.strip()))
+            forget_person_rows(c, name)
 
     def add_hashed(self, name: str, *, role: str, salt: bytes, pw_hash: bytes, display_name: str,
                    tx: Any) -> None:
         """W52:批准申请时用申请人自己设的密码(只有哈希)建账号。在调用方的事务里(跟改申请状态一起)。"""
         tx.execute("INSERT INTO accounts(name, role, salt, pw_hash, created_at, display_name) "
                    "VALUES (?,?,?,?,?,?)", (name, role, salt, pw_hash, self._now(), display_name))
+        forget_person_rows(tx, name)
 
     def guide(self, name: str) -> str:
         """W53 上手向导记录(JSON 原文;没有这个账号是空串)。"""
@@ -244,6 +259,7 @@ class Accounts:
             c.execute("INSERT INTO accounts(name, role, salt, pw_hash, created_at, display_name, "
                       "expires_ms) VALUES (?,?,?,?,?,?,?)",
                       (name, ENGINEER, salt, digest, now, display_name.strip() or name, until))
+            forget_person_rows(c, name)
         return name, password, until
 
     @staticmethod
@@ -350,9 +366,9 @@ class Accounts:
             c.execute("DELETE FROM sessions WHERE name=?", (name,))
             _drop_push(c, name)
 
-    def remove(self, name: str) -> None:
+    def remove(self, name: str) -> dict[str, Any]:
         """删账号(W44 第二期):连它的会话、登记的手机一起删;做过的事还留在审计里。最后一个启用的
-        管理员删不掉。"""
+        管理员删不掉。人脸资料、经过记录同一个事务删(:func:`forget_person_rows`),回删了多少。"""
         with self.db.tx() as c:
             row = self._get(c, name)
             if row["role"] == "admin" and not row["disabled"] and self._other_admins(c, name) == 0:
@@ -360,6 +376,7 @@ class Accounts:
             c.execute("DELETE FROM sessions WHERE name=?", (name,))
             _drop_push(c, name)
             c.execute("DELETE FROM accounts WHERE name=?", (name,))
+            return forget_person_rows(c, name)
 
     def _attempt(self, name: str) -> None:
         """记一次尝试(先占位再算,见模块说明);锁着抛 ``LockedOut``。"""

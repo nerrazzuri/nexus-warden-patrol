@@ -3,6 +3,9 @@
 // 结果、判读、照片张数);右:选中那一趟 —— 每张照片(点位、哪一路相机、模型判读、人工复核),点开看原图。
 // 跟 App 的「巡逻记录」(mobile/lib/ui/site_runs.dart)同一个口径:/api/runs、/api/runs/<id>。
 import { useEffect, useState } from "preact/hooks";
+import { DateField } from "./datefield";
+import { DayLinks, readDay, writeDay } from "./dayparam";
+import { dateInput, dayRange } from "./recordings";
 import { api, enc } from "./api";
 import { nameOf } from "./data";
 import { t, type Key } from "./i18n";
@@ -67,32 +70,38 @@ function verdictSummary(r: RunRow): string {
     .map((k) => `${verdictText(k)} ${r.verdicts![k]}`).join(" · ");
 }
 
-type Show = "today" | "anomalies" | "all";
+type Show = "today" | "anomalies" | "all" | "day";
 
 export function PatrolsPage(props: { role: string; robots: string[] }) {
   const [rows, setRows] = useState<RunRow[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [show, setShow] = useState<Show | null>(null);
+  // 1.1-14 H10 / H12:能选一天(地址里带 ?day= 就直接看那天),按那天去站点查
+  const [show, setShow] = useState<Show | null>(() => (readDay() ? "day" : null));
+  const [day, setDayRaw] = useState(() => readDay() ?? dateInput(Date.now()));
+  const setDay = (d: string) => { setDayRaw(d); setShow("day"); };
+  useEffect(() => { writeDay(show === "day" ? day : null); }, [show, day]);
+  const dr = show === "day" ? dayRange(day) : null;
+  const dayQ = dr ? `&since=${dr.since}&until=${dr.until}` : "";
   const [robot, setRobot] = useState("");
   const [sel, setSel] = useState<number | null>(null);
 
   useEffect(() => {
     let live = true;
-    const pull = () => api<{ runs: RunRow[] }>("GET", `/api/runs?limit=200${robot ? `&robot=${enc(robot)}` : ""}`)
+    const pull = () => api<{ runs: RunRow[] }>("GET", `/api/runs?limit=200${robot ? `&robot=${enc(robot)}` : ""}${dayQ}`)
       .then((d) => { if (live) { setRows(d.runs ?? []); setFailed(false); } })
       .catch(() => { if (live) setFailed(true); });
     pull();
     // 跟 App 一样:开着就隔 30 秒取一次(正在跑的那一趟跑完、新开跑的自己出来)
     const h = setInterval(pull, 30_000);
     return () => { live = false; clearInterval(h); };
-  }, [robot]);
+  }, [robot, dayQ]);
 
   const now = new Date();
   const isToday = (r: RunRow) => { const d = stampTime(r.stamp); return !!d && d.toDateString() === now.toDateString(); };
   const today = (rows ?? []).filter(isToday);
   // 没选过:今天有就看今天,没有看全部
   const mode: Show = show ?? (today.length > 0 ? "today" : "all");
-  const shown = (rows ?? []).filter((r) => mode === "all" || (mode === "today" ? isToday(r) : abnormal(r)));
+  const shown = (rows ?? []).filter((r) => mode === "all" || mode === "day" || (mode === "today" ? isToday(r) : abnormal(r)));
   const focus = shown.find((r) => r.id === sel) ?? null;
   const robots = Array.from(new Set([...props.robots, ...(rows ?? []).map((r) => r.robot_id)])).sort();
 
@@ -106,6 +115,9 @@ export function PatrolsPage(props: { role: string; robots: string[] }) {
             <label key={s} class="ev-check"><input type="radio" name="pt-show" data-show={s} checked={mode === s} onChange={() => setShow(s)} />
               {t(s === "today" ? "ptToday" : s === "anomalies" ? "ptAnomalies" : "ptAll")}</label>
           ))}
+          <label class="ev-check"><input type="radio" name="pt-show" data-show="day" checked={mode === "day"} onChange={() => setShow("day")} />
+            {t("ptPickDay")}</label>
+          {mode === "day" && <DateField name="pt-day" label={t("ptPickDay")} value={day} max={dateInput(Date.now())} onPick={setDay} />}
         </fieldset>
         <label class="ev-f">{t("ptRobot")}
           <select value={robot} data-pt-robot="1" onChange={(e) => { setRobot(e.currentTarget.value); setSel(null); }}>
@@ -146,6 +158,7 @@ export function PatrolsPage(props: { role: string; robots: string[] }) {
             </tbody>
           </table>
         )}
+        {mode === "day" && <DayLinks day={day} here="patrols" role={props.role} />}
       </section>
 
       <aside class="ev-side">

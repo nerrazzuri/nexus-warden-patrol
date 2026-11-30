@@ -177,7 +177,7 @@ describe("网页易用性第 1 轮 P1-72", () => {
     fireEvent.input(c.querySelector('input[name="to"]')!, { target: { value: "2026-10-01" } });
     const from = c.querySelector('input[name="from"]') as HTMLInputElement;
     expect(from.getAttribute("aria-invalid")).toBe("true");
-    expect(from.parentElement!.textContent).toContain("开始日期晚于结束日期");
+    expect(from.closest("label")!.textContent).toContain("开始日期晚于结束日期");
     expect(c.querySelector('input[name="to"]')!.getAttribute("aria-invalid")).toBeNull();
   });
 });

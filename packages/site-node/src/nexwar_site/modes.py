@@ -164,14 +164,21 @@ class ArmingDesk:
     def robot_armed(self, reliable: bool, zone: str | None) -> bool:
         """机器人此刻所在的地方布不布防(看见人报不报、被抱起响不响警笛;W44 复查 R2)。
 
-        - 手动(不按时间表):老约定,只有「布防」模式才算(留守、临时撤防一律不报)。
+        - 手动(不按时间表):「布防」都算;「撤防」、还没布防都不算。「留守」「临时撤防」(1.1-15
+          第 6 条,用户 11-29:「如果机器狗留守的地方不和保安在一起,并且在防区里,那就见到人报,其他的
+          一概不报」):位置可靠、在一个还布防的具名防区里才算;说不清、不在防区里、在撤防的防区里都不算
+          (跟布防时「宁可报」相反)。「不和保安在一起」等 1.1-1 认出保安,现在只看防区。
         - 按时间表:各具名防区和「没画到的地方」(``''`` 那份)**全都**撤防才不报;不然位置可靠就按它
           所在防区(不在任何防区里按 ``''`` 那份),位置说不清宁可报。
         整个判断拿着同一把读锁(复查 R1)。"""
         with self.db.snapshot():
             r = self._effective(self._raw())
             if not self._governed(r):
-                return r["mode"] == "armed" and not self._unset(r)
+                if self._unset(r) or r["mode"] == "disarmed":
+                    return False
+                if r["mode"] == "armed":
+                    return True
+                return bool(reliable and zone) and self._armed_locked(zone or "")[0]
             assert self.schedule is not None
             now = self._now()
             parts = [self.schedule.scheduled(z, now) for z in self.known_zones()]

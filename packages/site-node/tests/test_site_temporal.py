@@ -198,3 +198,20 @@ async def test_续租视频监护按30秒的有效期_狗慢20秒就拒(台):
         await t.site.supervise("A", Supervise(action="renew", ttl_ms=3000, operator="g",
                                               session="s", seq=1), timeout_s=1.0)
     assert "钟差" not in t.site.dispatchable("A", "goto"), "goto 60 s,20 s 照派"
+
+
+async def test_在线却不知道钟差_机器人视图写正在对钟_3分钟没对上写对不上_对上了就没有(台):
+    """1.1-15 第 2 条(11-26 场景测试:站点重启后派不出去,页面上什么也不说)。"""
+    t = 台
+    await t.run(3)
+    _no_samples(t)
+    w = t.site.robot_view("A")["clock_wait"]
+    assert w is not None and w["stuck"] is False
+    since = w["since_ms"]
+    t.clock.ms += 3 * 60_000 + 1
+    t.site.clients["A"].status_live_at = t.clock.ms        # 还在线(状态新鲜)
+    w = t.site.robot_view("A")["clock_wait"]
+    assert w == {"since_ms": since, "stuck": True}
+    for _ in range(10):
+        _tele(t, -500)
+    assert t.site.robot_view("A")["clock_wait"] is None, "对上了:提示自己消失"

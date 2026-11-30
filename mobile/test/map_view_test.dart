@@ -466,6 +466,8 @@ void main() {
         }
         await t.tap(find.byKey(SiteMapPreviewPage.finishKey));
         await t.pumpAndSettle();
+        await t.tap(find.byKey(SiteMapPreviewPage.nameOkKey)); // 1.1-15 第 4 条：名字框用预填的
+        await t.pumpAndSettle();
         final poly = (api.savedZones.single.single['polygon'] as List).cast<List>();
         for (var i = 0; i < 3; i++) {
           final (x, y) = _m(pxs[i].dx, pxs[i].dy);
