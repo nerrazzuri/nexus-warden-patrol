@@ -2,6 +2,7 @@
 // 四个大数字(巡了多少趟、出了几次事、误报几次、机器人出问题几次),按天柱状图,事件列表(点一下看录像)。
 // 导出 PDF = 浏览器打印(打印样式只留标题、时间段、四个数、柱子、事件表);导出表格 = 事件的 CSV。
 // 数是站点按站点时区数的,网页不凑;读到的那一份只在它就是现在选的那一段时才显示、才能导出(外审 I2 同一条规矩)。
+import { DateField } from "./datefield";
 import { SubTabs } from "./shell";
 import { byText } from "./sitetext";
 import { useEffect, useState } from "preact/hooks";
@@ -134,11 +135,11 @@ export function ReportsPage({ now, role = "admin" }: { now: number; role?: strin
           <div class="seg" role="group" aria-label={t("rsPeriod")}>
             {KINDS.map((k) => <button key={k.v} type="button" aria-pressed={kind === k.v} onClick={() => setKind(k.v)}>{t(k.key)}</button>)}
           </div></div>
-        <label class="rp-field"><span class="lbl">{t("from")}</span><input name="from" type="date" value={kind === "custom" ? from : ymd(p?.since ?? now)} max={ymd(now)} aria-invalid={badFrom || undefined}
-          class={badFrom ? "invalid" : undefined} onInput={(e) => { setKind("custom"); setFrom(e.currentTarget.value); }} />
+        <label class="rp-field"><span class="lbl">{t("from")}</span><DateField name="from" label={t("from")} value={kind === "custom" ? from : ymd(p?.since ?? now)} max={ymd(now)} invalid={badFrom}
+          onPick={(v) => { setKind("custom"); setFrom(v); }} />
           {badFrom && <span class="error small">{rangeMsg}</span>}</label>
-        <label class="rp-field"><span class="lbl">{t("to")}</span><input name="to" type="date" value={kind === "custom" ? to : ymd((p?.until ?? now + 1) - 1)} max={ymd(now)} aria-invalid={badTo || undefined}
-          class={badTo ? "invalid" : undefined} onInput={(e) => { setKind("custom"); setTo(e.currentTarget.value); }} />
+        <label class="rp-field"><span class="lbl">{t("to")}</span><DateField name="to" label={t("to")} value={kind === "custom" ? to : ymd((p?.until ?? now + 1) - 1)} max={ymd(now)} invalid={badTo}
+          onPick={(v) => { setKind("custom"); setTo(v); }} />
           {badTo && <span class="error small">{rangeMsg}</span>}</label>
         <span class="muted small rp-max">{t("rpMax")}</span>
         <span class="rp-acts">

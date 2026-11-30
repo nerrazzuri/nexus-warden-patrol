@@ -1,6 +1,7 @@
 // 授权和临时撤防页(W44 第二期,设计 §5.1「授权和临时撤防」;原来的「名单」页):授权期间机器人在这些防区看到人不报警,只记一笔。
 // 上面:现在生效的授权(谁、在哪、到几点),能提前结束;大按钮「加一个授权」(每周重复,或只这一天);全部授权;
 // 临时撤防单独一块(选防区和结束时间,到点自动恢复)。人脸、车牌名单不在这一轮(设计 §2)。
+import { DateField } from "./datefield";
 import { useEffect, useState } from "preact/hooks";
 import { api, ApiError, enc } from "./api";
 import { hm, siteDown } from "./data";
@@ -352,7 +353,7 @@ export function GuardPasses({ now }: { now: number }) {
     <section class="sp-sec acc-passes" data-passes>
       <h2 class="sp-h"><span>{t("gpTitle")}</span><small>{t("gpHint")}</small></h2>
       <div class="gp-tools">
-        <input type="date" name="gp-day" aria-label={t("obDay")} value={day} max={today} onInput={(e) => e.currentTarget.value && setDay(e.currentTarget.value)} />
+        <DateField name="gp-day" label={t("obDay")} value={day} max={today} onPick={setDay} />
         <select name="gp-who" aria-label={t("gpWho")} value={who} onChange={(e) => setWho(e.currentTarget.value)}>
           <option value="">{t("gpEveryone")}</option>
           {people.map((p) => <option key={p} value={p}>{p}</option>)}

@@ -1,5 +1,6 @@
 // 全站活动日志(liang-d5 第 5 轮前):「11 月 5 日晚上谁撤的防、谁派的机器人」—— 按日期范围、人、操作类别
 // 在站点查,能翻页,能导出 CSV。原来只能在用户页按人看最近 200 条。
+import { DateField } from "./datefield";
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api";
 import { t, type Key } from "./i18n";
@@ -32,6 +33,17 @@ export function ActivityPage({ now, role = "admin" }: { now: number; role?: stri
   const [to, setTo] = useState(today);
   // 外审 1 #11:从人员页「去操作记录看全部」带着 ?actor= 进来
   const [actor, setActor] = useState(() => new URLSearchParams((typeof location === "undefined" ? "" : location.hash).split("?")[1] ?? "").get("actor") ?? "");
+  // 1.1-14 H1:原来是 onChange(打字时被受控值盖回去、打的字没了);现在边打边存草稿,停 0.4 秒才去查;
+  // 下拉列出站点账号(读不到账号列表就只能打字)
+  const [actorDraft, setActorDraft] = useState(actor);
+  useEffect(() => { const h = setTimeout(() => setActor(actorDraft), 400); return () => clearTimeout(h); }, [actorDraft]);
+  const [people, setPeople] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    api<{ accounts: { name: string }[] }>("GET", "/api/accounts")
+      .then((d) => { if (live) setPeople((d.accounts ?? []).map((a) => a.name).sort()); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   const [group, setGroup] = useState("");
   const [page, setPage] = useState(0);
   const [got, setGot] = useState<{ audit: AuditRow[]; total: number } | null>(null);
@@ -57,9 +69,11 @@ export function ActivityPage({ now, role = "admin" }: { now: number; role?: stri
         <SubTabs page="admin/activity" role={role} rail />
       </header>
       <div class="rp-bar filters">
-        <label class="rp-field"><span class="lbl">{t("actFrom")}</span><input type="date" value={from} max={today} onChange={(e) => setFrom(e.currentTarget.value)} /></label>
-        <label class="rp-field"><span class="lbl">{t("actTo")}</span><input type="date" value={to} max={today} onChange={(e) => setTo(e.currentTarget.value)} /></label>
-        <label class="rp-field"><span class="lbl">{t("alUser")}</span><input type="text" value={actor} placeholder={t("alAllUsers")} onChange={(e) => setActor(e.currentTarget.value)} /></label>
+        <label class="rp-field"><span class="lbl">{t("actFrom")}</span><DateField name="from" label={t("actFrom")} value={from} max={today} onPick={setFrom} /></label>
+        <label class="rp-field"><span class="lbl">{t("actTo")}</span><DateField name="to" label={t("actTo")} value={to} max={today} onPick={setTo} /></label>
+        <label class="rp-field"><span class="lbl">{t("alUser")}</span><input type="text" name="actor" list="act-people" value={actorDraft} placeholder={t("alAllUsers")} autoComplete="off"
+          onInput={(e) => setActorDraft(e.currentTarget.value)} />
+          <datalist id="act-people">{people.map((p) => <option key={p} value={p} />)}</datalist></label>
         <label class="rp-field"><span class="lbl">{t("alOperate")}</span><select value={group} onChange={(e) => setGroup(e.currentTarget.value)}>
           {GROUPS.map((g) => <option key={g.v} value={g.v}>{t(g.key)}</option>)}
         </select></label>

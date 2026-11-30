@@ -2815,3 +2815,10 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; }
   .rc-kv > span { flex: 1 1 100%; }
   .rc-kv > .btn, .rc-row > .btn { flex: 1 1 0; min-width: 0; }
 }
+
+/* 1.1-14 H11 统一日期框:年-月-日文字 + 前后一天 + 日历(原生选择器藏起来,只借它的弹层) */
+.datefield { display: inline-flex; align-items: center; gap: 2px; position: relative; }
+.datefield .df-text { width: 10.5ch; font-variant-numeric: tabular-nums; text-align: center; }
+.datefield .df-text[aria-invalid="true"] { border-color: var(--c-error); }
+.datefield .df-step, .datefield .df-cal { min-width: 32px; padding-inline: 6px; }
+.datefield .df-native { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }

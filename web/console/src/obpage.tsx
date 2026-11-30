@@ -2,6 +2,7 @@
 // 中 一天的值班簿 —— 手写的加上站点自己记的(报警、确认、关闭、机器人巡检、外部报警器、交班留言),按时间排。
 // 只追加:写错了点「更正」另写一条;原来那条划掉、写「已由 #n 更正」。「打印 / PDF」开站点出的能打印的那一页。
 // 设计 docs/1.1-5-值班簿-设计.md。
+import { DateField } from "./datefield";
 import { useEffect, useState } from "preact/hooks";
 import { api, ApiError } from "./api";
 import { hm } from "./data";
@@ -100,7 +101,7 @@ export function ObPage(props: { role: string; me?: string; now?: number }) {
             <p class="muted small">{t("obSub")}</p>
           </div>
           <div class="ob-tools">
-            <input type="date" name="day" aria-label={t("obDay")} value={day} max={today} onInput={(e) => e.currentTarget.value && setDay(e.currentTarget.value)} />
+            <DateField name="day" label={t("obDay")} value={day} max={today} onPick={setDay} />
             <div class="seg" role="group" aria-label={t("obShow")}>
               {(["all", "manual", "auto"] as Filter[]).map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)}>
