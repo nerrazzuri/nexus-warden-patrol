@@ -4,9 +4,9 @@ import { DateField } from "./datefield";
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api";
 import { t, type Key } from "./i18n";
-import { SubTabs } from "./shell";
+import { roleLabel, SubTabs } from "./shell";
 import { dateInput, dayRange } from "./recordings";
-import { AuditLine, mergeAudit, type AuditRow } from "./userspage";
+import { actorText, AuditLine, changeText, mergeAudit, rowActionText, rowTargetText, type AuditRow } from "./userspage";
 
 const PAGE = 200;
 /** 跟站点 audit.AUDIT_GROUPS 一一对应。 */
@@ -27,6 +27,24 @@ export function activityQuery(f: { from: string; to: string; actor: string; grou
   return q.toString();
 }
 
+const EXPORT_PAGE = 2000;
+const EXPORT_MAX = 20_000;
+
+/** 1.1-14 H7:活动日志导出(Excel 能开,带 BOM)。 */
+export function activityCsv(rows: AuditRow[]): string {
+  const q = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const head = [t("actColTime"), t("actColWho"), t("actColRole"), t("actColWhat"), t("actColTarget"), t("actColResult"), t("actColRaw")];
+  const lines = rows.map((r) => {
+    const d = new Date(r.at);
+    const result = r.status >= 400 ? t("auditRefused") : r.detail?.ack ? t("auditNotAccepted") : t("auditOk");
+    const what = [rowActionText(r), r.status < 400 ? changeText(r.detail, r.target) : ""].filter(Boolean).join(" · ");
+    const raw = [r.actor, r.action, r.target, String(r.status), JSON.stringify(r.detail ?? {})].join(" | ");
+    return [`${dateInput(r.at)} ${d.toTimeString().slice(0, 8)}`, actorText(r.actor), r.actor_role ? t(roleLabel(r.actor_role)) : "",
+      what, r.target ? rowTargetText(r) : "", result, raw].map(q).join(",");
+  });
+  return "\ufeff" + [head.map(q).join(","), ...lines].join("\r\n");
+}
+
 export function ActivityPage({ now, role = "admin" }: { now: number; role?: string }) {
   const today = dateInput(now);
   const [from, setFrom] = useState(today);
@@ -41,7 +59,7 @@ export function ActivityPage({ now, role = "admin" }: { now: number; role?: stri
   useEffect(() => {
     let live = true;
     api<{ accounts: { name: string }[] }>("GET", "/api/accounts")
-      .then((d) => { if (live) setPeople((d.accounts ?? []).map((a) => a.name).sort()); }).catch(() => {});
+      .then((d) => { if (live) setPeople((p) => [...new Set([...p, ...(d.accounts ?? []).map((a) => a.name)])].sort()); }).catch(() => {});
     return () => { live = false; };
   }, []);
   const [group, setGroup] = useState("");
@@ -55,11 +73,41 @@ export function ActivityPage({ now, role = "admin" }: { now: number; role?: stri
     let live = true;
     setGot(null);
     setFailed(false);
-    api<{ audit: AuditRow[]; total: number }>("GET", `/api/audit?${qs}&limit=${PAGE}&offset=${page * PAGE}`)
-      .then((d) => { if (live) setGot({ audit: d.audit ?? [], total: d.total ?? 0 }); })
+    api<{ audit: AuditRow[]; total: number; actors?: string[] }>("GET", `/api/audit?${qs}&limit=${PAGE}&offset=${page * PAGE}`)
+      .then((d) => {
+        if (!live) return;
+        setGot({ audit: d.audit ?? [], total: d.total ?? 0 });
+        // 经理没有账号列表的权限:用站点回的「这段时间出现过的人」
+        if (d.actors?.length) setPeople((p) => [...new Set([...p, ...d.actors!])].sort());
+      })
       .catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
   }, [qs, page]);
+  // 1.1-14 H7:导出的表用页面上的说法(时间、人、角色、做了什么、对象、结果),原始记录放最后一列;
+  // 站点一页最多 2000 条,一次最多导 2 万条
+  const [exporting, setExporting] = useState(false);
+  async function exportCsv(q: string) {
+    setExporting(true);
+    try {
+      const rows: AuditRow[] = [];
+      for (let off = 0; off < EXPORT_MAX; off += EXPORT_PAGE) {
+        const d = await api<{ audit: AuditRow[]; total: number }>("GET", `/api/audit?${q}&limit=${EXPORT_PAGE}&offset=${off}`);
+        rows.push(...(d.audit ?? []));
+        if (off + EXPORT_PAGE >= (d.total ?? 0)) break;
+      }
+      const blob = new Blob([activityCsv(rows)], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `activity-${from}${to !== from ? `-${to}` : ""}.csv`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setFailed(true);
+    } finally {
+      setExporting(false);
+    }
+  }
   return (
     // 第六期 S-log:页头一句话 + 报告 / 操作记录切换;一行筛选(起止、人、类别、导出);列表;底下翻页
     <section class="activity sp rp al">
@@ -77,7 +125,8 @@ export function ActivityPage({ now, role = "admin" }: { now: number; role?: stri
         <label class="rp-field"><span class="lbl">{t("alOperate")}</span><select value={group} onChange={(e) => setGroup(e.currentTarget.value)}>
           {GROUPS.map((g) => <option key={g.v} value={g.v}>{t(g.key)}</option>)}
         </select></label>
-        <span class="rp-acts">{qs != null && <a class="btn" href={`/api/audit?${qs}&format=csv`} download data-export="1">{t("actExport")}</a>}</span>
+        <span class="rp-acts">{qs != null && <button type="button" class="btn" data-export="1" disabled={exporting}
+          onClick={() => void exportCsv(qs)}>{t("actExport")}</button>}</span>
       </div>
       {qs == null && <p class="error small sp-pad">{t("actBadRange")}</p>}
       {failed && <p class="empty warn sp-pad" data-load-failed="1">{t("loadRetry")}</p>}

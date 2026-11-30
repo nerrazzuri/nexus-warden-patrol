@@ -445,13 +445,20 @@ export function mergeAudit(rows: AuditRow[]): AuditRow[] {
 }
 
 /** 活动记录的一行(用户页「他做过什么」、全站活动日志共用)。``who``:行里写上是谁做的。 */
+/** 1.1-14 H8:执行人只写账号名(``login:名字``、``apply:名字`` 去掉前缀);站点自己、接收口写「系统」。 */
+export function actorText(actor: string): string {
+  if (!actor || actor === "site" || actor.startsWith("site:") || actor.startsWith("source:")) return t("auditSystem");
+  if (actor.startsWith("login:bio:")) return t("auditBioLogin");
+  return actor.replace(/^(login|apply):/, "");
+}
+
 export function AuditLine({ r, who }: { r: AuditRow; who?: boolean }) {
   return (
     <li class={r.status >= 400 || r.detail?.ack ? "bad" : undefined} data-audit={r.id}
       title={r.status < 400 && r.detail?.err ? [r.detail.err, r.detail.err_name].filter(Boolean).join(" ") : undefined}>
       <time class="mono small">{day(r.at)} {hms(r.at)}</time>
       <div class="audit-body">
-      {who && <b class="audit-who">{r.actor.startsWith("site:") ? t("auditSystem") : r.actor.replace(/^login:/, "")}</b>}
+      {who && <b class="audit-who">{actorText(r.actor)}</b>}
       <span title={r.action}>{rowActionText(r)}</span>
       {r.status >= 400 ? <span class="tag bad" data-result="refused">{t("auditRefused")}</span>
         : r.detail?.ack ? <span class="tag bad" data-result="not-accepted">{t("auditNotAccepted")}</span>

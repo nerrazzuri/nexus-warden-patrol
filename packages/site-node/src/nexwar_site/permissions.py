@@ -39,7 +39,8 @@ ROLES: dict[str, frozenset[str]] = {
     "engineer": ALL - {MANAGE_ACCOUNTS},
     "guard": frozenset({VIEW, DISPATCH, PATROL, ABORT, HANDLE_ALERTS, TELEOP, REVIEW, ARM,
                         SET_MODE}),
-    "owner": frozenset({VIEW, ABORT, HANDLE_ALERTS, ARM, SET_MODE, PATROL, SCHEDULE}),
+    # 1.1-14 H4(用户 11-29「要，同意让经理都看」):经理看全站活动日志
+    "owner": frozenset({VIEW, ABORT, HANDLE_ALERTS, ARM, SET_MODE, PATROL, SCHEDULE, VIEW_AUDIT}),
     "viewer": frozenset({VIEW}),
 }
 

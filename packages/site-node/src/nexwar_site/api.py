@@ -944,9 +944,14 @@ class _Handler(TlsHandlerMixin):
                 self._need(user, MANAGE_ACCOUNTS)
                 return self._accounts(method, path, user)
             if method == "GET" and path == "/api/audit":
-                self._need(user, VIEW_AUDIT)
                 q = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
                 actor = (q.get("actor") or [None])[0]
+                # 1.1-14 H4:保安没有看全站的权限,只看自己做的那几条(不管问的是谁)
+                role = getattr(user, "role", "")
+                if not allowed(role, VIEW_AUDIT) and role == "guard":
+                    actor = str(user)
+                else:
+                    self._need(user, VIEW_AUDIT)
                 new = ("since", "until", "group", "offset", "limit", "format")
                 if not any(k in q for k in new):
                     return self._send_json(200, {"audit": self._audit_named(
