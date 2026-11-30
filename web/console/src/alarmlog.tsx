@@ -2,6 +2,7 @@
 // 左 筛选(时间:本班 / 今天 / 选日期;类型多选带数;状态 全部 / 未关闭 / 已关闭;机器人 / 摄像头;清除)+ 本班三个数;
 // 中 「本班 N 条报警」+ 导出表格 + 一张表(画面、时间、事件、位置、负责人、结果);右 选中那条(录像、经过、重新打开)。
 // 没关的「去处理」跳值班页那件事(处理在值班页做,不弹窗)。交班留言在旁边的「交班留言」标签。技术类不列。
+import { DayLinks, readDay, writeDay } from "./dayparam";
 import { useEffect, useState } from "preact/hooks";
 import { EventPanel, hasRecording, placeOf, type ToastAction } from "./alertdetail";
 import { alertHeadline, canHandleAlerts } from "./alertinfo";
@@ -87,8 +88,11 @@ export function AlarmLogPage(props: { now: number; role: string; me?: string }) 
   const [failed, setFailed] = useState(false);
   const [truncated, setTruncated] = useState(false);
   // P2-10:筛选条件记在这台浏览器上;种类能多选(一个都不选 = 全部)
-  const [scope, setScope] = useStored<Scope>("nexwar.alarms.scope", "shift", (v): v is Scope => v === "shift" || v === "today" || v === "date");
-  const [date, setDate] = useState(dateInput(props.now));
+  const [scopeStored, setScope] = useStored<Scope>("nexwar.alarms.scope", "shift", (v): v is Scope => v === "shift" || v === "today" || v === "date");
+  const [dayLinked, setDayLinked] = useState(() => readDay() != null);
+  const scope: Scope = dayLinked ? "date" : scopeStored;
+  // 1.1-14 H12:地址里带 ?day= 就直接看那天
+  const [date, setDate] = useState(() => readDay() ?? dateInput(props.now));
   const [kindList, setKinds] = useStored<Kind[]>("nexwar.alarms.kinds", [], (v): v is Kind[] => Array.isArray(v) && v.every((x) => KINDS.includes(x as Kind)));
   const kindSet = new Set(kindList);
   const [status, setStatus] = useStored<Status>("nexwar.alarms.status", "all", (v): v is Status => v === "all" || v === "open" || v === "closed");
@@ -124,6 +128,20 @@ export function AlarmLogPage(props: { now: number; role: string; me?: string }) 
       .catch(() => setDayFailed(true));
   };
   useEffect(() => { setPage(0); }, [scope, date, dayFilter]);
+  const shownDay = scope === "shift" ? null : scope === "today" ? dateInput(props.now) : date;
+  useEffect(() => { writeDay(scope === "date" ? date : null); }, [scope, date]);
+  // 1.1-14 H5:选了某天,写出那天的交班留言(从值班簿里拿),带「看那天的值班簿」
+  const [dayNotes, setDayNotes] = useState<{ day: string; notes: { at_ms: number; author: string; text: string }[] } | null>(null);
+  useEffect(() => {
+    if (!shownDay) return;
+    const r = dayRange(shownDay);
+    if (!r) return;
+    let live = true;
+    api<{ entries: { at_ms: number; author: string; text: string; source: string }[] }>("GET", `/api/ob?since=${r.since}&until=${r.until}`)
+      .then((d) => { if (live) setDayNotes({ day: shownDay, notes: (d.entries ?? []).filter((e) => e.source === "handover") }); })
+      .catch(() => { if (live) setDayNotes(null); });
+    return () => { live = false; };
+  }, [shownDay]);
   useEffect(() => { void pullDay(); }, [dayKey]);
   useEffect(() => {
     void pull();
@@ -180,7 +198,7 @@ export function AlarmLogPage(props: { now: number; role: string; me?: string }) 
       <aside class="ev-left" aria-label={t("evTime")}>
         <SubTabs page="alarms" role={props.role} rail />
         <label class="ev-f">{t("evTime")}
-          <select value={scope} data-scope="1" onChange={(e) => setScope(e.currentTarget.value as Scope)}>
+          <select value={scope} data-scope="1" onChange={(e) => { setDayLinked(false); setScope(e.currentTarget.value as Scope); }}>
             <option value="shift">{t("evShiftSince", { t: hm(shift) })}</option>
             <option value="today">{t("alToday")}</option>
             <option value="date">{t("alPickDate")}</option>
@@ -232,6 +250,7 @@ export function AlarmLogPage(props: { now: number; role: string; me?: string }) 
             <button type="button" class="btn sm" onClick={() => {
               const first = Math.min(...olderOpen.map((a) => a.first_ms));
               setStatus("open");
+              setDayLinked(false);
               if (first >= today.since) setScope("today"); else { setDate(dateInput(first)); setScope("date"); }
             }}>{t("alOlderShow")}</button>
           </p>
@@ -244,6 +263,14 @@ export function AlarmLogPage(props: { now: number; role: string; me?: string }) 
           </p>
         )}
         {sum && <DaySum s={sum} />}
+        {shownDay && dayNotes && dayNotes.day === shownDay && (
+          <div class="ev-daynotes small" data-day-notes={dayNotes.notes.length}>
+            <b>{t("alDayNotes")}</b>
+            {dayNotes.notes.length === 0 ? <span class="muted"> {t("alDayNotesNone")}</span>
+              : <ul class="plain">{dayNotes.notes.map((n) => <li key={n.at_ms}><span class="mono">{hm(n.at_ms)}</span> {n.author && <b>{byText(n.author)}</b>} {n.text}</li>)}</ul>}
+            {" "}<a href={`#/ob?day=${shownDay}`} data-day-book="1">{t("alDayBook")}</a>
+          </div>
+        )}
         {loaded == null && <p class={loadFailed ? "empty warn" : "empty"} data-load-failed={loadFailed ? "1" : undefined}>{t(loadFailed ? "loadRetry" : "loading")}</p>}
         {loaded != null && shown.length === 0 && <p class="empty">{t("alNone")}</p>}
         {shown.length > 0 && (
@@ -265,6 +292,7 @@ export function AlarmLogPage(props: { now: number; role: string; me?: string }) 
             </tbody>
           </table>
         )}
+        {shownDay && <DayLinks day={shownDay} here="alarms" role={props.role} />}
         {said && <p class="muted small" role="status">{said}
           {sayAct && <> <button type="button" class="btn sm" data-undo="1" onClick={() => { const r = sayAct.run; setSayAct(null); r(); }}>{sayAct.label}</button></>}</p>}
       </section>

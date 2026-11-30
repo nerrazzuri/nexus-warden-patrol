@@ -2832,3 +2832,8 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; }
 .ev-hours-axis { display: flex; justify-content: space-between; font-size: 11px; }
 .ev-fold td { background: var(--c-surface); }
 .ev-fold-n { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* 1.1-14 H5 / H12:那天的交班留言、同一天的其它记录 */
+.ev-daynotes { padding: 6px 0 10px; border-bottom: 1px solid var(--c-outline); margin-bottom: 8px; }
+.ev-daynotes ul { margin: 4px 0; }
+.day-links { margin-top: 12px; }

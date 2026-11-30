@@ -47,6 +47,10 @@ beforeEach(() => {
       }
       return Promise.resolve(json({ latest: note, recent: note ? [note] : [] }));
     }
+    if (url.startsWith("/api/ob?")) return Promise.resolve(json({ entries: [
+      { at_ms: at(8, 1), source: "handover", category: "handover", text: "北门的灯坏了", author: "wang", robot: "" },
+      { at_ms: at(9, 0), source: "manual", category: "other", text: "手写的", author: "wang", robot: "" },
+    ] }));
     if (url.startsWith("/api/duty-settings")) return Promise.resolve(duty ? json(duty) : json({}, 404));
     if (url.startsWith("/api/alerts?since=")) {
       // 按日期查(站点那边):只回那天的,带总数;记下来给翻页的测试看
@@ -115,6 +119,21 @@ describe("报警记录页", () => {
     await waitFor(() => expect(dayCalls.at(-1)).toContain("group=help"));
     await waitFor(() => expect(c.querySelector("h1")!.textContent).toContain("今天 1 条报警"));
     expect(c.querySelector('[data-kind="intrusion"]')!.parentElement!.textContent).toContain("· 3");
+  });
+
+  it("1.1-14 H5 H12:地址带 ?day= 直接看那天;写出那天的交班留言、带「看那天的值班簿」和同一天的别的记录", async () => {
+    location.hash = "#/alarms?day=2026-10-27";
+    alerts = [alert({ key: "x", first_ms: at(3, 0) })];
+    const { container: c } = page();
+    await waitFor(() => expect(c.querySelector("[data-day-notes]")).not.toBeNull());
+    expect((c.querySelector("select[data-scope]") as HTMLSelectElement).value).toBe("date");
+    const notes = c.querySelector("[data-day-notes]")!;
+    expect(notes.getAttribute("data-day-notes")).toBe("1");
+    expect(notes.textContent).toContain("北门的灯坏了");
+    expect(notes.textContent).not.toContain("手写的");
+    expect(c.querySelector("[data-day-book]")!.getAttribute("href")).toBe("#/ob?day=2026-10-27");
+    expect(c.querySelector('[data-day-link="patrols"]')!.getAttribute("href")).toBe("#/patrols?day=2026-10-27");
+    location.hash = "";
   });
 
   it("实测查出:站点给的「在哪」写在位置一栏", async () => {

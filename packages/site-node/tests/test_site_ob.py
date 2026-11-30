@@ -108,6 +108,28 @@ def test_一本里自动带上报警_确认_关_结论_交班留言_按时间排
     assert "POST /api/ob" in acts
 
 
+def test_1_1_14_H12_值班簿带关键操作_经理看全部_保安只看自己的_只读的不放(站点):
+    s = 站点
+    gina, vic = _登(s, "gina"), _登(s, "vic")
+    t0 = _now()
+    s.api.audit.record(actor="gina", action="POST /api/mode", target="visitor", status=200)
+    s.api.audit.record(actor="olga", action="POST /api/robots/A/abort", target="A", status=200)
+    s.api.audit.record(actor="olga", action="POST /api/robots/A/patrol", target="A", status=403)
+    s.api.audit.record(actor="site", action="arming.schedule", target="armed", status=200)
+    s.api.audit.record(actor="gina", action="POST /api/accounts", target="x", status=200)
+    rng = f"since={t0 - 1000}&until={_now() + 1000}&lang=zh"
+
+    def ops(tok):
+        code, d = s.req("GET", f"/api/ob?{rng}", token=tok)
+        assert code == 200, d
+        return [(e["author"], e["text"]) for e in d["entries"] if e["source"] == "ops"]
+    alice = _登(s, "alice")
+    want = [("gina", "切到临时撤防"), ("olga", "叫停 A 的任务"), ("", "时间表切到布防")]
+    assert ops(alice) == want, "拒了的(403)、改账号这类不放"
+    assert ops(gina) == [("gina", "切到临时撤防")]
+    assert ops(vic) == []
+
+
 def test_能打印的值班簿和事件报告(站点):
     s = 站点
     gina = _登(s, "gina")

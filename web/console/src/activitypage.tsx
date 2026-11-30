@@ -1,5 +1,6 @@
 // 全站活动日志(liang-d5 第 5 轮前):「11 月 5 日晚上谁撤的防、谁派的机器人」—— 按日期范围、人、操作类别
 // 在站点查,能翻页,能导出 CSV。原来只能在用户页按人看最近 200 条。
+import { DayLinks, readDay, writeDay } from "./dayparam";
 import { DateField } from "./datefield";
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api";
@@ -47,8 +48,10 @@ export function activityCsv(rows: AuditRow[]): string {
 
 export function ActivityPage({ now, role = "admin" }: { now: number; role?: string }) {
   const today = dateInput(now);
-  const [from, setFrom] = useState(today);
-  const [to, setTo] = useState(today);
+  // 1.1-14 H12:地址里带 ?day= 就看那天;起止是同一天时写回地址
+  const [from, setFrom] = useState(() => readDay() ?? today);
+  const [to, setTo] = useState(() => readDay() ?? today);
+  useEffect(() => { writeDay(from === to && from !== today ? from : null); }, [from, to]);
   // 外审 1 #11:从人员页「去操作记录看全部」带着 ?actor= 进来
   const [actor, setActor] = useState(() => new URLSearchParams((typeof location === "undefined" ? "" : location.hash).split("?")[1] ?? "").get("actor") ?? "");
   // 1.1-14 H1:原来是 onChange(打字时被受控值盖回去、打的字没了);现在边打边存草稿,停 0.4 秒才去查;
@@ -144,6 +147,7 @@ export function ActivityPage({ now, role = "admin" }: { now: number; role?: stri
           </p>
         </>
       )}
+      {from === to && <div class="sp-pad"><DayLinks day={from} here="admin/activity" role={role} /></div>}
     </section>
   );
 }

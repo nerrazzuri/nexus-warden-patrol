@@ -2,6 +2,7 @@
 // 中 一天的值班簿 —— 手写的加上站点自己记的(报警、确认、关闭、机器人巡检、外部报警器、交班留言),按时间排。
 // 只追加:写错了点「更正」另写一条;原来那条划掉、写「已由 #n 更正」。「打印 / PDF」开站点出的能打印的那一页。
 // 设计 docs/1.1-5-值班簿-设计.md。
+import { DayLinks, readDay, writeDay } from "./dayparam";
 import { DateField } from "./datefield";
 import { useEffect, useState } from "preact/hooks";
 import { api, ApiError } from "./api";
@@ -12,14 +13,14 @@ import { dateInput } from "./recordings";
 import { SubTabs } from "./shell";
 
 export interface ObEntry {
-  at_ms: number; source: "manual" | "alarm" | "patrol" | "external" | "handover"; category: string; text: string;
+  at_ms: number; source: "manual" | "alarm" | "patrol" | "external" | "handover" | "ops"; category: string; text: string;
   author: string; robot: string; id?: number; corrects?: number; corrected_by?: number; alert?: string;
 }
 export const OB_CATEGORIES = ["duty_on", "duty_off", "patrol", "incident", "visitor", "handover", "maintenance", "observation", "other"] as const;
 const CAT_KEY: Record<string, Key> = {
   duty_on: "obCatDutyOn", duty_off: "obCatDutyOff", patrol: "obCatPatrol", incident: "obCatIncident", visitor: "obCatVisitor",
   handover: "obCatHandover", maintenance: "obCatMaint", observation: "obCatObs", other: "obCatOther", alarm: "obCatAlarm",
-  external: "obCatExternal",
+  external: "obCatExternal", ops: "obCatOps",
 };
 type Filter = "all" | "manual" | "auto";
 
@@ -32,7 +33,9 @@ export function dayRange(day: string): { since: number; until: number } {
 
 export function ObPage(props: { role: string; me?: string; now?: number }) {
   const today = dateInput(props.now ?? Date.now());
-  const [day, setDay] = useState(today);
+  // 1.1-14 H12:地址里带 ?day= 就看那天;选了哪天写回地址
+  const [day, setDayRaw] = useState(() => readDay() ?? today);
+  const setDay = (d: string) => { setDayRaw(d); writeDay(d === today ? null : d); };
   const [rows, setRows] = useState<ObEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
@@ -137,6 +140,7 @@ export function ObPage(props: { role: string; me?: string; now?: number }) {
             </tbody>
           </table>
         )}
+        <DayLinks day={day} here="ob" role={props.role} />
       </section>
     </div>
   );

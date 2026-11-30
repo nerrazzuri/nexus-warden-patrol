@@ -45,13 +45,39 @@ _CAT = {
     "maintenance": ("Maintenance", "维修"), "observation": ("Observation", "观察"),
     "other": ("Other", "其他"), "alarm": ("Alarm", "报警"),
     "external": ("External alarm", "外部报警"),
+    "ops": ("Operation", "操作"),
 }
+_MODE = {"armed": ("Armed", "布防"), "home": ("Home (stay)", "留守"),
+         "visitor": ("Temporary disarm", "临时撤防"),
+         "disarmed": ("Disarmed", "撤防")}
+#: 1.1-14 H12:值班簿里放的关键操作(活动日志里挑):切布防、派机器人、叫停 / 急停、恢复。
+#: 报警的确认、关闭已经在「报警」那几行里,不重复。
+_OPS: tuple[tuple[str, tuple[str, str]], ...] = (
+    ("* /api/mode", ("Mode changed to {m}", "切到{m}")),
+    ("arming.schedule", ("Timetable switched to {m}", "时间表切到{m}")),
+    ("mode visitor_expired", ("Temporary disarm ended, back to {t}", "临时撤防到点,回到{t}")),
+    ("* /api/robots/stop-all", ("Emergency stop for all robots", "全部急停")),
+    ("* /api/robots/resume-all", ("Resumed all robots", "全部恢复")),
+    ("* /api/robots/*/patrol", ("Sent {r} on a patrol", "派 {r} 巡逻")),
+    ("* /api/routes/*/run", ("Started route {t}", "开跑路线 {t}")),
+    ("* /api/robots/*/goto", ("Sent {r} to a point", "派 {r} 去一个地方")),
+    ("* /api/robots/*/home/return", ("Sent {r} back to its origin", "让 {r} 回原点")),
+    ("* /api/robots/*/standby/return", ("Sent {r} to its standby point", "让 {r} 回待命点")),
+    ("* /api/robots/*/abort", ("Stopped {r}'s task", "叫停 {r} 的任务")),
+    ("* /api/robots/*/halt", ("Stopped {r}", "叫停 {r}")),
+    ("* /api/robots/*/resume", ("Resumed {r}", "恢复 {r}")),
+)
 _VERDICT = {"intruder": ("real intrusion", "确有入侵"), "false_alarm": ("false alarm", "误报"),
             "handled": ("handled", "已处理")}
 
 
 class ObError(ValueError):
     """写的不对(接口回 400)。"""
+
+
+def _glob(s: str, pat: str) -> bool:
+    from fnmatch import fnmatchcase
+    return fnmatchcase(s, pat)
 
 
 def _l(pair: tuple[str, str], lang: str) -> str:
@@ -122,9 +148,13 @@ class OccurrenceBook:
 
     # ------------------------------------------------------------ 一本
 
-    def book(self, since_ms: int, until_ms: int, *, lang: str = "en") -> dict[str, Any]:
+    def book(self, since_ms: int, until_ms: int, *, lang: str = "en",
+             ops: str | None = None) -> dict[str, Any]:
         """``[since, until)`` 的值班簿:手写的 + 自动的,按时间排。每条 ``{at_ms, source, category,
-        text, author, robot, id?, corrects?, corrected_by?, alert?}``。"""
+        text, author, robot, id?, corrects?, corrected_by?, alert?}``。
+
+        1.1-14 H12:``ops`` 给了就再放进活动日志里的关键操作(``_OPS``:切布防、派、叫停、恢复):
+        ``"*"`` 全部(能看活动日志的人),别的是账号名 —— 只放这个人做的(保安只看到自己的)。"""
         if not (isinstance(since_ms, int) and isinstance(until_ms, int)) or until_ms <= since_ms \
                 or until_ms - since_ms > 31 * 86_400_000:
             raise ObError("时间段不对(最长 31 天)")
@@ -148,6 +178,8 @@ class OccurrenceBook:
         items += self._alarms(w, lang)
         items += self._runs(w, lang)
         items += self._external(w, lang)
+        if ops is not None:
+            items += self._ops(w, lang, None if ops == "*" else ops)
         for r in self.db.query("SELECT * FROM shift_notes WHERE at_ms>=? AND at_ms<?", w):
             items.append({"at_ms": r["at_ms"], "source": "handover", "category": "handover",
                           "text": r["text"], "author": r["author"], "robot": ""})
@@ -192,6 +224,28 @@ class OccurrenceBook:
                         "text": (f"机器人巡检「{r['mission']}」:{res},{r['photos']} 张照片" if zh
                                  else f"Robot patrol '{r['mission']}': {res}, "
                                       f"{r['photos']} photos")})
+        return out
+
+    def _ops(self, w: tuple[int, int], lang: str, who: str | None) -> list[dict[str, Any]]:
+        where = "at>=? AND at<? AND status>=200 AND status<300 AND (" + \
+            " OR ".join("action GLOB ?" for _ in _OPS) + ")"
+        args: list[Any] = [*w, *(p for p, _ in _OPS)]
+        if who is not None:
+            where += " AND actor IN (?, ?)"
+            args += [who, f"login:{who}"]
+        out = []
+        for r in self.db.query(f"SELECT * FROM audit WHERE {where} ORDER BY at", tuple(args)):
+            text = next(t for p, t in _OPS if _glob(r["action"], p))
+            parts = r["action"].split("/")
+            robot = parts[3] if "/api/robots/" in r["action"] and len(parts) >= 5 else ""
+            if robot in ("stop-all", "resume-all"):
+                robot = ""
+            m = _l(_MODE.get(r["target"], (r["target"], r["target"])), lang)
+            actor = r["actor"]
+            author = "" if actor.startswith("site") else actor.removeprefix("login:")
+            out.append({"at_ms": r["at"], "source": "ops", "category": "ops", "robot": robot,
+                        "author": author,
+                        "text": _l(text, lang).format(m=m, r=robot, t=m if r["target"] else "")})
         return out
 
     def _external(self, w: tuple[int, int], lang: str) -> list[dict[str, Any]]:

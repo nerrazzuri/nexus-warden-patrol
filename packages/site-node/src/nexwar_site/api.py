@@ -1527,8 +1527,11 @@ class _Handler(TlsHandlerMixin):
         except (KeyError, ValueError) as exc:
             raise HttpError(400, "要 since、until(毫秒)") from exc
         lang = self._ob_lang(q)
+        # 1.1-14 H12:能看活动日志的人看到全部关键操作;保安只看到自己的;别的(只读)不放
+        role = getattr(user, "role", "")
+        ops = "*" if allowed(role, VIEW_AUDIT) else str(user) if role == "guard" else None
         try:
-            book = ob.book(since, until, lang=lang)
+            book = ob.book(since, until, lang=lang, ops=ops)
         except ObError as exc:
             raise HttpError(400, str(exc)) from exc
         if path == "/api/ob":

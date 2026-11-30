@@ -7,6 +7,7 @@ import type { AuditRow } from "./userspage";
 import { setFetch } from "./api";
 import { lang } from "./i18n";
 import { TodayPatrols } from "./todaypatrols";
+import { PatrolsPage } from "./patrolspage";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 let calls: string[] = [];
@@ -78,15 +79,32 @@ describe("全站活动日志", () => {
 });
 
 describe("往天的巡逻", () => {
-  it("选个日期去站点查那天;能回到今天", async () => {
+  it("1.1-14 H10:总览页不再是没字的日期框,是「看往天 ›」,跳到巡逻记录页的昨天", async () => {
+    location.hash = "#/duty";
     const { container: c } = render(<TodayPatrols />);
-    await waitFor(() => expect(c.querySelector<HTMLInputElement>("input[type=date]")!.value).toBe("2026-11-08"));
-    fireEvent.change(c.querySelector("input[type=date]")!, { target: { value: "2026-11-05" } });
-    await waitFor(() => expect(c.querySelectorAll(".today-row").length).toBe(1));
-    expect(calls).toContain("/api/patrols/day?date=2026-11-05");
-    expect(c.querySelector(".today-h")!.textContent).toContain("2026-11-05 的巡逻");
-    expect(c.querySelector(".today-row")!.textContent).toContain("gina");
-    fireEvent.click([...c.querySelectorAll("button")].find((b) => b.textContent === "今天")!);
-    await waitFor(() => expect(c.querySelector(".today-h")!.textContent).not.toContain("2026-11-05"));
+    await waitFor(() => expect(c.querySelector("[data-td-past]")).not.toBeNull());
+    expect(c.querySelector("input[type=date]")).toBeNull();
+    expect(c.querySelector("[data-td-past]")!.textContent).toBe("看往天 ›");
+    await waitFor(() => expect(calls).toContain("/api/patrols/today"));
+    await new Promise((r) => setTimeout(r, 20));
+    fireEvent.click(c.querySelector("[data-td-past]")!);
+    expect(location.hash).toBe("#/patrols?day=2026-11-07");
+  });
+
+  it("1.1-14 H10 H12:巡逻记录页带 ?day= 就按那天去站点查,下面能跳到同一天的别的记录", async () => {
+    location.hash = "#/patrols?day=2026-11-05";
+    const { container: c } = render(<PatrolsPage role="admin" robots={["A"]} />);
+    await waitFor(() => expect(calls.some((u) => u.startsWith("/api/runs?") && u.includes("&since=") && u.includes("&until="))).toBe(true));
+    expect((c.querySelector('[data-show="day"]') as HTMLInputElement).checked).toBe(true);
+    expect(c.querySelector<HTMLInputElement>('input[name="pt-day"]')!.value).toBe("2026-11-05");
+    const links = [...c.querySelectorAll<HTMLAnchorElement>("[data-day-link]")].map((a) => a.getAttribute("href"));
+    expect(links).toEqual(["#/alarms?day=2026-11-05", "#/ob?day=2026-11-05", "#/admin/activity?day=2026-11-05"]);
+  });
+
+  it("1.1-14 H12:保安没有操作记录的权限,同一天的链接里不列", async () => {
+    location.hash = "#/patrols?day=2026-11-05";
+    const { container: c } = render(<PatrolsPage role="guard" robots={["A"]} />);
+    await waitFor(() => expect(c.querySelector("[data-day-links]")).not.toBeNull());
+    expect(c.querySelector('[data-day-link="admin/activity"]')).toBeNull();
   });
 });
