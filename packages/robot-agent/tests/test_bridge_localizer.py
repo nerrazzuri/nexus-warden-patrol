@@ -813,8 +813,10 @@ async def test_卡住之后人再给一次位置_按新给的比():
     _稳(loc, 8.0, 0.0)
 
 
-async def test_走得远_里程自己也会偏_线按走过的路放宽():
+async def test_走得远_里程自己也会偏_线按走过的路放宽(monkeypatch):
     """丢定位期间走了 20 m:里程偏几米是正常的(线 = 3 m + 走过的路的两成);没走时差 5 m 不认。"""
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)          # 生产:没有离线核对,运行时停下来核
     c, link, loc = await _就绪()
     _稳(loc, 0.0, 0.0)
     loc.on_pose(_位姿(0.0, 0.0, jump=True))
@@ -824,6 +826,10 @@ async def test_走得远_里程自己也会偏_线按走过的路放宽():
     loc.on_pose(_位姿(20.0, 5.0, jump=True))
     for _ in range(SETTLE_FIXES):
         loc.on_pose(_位姿(20.0, 5.0))
+    # Phase 5:锚核对按走过的路放宽、接上了 —— 但这 20 m 没有绝对证据,绝对锚预算用完,先不信
+    assert "绝对锚预算用完" in loc.why_not(True)
+    assert loc.budget_pose() == (20.0, 5.0, 0.0)
+    assert loc.renew_absolute("停下点云核对:测试")         # 运行时停下来核过
     assert loc.ok(True), loc.why_not(True)
 
 
@@ -1442,3 +1448,53 @@ async def test_W70_定位器自己说丢了_重置照旧马上请():
     loc.on_state(State(seq=1, state="lost", reason="匹配在来回跳"))
     await loc.reset()
     assert [m for m in link.sent if isinstance(m, Relocalize)]
+
+
+# ------------------------------------------------------------ Phase 5:绝对锚预算(S06、设计 C1)
+
+
+async def test_S06_缓慢漂移_预算到点要绝对核对_漂出核对容差就不信_错位一刻也不被信(monkeypatch):
+    """定位器分数一直高、无跳变,横向 2 cm/s 慢慢漂(里程正常):跟里程的短窗口比看不出。绝对锚预算按
+    走过的路估偏差,到点要核;离线核对按真值(0.3 m 内算核过)。"""
+    from nexwar_agent import bridge_localizer as B
+    drift = [0.0]
+    monkeypatch.setattr(B, "OFFLINE_VERIFY",
+                        lambda pose: (abs(drift[0]) <= 0.3, f"真值模型:偏 {drift[0]:.2f} m"))
+    c, link, loc = await _就绪()
+    _稳(loc, 0.0, 0.0)
+    renewed, wrong_trust, untrusted_at = 0, 0.0, None
+    was = loc._abs
+    for i in range(1, 1201):                                # 0.5 m/s 走 60 s,第 10 s 起漂
+        c.t += 0.1
+        x = 0.05 * i
+        drift[0] = max(0.0, 0.02 * (i - 100) / 10.0)
+        loc.update((x, 0.0, 0.0), True)
+        loc.on_pose(_位姿(x, drift[0]))
+        if loc._abs != was:
+            renewed += 1
+        was = loc._abs
+        if loc.ok(True) and drift[0] > 0.5:
+            wrong_trust += 0.1
+        if untrusted_at is None and not loc.ok(True) and drift[0] > 0.3:
+            untrusted_at = c.t
+    assert renewed >= 1, "预算到点、偏得还不多:核过、接着信"
+    assert wrong_trust == 0.0, "错位(> 0.5 m)一刻也不被信"
+    assert untrusted_at is not None and "绝对锚预算用完" in loc.why_not(True)
+
+
+async def test_绝对锚预算_没有核对手段_用完就一直不信():
+    from nexwar_agent import bridge_localizer as B
+    c, link, loc = await _就绪()
+    _稳(loc, 0.0, 0.0)
+    B_off, B.OFFLINE_VERIFY = B.OFFLINE_VERIFY, None
+    try:
+        walked = B.ABS_BUDGET_M / B.ODOM_DRIFT_FRAC
+        for i in range(1, int(walked / 0.05) + 5):
+            c.t += 0.1
+            loc.update((0.05 * i, 0.0, 0.0), True)
+            loc.on_pose(_位姿(0.05 * i, 0.0))
+        assert "绝对锚预算用完" in loc.why_not(True)
+        assert loc.budget_pose() is not None
+        assert loc.renew_absolute("停下点云核对:测试") and loc.ok(True)
+    finally:
+        B.OFFLINE_VERIFY = B_off

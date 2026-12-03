@@ -543,3 +543,42 @@ def test_自动重定位修正量小的不计数_大的照算_工单11_02_18():
     assert not small_correction((0.5, 0.0, 0.0))
     assert not small_correction((0.0, 0.0, 0.3))
     assert not small_correction(None)
+
+
+# ------------------------------------------------------------ Phase 5:绝对锚预算(运行时停下来核)
+
+
+async def test_绝对锚预算_走远了停下点云核过接着走_核不过就停着不走(运行时核对, 台):
+    """走 15 m:预算(暂定:差 + 3%·路程 ≤ 0.3 m)约 10 m 用完 → 不信 → 引擎停车等 → 停稳后运行时拿
+    点云核当前位置(这里是测试替身)→ 核过重算预算 → 接着走完。核不过就一直停着。"""
+    t = 台
+    await t.连()
+    await t.rt._on_cmd(_goto(15.0, 0.0, "g1", t.c))
+    seen_budget, done = False, False
+    for _ in range(800):
+        await t.拍(1)
+        seen_budget |= bool(t.rt.parts.nav.anchor.budget_why())
+        if _事件(t.ears, "task_done") or _事件(t.ears, "task_failed"):
+            done = True
+            break
+    assert seen_budget, "走了 15 m:预算用完过"
+    assert t.rt.verifier.asked, "停下来请运行时核过"
+    assert done and _事件(t.ears, "task_done"), t.ears.by.get("event")
+    assert abs(t.dog.x - 15.0) < 0.3
+
+
+async def test_绝对锚预算_核不过就停着(运行时核对, 台):
+    from nexwar_agent.prior_verify import Verification
+    t = 台
+    await t.连()
+
+    async def 不过(pose):
+        return Verification(False, "测试:图上两处一样像")
+    t.rt.verifier.verify = 不过
+    await t.rt._on_cmd(_goto(15.0, 0.0, "g1", t.c))
+    a = t.rt.parts.nav.anchor
+    for _ in range(400):
+        await t.拍(1)
+    assert "绝对锚预算用完" in a.why_not(True)
+    assert t.dog.x < 11.0 and await t.dog.stopped(), "预算用完、核不过:停着,不接着走"
+    assert not _事件(t.ears, "task_done")
