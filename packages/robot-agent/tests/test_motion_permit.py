@@ -73,9 +73,9 @@ def _台(bounds=None):
     return c, a, arb, iss
 
 
-def _走(session=1, vx=0.5, origin="nav"):
-    return VelocityCommand(seq=1, ttl_ms=300, frame="base", vx=vx, vy=0.0, wz=0.0,
-                           origin=origin, session=session)
+def _走(session=1, vx=0.5, origin="nav", wz=0.0, lease=None, age=None):
+    return VelocityCommand(seq=1, ttl_ms=300, frame="base", vx=vx, vy=0.0, wz=wz,
+                           origin=origin, session=session, lease=lease, obs_age_ms=age)
 
 
 # ---------------------------------------------------------------- T22:未标定不签生产许可
@@ -122,13 +122,61 @@ def test_默认拒绝_没标来源的命令按导航算_不带会话不放():
     assert arb.check(_走(), M) == ("", "")
 
 
-def test_零速永远放行_遥控不要定位许可_跟人要():
+def test_零速永远放行_遥控核租约不要定位许可_跟人要许可():
     c, a, arb, iss = _台()
     assert arb.check(_走(vx=0.0), M) == ("", "")
-    assert arb.check(_走(origin="teleop", session=None), M) == ("", "")
-    assert arb.check(_走(origin="relative", session=None), M)[0] == "no_permit"
+    arb.teleop_check = lambda lease: "" if lease == "L1" else "租约对不上"
+    assert arb.check(_走(origin="teleop", session=None, lease="L1"), M) == ("", "")
+    assert arb.check(_走(origin="relative", age=100), M)[0] == "no_permit"
     iss.tick(True)
-    assert arb.check(_走(origin="relative", session=None), M) == ("", "")
+    assert arb.check(_走(origin="relative", age=100), M) == ("", "")
+
+
+# ---------------------------------------------------------------- P3-I1、P3-I2(Phase 5)
+
+
+def test_P3_I2_遥控冒充_没租约_租约不对_运行时没接_都拒():
+    c, a, arb, iss = _台()
+    assert arb.check(_走(origin="teleop", lease="L1"), M)[0] == "permit_lease", "默认:没接一律不认"
+    arb.teleop_check = lambda lease: "" if lease == "L1" else "租约对不上"
+    assert arb.check(_走(origin="teleop"), M)[0] == "permit_lease"
+    assert arb.check(_走(origin="teleop", lease="L2"), M)[0] == "permit_lease"
+    assert arb.check(_走(origin="teleop", lease="L1", vx=0.0), M) == ("", "")
+
+
+def test_P3_I2_跟人_不带会话_会话不对_观测旧了没报_都拒():
+    c, a, arb, iss = _台()
+    iss.tick(True)
+    assert arb.check(_走(origin="relative", session=None, age=100), M)[0] == "permit_session"
+    assert arb.check(_走(origin="relative", session=7, age=100), M)[0] == "permit_session"
+    assert arb.check(_走(origin="relative", age=None), M)[0] == "permit_obs"
+    assert arb.check(_走(origin="relative", age=mp.RELATIVE_OBS_MAX_MS + 1), M)[0] == "permit_obs"
+    assert arb.check(_走(origin="relative", age=mp.RELATIVE_OBS_MAX_MS), M) == ("", "")
+
+
+def test_P3_I1_许可上限必须是有限正数_转向超了拒_速度不是有限数拒():
+    c, a, arb, iss = _台()
+    for bad in (math.inf, math.nan, 0.0, -1.0):
+        with pytest.raises(ValueError):
+            Permit(kind="navigate", session=1, map_ref=M, seq=1, deadline=c.t + 0.4,
+                   max_speed_mps=bad, max_yaw_rate_rps=1.0)
+        with pytest.raises(ValueError):
+            Permit(kind="navigate", session=1, map_ref=M, seq=1, deadline=c.t + 0.4,
+                   max_speed_mps=1.0, max_yaw_rate_rps=bad)
+    iss.tick(True)
+    p = arb.permit
+    assert p is not None and math.isfinite(p.max_speed_mps) and math.isfinite(p.max_yaw_rate_rps)
+    assert arb.check(_走(wz=p.max_yaw_rate_rps * 1.1), M)[0] == "permit_turn"
+    assert arb.check(_走(wz=-p.max_yaw_rate_rps * 1.1), M)[0] == "permit_turn"
+    assert arb.check(_走(wz=p.max_yaw_rate_rps * 0.9), M) == ("", "")
+    assert arb.check(_走(vx=math.nan), M)[0] == "permit_value"
+    assert arb.check(_走(vx=0.0, wz=math.inf), M)[0] == "permit_value"
+
+
+def test_P3_I1_安全余量参数没标定_不签_原因列出缺哪几个(生产余量):
+    c, a, arb, iss = _台()
+    why = iss.tick(True)
+    assert "安全余量参数没标定" in why and "stop_latency_s" in why and arb.permit is None
 
 
 # ---------------------------------------------------------------- T10:过期、断流、地图不符
@@ -191,7 +239,7 @@ def test_T17_旧会话的命令积压_新会话不执行():
 def test_T17_I02_序号合法但在途延迟已过截止的许可_不收():
     c, a, arb, iss = _台()
     late = Permit(kind="navigate", session=1, map_ref=M, seq=99, deadline=c.t + 0.2,
-                  max_speed_mps=math.inf)
+                  max_speed_mps=1.0, max_yaw_rate_rps=1.0)
     c.t += 0.3                                          # 路上耽搁了 0.3 s
     assert "过期" in arb.accept(late) and arb.permit is None
 
@@ -199,7 +247,7 @@ def test_T17_I02_序号合法但在途延迟已过截止的许可_不收():
 def test_T17_I02_有效期取源端截止与本地收到加TTL的更早者_不能被延长():
     c, a, arb, iss = _台()
     p = Permit(kind="navigate", session=1, map_ref=M, seq=5, deadline=c.t + 10.0,
-               max_speed_mps=math.inf)
+               max_speed_mps=1.0, max_yaw_rate_rps=1.0)
     assert arb.accept(p) == ""
     c.t += PERMIT_TTL_S + 0.01
     assert arb.permit is None, "源端给 10 s 也只按本地收到 + TTL 算"
@@ -210,7 +258,7 @@ def test_T17_旧序号_重复_乱序的许可不收():
     iss.tick(True)
     n = iss._seq
     old = Permit(kind="navigate", session=1, map_ref=M, seq=n, deadline=c.t + 0.4,
-                 max_speed_mps=math.inf)
+                 max_speed_mps=1.0, max_yaw_rate_rps=1.0)
     assert "不比收过的" in arb.accept(old)
 
 
@@ -224,7 +272,7 @@ def test_I02_重启以后不认旧会话的许可():
     c = 钟()
     arb = MotionArbiter(c)                              # 重启:新仲裁器什么都没有
     p = Permit(kind="navigate", session=3, map_ref=M, seq=1, deadline=c.t + 0.4,
-               max_speed_mps=math.inf)
+               max_speed_mps=1.0, max_yaw_rate_rps=1.0)
     assert "不是仲裁器当前会话" in arb.accept(p)
     arb.switch(4)
     assert "不是仲裁器当前会话" in arb.accept(p)
@@ -242,7 +290,7 @@ def test_撤销直达_那个会话的许可再也不收_不等过期():
     code, why = arb.check(_走(), M)
     assert code == "permit_revoked" and "严重异常" in why
     p = Permit(kind="navigate", session=1, map_ref=M, seq=10 ** 6, deadline=c.t + 0.4,
-               max_speed_mps=math.inf)
+               max_speed_mps=1.0, max_yaw_rate_rps=1.0)
     assert arb.accept(p)
     with pytest.raises(ValueError):
         arb.switch(1)

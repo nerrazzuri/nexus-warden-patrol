@@ -147,6 +147,15 @@ class PersonView:
         r, b = min(got)
         return (b, r)
 
+    def target_age_s(self) -> float | None:
+        """此刻确认看到人、测到距离的相机里最新那一帧有多旧(秒);没有回 ``None``(定位实施 P3-I2:
+        跟人、保持距离的速度命令带上它,最终仲裁不按旧观测动)。"""
+        if self.present is not True:
+            return None
+        ages = [self._now() - c.last for k, c in self._cams.items()
+                if self._healthy(k) and c.sees() and c.nearest is not None]
+        return min(ages) if ages else None
+
     def bearing(self) -> float | None:
         """POC 11-06(竞品云台对准):此刻确认看到人的相机里最近那个人的方向(狗身系,朝前 0°、
         朝左为正);没测到距离的也算(取第一台确认的相机)。不是「有人」回 None。"""

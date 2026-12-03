@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from collections.abc import Callable
 from typing import Any
 
@@ -65,6 +66,9 @@ class TeleopTask(Task):
         self.lease_epoch = lease_epoch
         self.operator = operator
         self.gate = FrameGate(lease_epoch=lease_epoch)
+        #: 定位实施 Phase 5(P3-I2):这一次遥控会话的租约。速度命令带上它,最终仲裁核「当前任务就是这个
+        #: 遥控、还在跑」才免定位许可;别的任务拿不到它。
+        self.lease_token = secrets.token_hex(8)
         self._hal = hal
         self._now = now_ms
         self._video_live = video_live
@@ -288,7 +292,7 @@ class TeleopTask(Task):
             ttl = max(_MIN_TTL_MS, min(c[3], c[2] - now))
             got = await self._hal.set_velocity(VelocityCommand(
                 seq=self._vseq, ttl_ms=ttl, frame="base", vx=vx, vy=vy, wz=wz,
-                origin="teleop"))                       # 人开的:不要定位许可(Phase 3)
+                origin="teleop", lease=self.lease_token))  # 人开的:不要定位许可,核租约
             if got.rejected:
                 log.warning("遥控的速度被 HAL 拒了(%s)", got.reason)
             self._moving = not got.rejected

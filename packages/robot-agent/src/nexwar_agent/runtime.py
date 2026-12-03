@@ -267,6 +267,7 @@ class AgentRuntime:
         self.arbiter = MotionArbiter(monotonic or time.monotonic)
         self.permits = PermitIssuer(self._anchor_now, self.arbiter, monotonic or time.monotonic,
                                     bounds=motion_bounds, degraded_mps=LOC_DEGRADED_MPS)
+        self.arbiter.teleop_check = self._teleop_lease_why
         #: P3-I3:「仲裁 + 下发」与「撤销后叫停」排在同一把锁上 —— 已过仲裁、在途的那条命令落地之后
         #: 才发停车,停车永远是最后一条;锁住的这段里新命令照样过仲裁(撤销后一律拒)
         self._motion_lock: asyncio.Lock | None = None
@@ -787,7 +788,7 @@ class AgentRuntime:
                 task_id=cmd.task_id, req=parse_standoff(cmd.payload), hal=self.hal,
                 now_ms=self._mono_ms, target=self.person_view.target,
                 check=self._backoff_check, here=self._standoff_here, nogo=self._standoff_nogo,
-                priority=cmd.priority)
+                priority=cmd.priority, stamp=self._relative_stamp)
         assert self.parts is not None, "有 loaded_map 就一定装了引擎"
         if cmd.kind == "follow":
             from nexwar_agent.tasks.follow import FollowTask
@@ -801,7 +802,7 @@ class AgentRuntime:
                               events=self.events, now_ms=self._mono_ms, wall_ms=self._now,
                               targets=self.person_view.targets, here=self._standoff_here,
                               map_ref=self.loaded_map, priority=cmd.priority,
-                              hal=self.hal, backoff=backoff)
+                              hal=self.hal, backoff=backoff, stamp=self._relative_stamp)
         if cmd.kind == "patrol":
             from nexwar_agent.tasks.patrol import PatrolTask
             from nexwar_contract.mission import parse_mission
@@ -1400,12 +1401,33 @@ class AgentRuntime:
     def _anchor_now(self) -> Any:
         return self.parts.nav.anchor if self.parts is not None else None
 
+    def _teleop_lease_why(self, lease: str | None) -> str:
+        """P3-I2:遥控免许可只认当前任务就是那个遥控、还在跑、租约是它的。"""
+        import secrets
+
+        from nexwar_agent.tasks.teleop import TeleopTask
+        from nexwar_contract.messages import TaskState
+        cur = self.processor.current
+        if not isinstance(cur, TeleopTask) or cur.done or cur.state is not TaskState.RUNNING:
+            return "当前没有正在跑的遥控会话:标成遥控的命令不免许可"
+        if not isinstance(lease, str) or not secrets.compare_digest(lease, cur.lease_token):
+            return "遥控租约对不上(不是正在跑的那个遥控会话发的)"
+        return ""
+
+    def _relative_stamp(self) -> tuple[int | None, int | None]:
+        """P3-I2:跟人、保持距离发速度时带的(当前定位会话号, 按的观测有多旧 ms)。"""
+        a = self._anchor_now()
+        age = self.person_view.target_age_s()
+        return (getattr(a, "session", None),
+                None if age is None else max(0, int(round(age * 1000))))
+
     def _hook_anchor(self, a: Any) -> None:
         """定位源的两条通道接到仲裁器:会话作废 → 直接撤销;新会话 → 提交事务。已经有会话的(仿真按原样
         的里程锚定一装上就锚好了)当场补做提交事务。起飞前检查问得到「签不签得出许可」。"""
         if self.parts is not None:
             nav = self.parts.nav
             nav.permit_why = lambda: self.permits.why_not(bool(getattr(nav, "odom_ok", True)))
+            nav.permit_hold = self.permits.hold_why
         a.on_void = self._loc_revoke
         a.on_commit = self._loc_commit
         if getattr(a, "session", None) is not None and self.arbiter.session != a.session:
@@ -1439,10 +1461,34 @@ class AgentRuntime:
         """Phase 4:定位源的候选在等独立核对(人给的位置只当先验)→ 后台核一次;没核过隔
         :data:`~nexwar_agent.prior_verify.VERIFY_RETRY_S` 再核(换一份点云)。"""
         a = self._anchor_now()
-        want = getattr(a, "verify_want", None)
-        if want is None or self._running(self._verify_job) or self._mono() < self._verify_next:
+        if self._running(self._verify_job) or self._mono() < self._verify_next:
             return
-        self._verify_job = asyncio.get_running_loop().create_task(self._verify(a, want))
+        want = getattr(a, "verify_want", None)
+        if want is not None:
+            self._verify_job = asyncio.get_running_loop().create_task(self._verify(a, want))
+            return
+        bp = getattr(a, "budget_pose", None)
+        pose = bp() if callable(bp) else None
+        if pose is not None:
+            self._verify_job = asyncio.get_running_loop().create_task(self._renew(a, pose))
+
+    async def _renew(self, a: Any, pose: tuple[float, float, float]) -> None:
+        """Phase 5 绝对锚预算用完:机器人停下以后拿点云独立核一次当前位置,核过预算重算;没核过照旧
+        不信(引擎按丢定位等,等不回来叫人),隔一会儿再核。"""
+        from nexwar_agent.prior_verify import VERIFY_RETRY_S
+        try:
+            if not await self.hal.stopped():
+                self._verify_next = self._mono() + 0.5
+                return
+            v = await self.verifier.verify(pose)
+        except Exception:
+            log.exception("绝对锚预算:重新核对出错")
+            self._verify_next = self._mono() + VERIFY_RETRY_S
+            return
+        if v.ok and a.renew_absolute(f"停下点云核对:{v.why}"[:120]):
+            return
+        log.warning("绝对锚预算用完,重新核对没过:%s", v.why)
+        self._verify_next = self._mono() + VERIFY_RETRY_S
 
     async def _verify(self, a: Any, want: tuple[int, tuple[float, float, float]]) -> None:
         from nexwar_agent.prior_verify import VERIFY_RETRY_S

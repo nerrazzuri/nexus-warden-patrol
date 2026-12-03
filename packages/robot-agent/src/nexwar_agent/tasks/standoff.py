@@ -152,8 +152,11 @@ class StandoffTask(Task):
                  check: Callable[[float, float], Any],
                  here: Callable[[], tuple[float, float, float] | None],
                  nogo: Callable[[float, float, float], str],
-                 priority: int = 0) -> None:
+                 priority: int = 0,
+                 stamp: Callable[[], tuple[int | None, int | None]] | None = None) -> None:
         super().__init__(task_id=task_id, kind="standoff", priority=priority)
+        #: P3-I2:(当前定位会话, 观测有多旧 ms);没接 = 都不知道,最终仲裁拒(默认拒绝)。
+        self._stamp = stamp or (lambda: (None, None))
         self.req = req
         self._hal = hal
         self._now = now_ms
@@ -216,9 +219,10 @@ class StandoffTask(Task):
             return
         self._set("retreat", "")
         self._vseq += 1
+        session, age = self._stamp()
         got = await self._hal.set_velocity(VelocityCommand(
             seq=self._vseq, ttl_ms=CMD_TTL_MS, frame="base", vx=cmd[0], vy=0.0, wz=cmd[1],
-            origin="relative"))                         # 自主的:照样要运动许可(Phase 3)
+            origin="relative", session=session, obs_age_ms=age))  # 自主的:要许可、新鲜观测
         if got.rejected:
             log.warning("退的速度被 HAL 拒了(%s)", got.reason)
         self._moving = not got.rejected

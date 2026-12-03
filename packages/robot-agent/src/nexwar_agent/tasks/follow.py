@@ -73,9 +73,12 @@ class FollowTask(Task):
                  targets: Callable[[], list[tuple[float, float]]],
                  here: Callable[[], tuple[float, float, float] | None],
                  map_ref: tuple[str, str], priority: int = 80,
-                 hal: Any = None, backoff: Any = None) -> None:
+                 hal: Any = None, backoff: Any = None,
+                 stamp: Callable[[], tuple[int | None, int | None]] | None = None) -> None:
         super().__init__(task_id=task_id, kind="follow", priority=priority)
         self.req = req
+        #: P3-I2:往后退时带的(当前定位会话, 观测有多旧 ms);没接 = 最终仲裁拒。
+        self._stamp = stamp or (lambda: (None, None))
         self._parts = parts
         self._events = events
         self._mono = now_ms
@@ -330,9 +333,10 @@ class FollowTask(Task):
         from nexwar_contract.hal import VelocityCommand
         self._backing = "retreat"
         self._vseq += 1
+        session, age = self._stamp()
         got = await self._hal.set_velocity(VelocityCommand(
             seq=self._vseq, ttl_ms=BACK_CMD_TTL_MS, frame="base", vx=cmd[0], vy=0.0, wz=cmd[1],
-            origin="relative"))                         # 自主的:照样要运动许可(Phase 3)
+            origin="relative", session=session, obs_age_ms=age))  # 自主的:要许可、新鲜观测
         if getattr(got, "rejected", False):
             log.warning("跟人 %s:退的速度被 HAL 拒了(%s)", self.task_id, getattr(got, "reason", ""))
         return True

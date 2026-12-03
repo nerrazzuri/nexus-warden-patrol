@@ -68,3 +68,31 @@ def 运行时核对(monkeypatch):
     """只留运行时后台核那一路(测试替身一律核过):测运行时的接线。"""
     from nexwar_agent import bridge_localizer
     monkeypatch.setattr(bridge_localizer, "OFFLINE_VERIFY", None)
+
+
+# ------------------------------------------------------------ 定位实施 Phase 5:安全余量参数
+# 生产全部未标定(签不出许可)。测许可之上的行为时换成一份「已标定」的测试替身,上限给得宽(不改变原有
+# 行为);测余量本身的用例用 ``生产余量`` 换回生产那一份。
+
+def 测试用余量():
+    from nexwar_agent.safety_margin import PARAMS, MarginModel, Param
+    v = {"swept_half_width_m": 0.3, "heading_lever_m": 0.5, "map_error_m": 0.0,
+         "perception_error_m": 0.0, "stop_latency_s": 0.2, "brake_decel_mps2": 2.0,
+         "max_speed_mps": 3.0, "max_yaw_rate_rps": 3.0}
+    assert set(v) == set(PARAMS)
+    return MarginModel({k: Param(x, True, "测试替身") for k, x in v.items()})
+
+
+@pytest.fixture(autouse=True)
+def _测试余量(monkeypatch):
+    from nexwar_agent import safety_margin
+    monkeypatch.setattr(safety_margin, "PRODUCTION_MARGIN", 测试用余量())
+
+
+@pytest.fixture
+def 生产余量(monkeypatch):
+    from nexwar_agent import safety_margin
+    monkeypatch.setattr(safety_margin, "PRODUCTION_MARGIN",
+                        safety_margin.MarginModel({k: safety_margin.Param()
+                                                   for k in safety_margin.PARAMS}))
+
