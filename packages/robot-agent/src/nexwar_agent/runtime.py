@@ -1803,6 +1803,9 @@ class AgentRuntime:
         loc = self.parts.nav.anchor
         if auto and found is not None and isinstance(loc, BridgeLocalizer) \
                 and loc.agrees((o.x, o.y, o.yaw), pose):
+            # Phase 2b:图上没有另一处也很像的,当绝对位置证据(候选卡在「没有能核的锚」时用得上)
+            if not isinstance(found.get("rival"), dict):
+                loc.confirm_found(pose)
             return "same: 定位器此刻给的位置跟找到的一致,不打扰它"
         if auto and isinstance(loc, BridgeLocalizer) and (
                 self.loaded_map != m or loc.ok(bool(getattr(self.parts.nav, "odom_ok", True)))):

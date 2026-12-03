@@ -19,6 +19,15 @@ def _q(yaw):
     return mat_to_quat(((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0)))
 
 
+def _只有开头核的那一段(m, extra=0.0):
+    """Phase 2b:人给了初值,候选要稳够 ``confirm_s``(暂定)才提交。原来断言「可信占比 > x」,开头这
+    一段把占比压下去;改成更严的形状:不可信的只有开头这一段,且不长于核的时间(+ ``extra``)。"""
+    from nexwar_agent.bridge_localizer import PROVISIONAL_CANDIDATE
+    u = m["agent_untrusted"]
+    assert len(u) == 1 and u[0]["from_s"] == 0.0, u
+    assert u[0]["to_s"] <= PROVISIONAL_CANDIDATE.confirm_s + extra, u
+
+
 def _frames(n=300, *, jump_at=(), low_q=(), v=0.5):
     """10 Hz、沿 x 走;``jump_at`` 里的帧往 y 偏 3 m(跳);``low_q`` 里的帧质量低。"""
     out = []
@@ -41,27 +50,32 @@ def test_读_MOLA_的输出_位姿按时间戳配上质量与耗时(tmp_path):
 def test_好好跟住的一段_代理大多时间信_误差为零():
     fr = _frames()
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
-    view = replay.agent_view(msgs)
+    view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
     ref = [(f.stamp, f.p, f.q) for f in fr]
     m = replay.metrics(fr, msgs, view, FLAT, reference=ref)
     assert m["frames"] == 300 and m["rate_hz"] == 10.0 and m["jumps"] == 0
     assert m["proc_ms"]["p50"] == 40.0
-    assert m["agent_trusted_share"] > 0.95
-    assert m["error_m"]["all"]["max"] == 0.0 and m["error_m"]["trusted"]["n"] > 280
+    _只有开头核的那一段(m)
+    from nexwar_agent.bridge_localizer import PROVISIONAL_CANDIDATE
+    core = 300 - round(10 * PROVISIONAL_CANDIDATE.confirm_s) - 1    # 10 Hz,开头核的那几帧不算
+    assert m["error_m"]["all"]["max"] == 0.0 and m["error_m"]["trusted"]["n"] >= core
     assert m["localizer_states"].get("tracking", 0) > 0.95
 
 
 def test_来回跳的一段_定位器报丢_代理不信_时段与原因列出来():
     fr = _frames(jump_at={100, 102, 104})
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
-    view = replay.agent_view(msgs)
+    view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
     m = replay.metrics(fr, msgs, view, FLAT)
     assert m["jumps"] >= 3
     assert m["agent_trusted_share"] < 0.9
-    assert any("来回跳" in i["why"] for i in m["agent_untrusted"]), m["agent_untrusted"]
-    assert any(9.5 <= i["from_s"] <= 10.5 for i in m["agent_untrusted"])
+    # 原来原因是「来回跳」、之后又信。Phase 1 起一帧跳 3 m = 不可解释的物理跳变 → 锁存到人处理
+    # (回放里没人):从第一跳起一直不信,更严
+    late = [i for i in m["agent_untrusted"] if i["from_s"] > 5.0]
+    assert len(late) == 1 and "定位严重异常" in late[0]["why"], m["agent_untrusted"]
+    assert 9.5 <= late[0]["from_s"] <= 10.5 and late[0]["to_s"] >= 29.8
     md = replay.report_md("合成", m)
-    assert "代理判可信的时间占比" in md and "来回跳" in md
+    assert "代理判可信的时间占比" in md and "定位严重异常" in md
 
 
 def test_参考轨迹在别的系里_按时间对齐之后再算误差():
@@ -73,7 +87,7 @@ def test_参考轨迹在别的系里_按时间对齐之后再算误差():
         x, y = f.p[0], f.p[1]
         ref.append((f.stamp, (c * x - s * y + tx, s * x + c * y + ty, 0.0), _q(th)))
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
-    view = replay.agent_view(msgs)
+    view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
     raw = replay.metrics(fr, msgs, view, FLAT, reference=ref)
     assert raw["error_m"]["all"]["p50"] > 1.0, "不对齐:差得远"
     m = replay.metrics(fr, msgs, view, FLAT, reference=ref, reference_same_frame=False)
@@ -134,7 +148,7 @@ def test_标定子命令写出_frames_json(tmp_path):
 def test_可信时的误差只算代理信的那些帧():
     fr = _frames(jump_at={100, 102, 104})
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
-    view = replay.agent_view(msgs)
+    view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
     ref = [(f.stamp, (f.p[0], 0.0, 0.0), f.q) for f in fr]     # 参考:没跳的那条
     m = replay.metrics(fr, msgs, view, FLAT, reference=ref)
     assert m["error_m"]["all"]["max"] >= 2.9, "跳出去的那几帧差 3 m"
@@ -166,7 +180,7 @@ def test_参考在别的系里_只拿代理信的帧对齐_错的那一大段不
     ref = [(f.stamp, (c * 0.05 * i + tx, s * 0.05 * i + ty, 0.0), _q(th))
            for i, f in enumerate(fr)]
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
-    view = replay.agent_view(msgs)
+    view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
     m = replay.metrics(fr, msgs, view, FLAT, reference=ref, reference_same_frame=False)
     assert m["error_m"]["aligned_on"] == "trusted"
     assert m["error_m"]["trusted"]["max"] < 0.05, m["error_m"]
@@ -180,9 +194,9 @@ def test_重定位后第一帧离得远_回放里照样模拟再请一次_不一
         fr.append(replay.Frame(stamp=100.0 + 0.1 * i, p=(0.05 * i + off, 0.0, 0.0), q=_q(0.0),
                                quality=0.97, proc_s=0.0))
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
-    view = replay.agent_view(msgs)
+    view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
     m = replay.metrics(fr, msgs, view, FLAT)
-    assert m["agent_trusted_share"] > 0.8
+    _只有开头核的那一段(m, extra=0.5)                    # 开头 3 帧没对上:再请一次再核
 
 
 def _里程(fr):
@@ -197,7 +211,7 @@ def test_带里程回放_开头当人给了初值_代理信():
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
     view = replay.agent_view(msgs, odom=_里程(fr), init=(0.0, 0.0, 0.0))
     m = replay.metrics(fr, msgs, view, FLAT)
-    assert m["agent_trusted_share"] > 0.95, m["agent_untrusted"]
+    _只有开头核的那一段(m)
 
 
 def test_回放命令_带里程文件(tmp_path, capsys):
@@ -217,7 +231,7 @@ def test_回放命令_带里程文件(tmp_path, capsys):
                        "--init", "0,0,0", "--out", str(run), "--reuse",
                        "--odom-tum", str(odom)]) == 0
     m = json.loads((run / "metrics.json").read_text())
-    assert m["agent_trusted_share"] > 0.9, m["agent_untrusted"]
+    _只有开头核的那一段(m)
 
 
 def test_合并话题回放_机身系用前雷达系():
@@ -269,7 +283,7 @@ def test_W68_一直没对上_不信的时段算到录包结束_不只到最后�
     fr = [replay.Frame(stamp=100.0 + 0.1 * i, p=(0.05 * i + 3.0, 0.0, 0.0), q=_q(0.0),
                        quality=0.97, proc_s=0.0) for i in range(300)]
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
-    view = replay.agent_view(msgs)
+    view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
     m = replay.metrics(fr, msgs, view, FLAT)
     assert m["agent_trusted_share"] < 0.05
     assert m["agent_untrusted"][-1]["to_s"] == pytest.approx(29.9, abs=0.05)

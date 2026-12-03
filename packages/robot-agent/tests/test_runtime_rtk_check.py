@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 from test_relocalize import _遥测
-from test_runtime_localizer import 台子
+from test_runtime_localizer import _候选不等时间, 台子  # noqa: F401 - 夹具(autouse)跟着用
 
 from nexwar_contract.geo import GeoRef, enu_to_llh
 
@@ -34,6 +34,17 @@ class 假RTK:
                 "stale": False, "sats": 20, "stamp_ms": self.clock()}
 
 
+async def _慢慢偏(t, dx):
+    """定位器的错一点点攒出来(每拍 0.05 m,低于运动学 FATAL 的速度上限),之后稳稳地错 ``dx``。
+
+    Phase 1 之后,一帧里跳出 2 m(哪怕定位器自己标了 jump)= 不可解释的物理跳变 → 锁存,等人;这些用例
+    测的是 RTK 抓住「稳稳地错」的那一路,所以错要慢慢来。"""
+    n = round(abs(dx) / 0.05)
+    t.loc.drift_per_step = (0.05 if dx > 0 else -0.05, 0.0)
+    await t.拍(n)
+    t.loc.drift_per_step = (0.0, 0.0)
+
+
 @pytest.fixture
 async def 台(tmp_path):
     t = await 台子().起(tmp_path)
@@ -50,13 +61,15 @@ async def test_定位器稳定地错了两米_RTK抓住_不可信_按RTK重定�
     rtk = 假RTK(t.c)
     t.rt.rtk = rtk
     t.rt._rtk_check.on_map(GEO)
-    t.loc.jump(2.0, 0.0, flag=True)                      # 定位器报跳变、稳稳地错 2 m
+    await _慢慢偏(t, 2.0)                                  # 错一点点攒到 2 m,之后稳稳地错
     await t.拍(30)
-    assert "请重新设位置" in _遥测(t.ears).loc["reason"], "工单 27:跟最后可信的位置差 2 m,不认"
+    # 原来这里先断言「跟最后可信的位置差 2 m,代理自己就不认」(工单 27):那是一帧跳 2 m 的场景,
+    # Phase 1 起由严重异常锁存管(test_loc_fatal)。慢慢攒出来的错锚核对挡不住 —— 已登记的 S06
+    # (缓慢漂移,Phase 5 绝对锚预算)—— 这里只测 RTK 那一路
     o = await t.dog.odometry()
     rtk.at = (o.x, o.y)                                   # RTK 说的是真话
     await t.拍(40)
-    assert t.loc.relocs, "请定位器在 RTK 的位置重定位了"
+    assert t.loc.relocs[t.relocs0:], "请定位器在 RTK 的位置重定位了"
     r = t.loc.relocs[-1]
     assert (r.x, r.y) == pytest.approx((o.x, o.y), abs=0.1) and r.map_id == "m"
     await t.拍(60)                                        # 仿真定位器在初值附近对上了真实位置
@@ -71,13 +84,12 @@ async def test_定位器稳在四米外_跟锚对不上先不认_RTK照样能把
     rtk = 假RTK(t.c)
     t.rt.rtk = rtk
     t.rt._rtk_check.on_map(GEO)
-    t.loc.jump(4.0, 0.0, flag=True)
-    await t.拍(30)
-    assert "请重新设位置" in _遥测(t.ears).loc["reason"]
+    await _慢慢偏(t, 4.0)
+    await t.拍(30)                                        # (锚核对挡不住慢慢攒的错:S06,见上一条)
     o = await t.dog.odometry()
     rtk.at = (o.x, o.y)
     await t.拍(40)
-    assert t.loc.relocs, "请定位器在 RTK 的位置重定位了"
+    assert t.loc.relocs[t.relocs0:], "请定位器在 RTK 的位置重定位了"
     await t.拍(60)
     assert _遥测(t.ears).loc["reason"] == ""
 
@@ -89,7 +101,7 @@ async def test_RTK说不对的那几秒_遥测里说原因(台):
     t.rt.rtk = rtk
     t.rt._rtk_check.on_map(GEO)
     t.loc.refuse_reloc = "测试:先不让它对回来"
-    t.loc.jump(2.0, 0.0, flag=True)
+    await _慢慢偏(t, 2.0)
     await t.拍(30)
     o = await t.dog.odometry()
     rtk.at = (o.x, o.y)
@@ -107,12 +119,12 @@ async def test_RTK的解太旧_不拿来比(台):
     rtk = 假RTK(lambda: t.c.ms - 1000)
     t.rt.rtk = rtk
     t.rt._rtk_check.on_map(GEO)
-    t.loc.jump(2.0, 0.0, flag=True)
+    await _慢慢偏(t, 2.0)
     await t.拍(30)
     o = await t.dog.odometry()
     rtk.at = (o.x, o.y)
     await t.拍(40)
-    assert not t.loc.relocs, "太旧的 RTK 解不拿来比、不按它重定位"
+    assert not t.loc.relocs[t.relocs0:], "太旧的 RTK 解不拿来比、不按它重定位"
 
 
 async def test_没有配准_不核(台):
@@ -122,7 +134,7 @@ async def test_没有配准_不核(台):
     rtk.at = (100.0, 100.0)
     t.rt.rtk = rtk
     await t.拍(40)
-    assert _遥测(t.ears).loc["reason"] == "" and not t.loc.relocs
+    assert _遥测(t.ears).loc["reason"] == "" and not t.loc.relocs[t.relocs0:]
 
 
 async def test_换图_读新图的geo_json(tmp_path):
@@ -165,7 +177,7 @@ async def test_定位器正在重定位时不拿RTK比(台):
     o = await t.dog.odometry()
     rtk.at = (o.x + 4.0, o.y)
     await t.拍(40)
-    assert t.rt._rtk_check._flagged == "" and not t.loc.relocs
+    assert t.rt._rtk_check._flagged == "" and not t.loc.relocs[t.relocs0:]
 
 
 async def test_人给了位置_RTK的结论作废_一阵子不按RTK自动请(台):
@@ -177,7 +189,7 @@ async def test_人给了位置_RTK的结论作废_一阵子不按RTK自动请(�
     t.rt.rtk = rtk
     t.rt._rtk_check.on_map(GEO)
     t.loc.refuse_reloc = "测试:先不让它对回来"
-    t.loc.jump(2.0, 0.0, flag=True)
+    await _慢慢偏(t, 2.0)
     await t.拍(30)
     o = await t.dog.odometry()
     rtk.at = (o.x, o.y)

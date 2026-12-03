@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from test_globalloc import RES, _房间, _扫, 不对称
 from test_relocalize import _ack, _goto, _事件, _遥测
-from test_runtime_localizer import 台子
+from test_runtime_localizer import _候选不等时间, 台子  # noqa: F401 - 夹具(autouse)跟着用
 from test_runtime_maps import _cmd
 
 from nexwar_agent.globalloc import GlobalLoc
@@ -41,6 +41,21 @@ class 假视图:
     @property
     def odom(self):
         return [(0.0, self._here())] if self.dog is not None else []
+
+
+async def _慢慢偏到(t, dx, dy):
+    """定位器的错一点点攒出来(每拍不到 0.05 m,低于运动学 FATAL 的速度上限),之后稳稳地错。
+
+    Phase 1 之后,一帧里跳出几米 = 不可解释的物理跳变 → 锁存、等人;这些用例测的是点云套图抓住
+    「稳稳地错」的那一路(原来直接改 ``offset``,现在慢慢改)。
+
+    先等起步那次设位置之后的点云核对(后台线程)算完:不然它在偏的半路上核出「错了」,把按点云重定位的
+    次数先用掉。"""
+    await _拍到(t, lambda: not t.rt._running(t.rt._scan_job))
+    n = max(1, math.ceil(math.hypot(dx, dy) / 0.05))
+    t.loc.drift_per_step = (dx / n, dy / n)
+    await t.拍(n)
+    t.loc.drift_per_step = (0.0, 0.0)
 
 
 def _写图(d, occ):
@@ -98,14 +113,14 @@ async def test_命令_认不出_说原因_不请定位器(台):
     await t.rt._on_cmd(_cmd("relocalize", {"global": 1}, "r3", t.c))
     await t.拍(1)
     assert "global 只能是 true" in _ack(t.ears)["reason"]
-    assert t.loc.relocs == []
+    assert t.loc.relocs[t.relocs0:] == []
 
 
 async def test_定位器自信地锁错了_核出来_按对的那处重定位(台):
     t = 台
     await t.连()
     t.rt._conflict_next = math.inf      # 测的是稳下来后的点云核对(工单 10 的两处核对另有测试)
-    t.loc.offset = [-3.0, 2.0, 0.0]                      # 定位器报到 3.6 m 外,还说可信
+    await _慢慢偏到(t, -3.0, 2.0)                         # 定位器报到 3.6 m 外,还说可信
     await t.拍(15)
     await t.rt._scan_check(-math.inf)
     await t.拍(2)
@@ -120,7 +135,7 @@ async def test_定位器给的对_核了不动(台):
     await t.连()
     await t.rt._scan_check(-math.inf)
     await t.拍(2)
-    assert not _事件(t.ears, "loc_wrong_solution") and t.loc.relocs == []
+    assert not _事件(t.ears, "loc_wrong_solution") and t.loc.relocs[t.relocs0:] == []
     assert t.rt.parts.nav.anchor.scan_disagree == ""
 
 
@@ -133,12 +148,12 @@ async def test_锁错了又认不出对的那处_标不可信_等人设位置(�
     t.view.pts = _扫(occ, 5.0, 5.0, 0.3)
     await t.连()
     t.rt._conflict_next = math.inf      # 测的是全图也认不出那条路(工单 10 的两处核对另有测试)
-    t.loc.offset = [-2.0, -1.5, 0.0]
+    await _慢慢偏到(t, -2.0, -1.5)
     await t.拍(15)
     await t.rt._scan_check(-math.inf)
     await t.拍(2)
     anchor = t.rt.parts.nav.anchor
-    assert "请重新设位置" in anchor.scan_disagree and t.loc.relocs == []
+    assert "请重新设位置" in anchor.scan_disagree and t.loc.relocs[t.relocs0:] == []
     assert anchor.why_not(True) == anchor.scan_disagree
     assert _事件(t.ears, "loc_wrong_solution")[-1]["stuck"] is True
     await t.rt._on_cmd(_cmd("relocalize", {"x": 5.0, "y": 5.0, "yaw": 0.3}, "r1", t.c))
@@ -153,7 +168,9 @@ async def test_工单10_人给错了4米_定位器自己回对了_点云核出�
     t = 台
     t.loc.reloc_basin_m = 10.0                       # 仿真:给错了定位器也能自己回到真实位置
     await t.连()
-    await t.rt._on_cmd(_cmd("relocalize", {"x": TRUE[0] + 4.0, "y": TRUE[1], "yaw": TRUE[2]},
+    # 原来给错 4 m。Phase 1 起,收敛到离给的位置超过「核对线 + 暂定余量」(约 3.8 m)= 严重异常锁存、
+    # 等人重设(test_loc_fatal 管);这里测核对线以内的那一段(现场 10-28 是 3 m),给错 3.5 m
+    await t.rt._on_cmd(_cmd("relocalize", {"x": TRUE[0] + 3.5, "y": TRUE[1], "yaw": TRUE[2]},
                             "r1", t.c))
     anchor = t.rt.parts.nav.anchor
     said: list[str] = []
@@ -283,7 +300,7 @@ async def test_W68_定位器在出位置_跟找到的一致_不打扰它(台):
     await t.拍(120)
     t.loc.sigma_xy = 2.0                                  # 位置对、自己说偏差大:代理不信
     await t.拍(100)
-    assert t.loc.relocs == [] and not _事件(t.ears, "loc_not_found")
+    assert t.loc.relocs[t.relocs0:] == [] and not _事件(t.ears, "loc_not_found")
 
 
 async def test_W68_人刚设过位置_给它30秒对上_过了还不行再自己找(台):
@@ -305,7 +322,7 @@ async def test_W68_定位一直可信_不自动找(台):
     t = 台
     await t.连()
     await t.拍(500)
-    assert t.loc.relocs == [] and not _事件(t.ears, "loc_not_found")
+    assert t.loc.relocs[t.relocs0:] == [] and not _事件(t.ears, "loc_not_found")
 
 
 async def test_W68_手动设位置照样能用_自动找的结论作废(台):

@@ -15,6 +15,7 @@ import pytest
 
 from nexwar_agent.bridge_localizer import (
     PROVISIONAL,
+    PROVISIONAL_CANDIDATE,
     SETTLE_FIXES,
     BridgeLocalizer,
     LocalizerUnavailable,
@@ -26,6 +27,8 @@ from nexwar_contract.locbridge import Pose, Relocalize, Reply, State, encode, pa
 
 M = ("estate-1", "7")
 M2 = ("estate-1", "8")
+#: 候选从头稳到能提交要的帧数(0.1 s 一帧):SETTLE_FIXES 帧 + 暂定的 confirm_s(Phase 2b)
+N稳 = SETTLE_FIXES + 2 + round(PROVISIONAL_CANDIDATE.confirm_s / 0.1)
 
 
 class 钟:
@@ -100,9 +103,17 @@ class 台:
                               x=x, y=y, yaw=yaw, sigma_xy=sigma, sigma_yaw=0.02,
                               source="scan_match", jump=jump, reloc_id=reloc_id))
 
-    def 稳(self, x, y, yaw=0.0, n=SETTLE_FIXES + 1, **kw):
+    def 稳(self, x, y, yaw=0.0, n=N稳, **kw):
         for _ in range(n):
             self.帧(x, y, yaw, **kw)
+
+    async def 起步(self, x=0.0, y=0.0, yaw=0.0):
+        """连上、人在 (x, y, yaw) 设一次位置、稳够、提交会话(Phase 2b:没有锚不提交)。"""
+        await self.就绪()
+        req = await self.人给位置((x, y, yaw))
+        self.帧(x, y, yaw, jump=True, reloc_id=req)
+        self.稳(x, y, yaw)
+        assert self.ok(), self.why()
 
     def ok(self):
         return self.loc.ok(self.odometry)
@@ -137,8 +148,7 @@ def test_图的范围_从floor_yaml和pgm读(tmp_path):
 @ODO
 async def test_T02_同一连接里瞬间跳了_锁存_之后连续小σ的帧也不解(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     assert t.ok(), t.why()
     t.帧(3.0, 0.0)                                      # 0.1 s 跳 3 m
     assert not t.ok() and "已锁存" in t.why() and "门槛暂定" in t.why()
@@ -152,8 +162,7 @@ async def test_T02_同一连接里瞬间跳了_锁存_之后连续小σ的帧也
 async def test_T02_跳变那一帧自己标了jump_也锁存(tmp_path, odometry):
     """定位器自己说「跳了」不等于合法:不是重定位提交的那一帧,就按物理跳变算。"""
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(5.0, 0.0, jump=True)
     t.稳(5.0, 0.0, n=50)
     assert not t.ok() and "已锁存" in t.why()
@@ -162,8 +171,7 @@ async def test_T02_跳变那一帧自己标了jump_也锁存(tmp_path, odometry)
 @ODO
 async def test_只转了朝向_瞬间转了大半圈_锁存(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(0.0, 0.0, 2.5)
     t.稳(0.0, 0.0, 2.5, n=50)
     assert not t.ok() and "朝向" in t.why()
@@ -172,8 +180,7 @@ async def test_只转了朝向_瞬间转了大半圈_锁存(tmp_path, odometry):
 @ODO
 async def test_越出地图范围_锁存_回到图里也不解(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(4.0, 0.0)
+    await t.起步(4.0, 0.0)
     for x in (4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5):
         t.帧(x, 0.0, dt=1.0)                            # 慢慢走(不算跳),走出图外 5 m
     assert not t.ok() and "越出地图范围" in t.why()
@@ -184,8 +191,7 @@ async def test_越出地图范围_锁存_回到图里也不解(tmp_path, odometr
 @ODO
 async def test_没有图的范围_越界不判_跳变照判(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry, map_dir=False)
-    await t.就绪()
-    t.稳(400.0, 0.0)
+    await t.起步(400.0, 0.0)
     assert t.ok(), t.why()
     t.帧(450.0, 0.0)
     assert not t.ok()
@@ -195,8 +201,7 @@ async def test_没有图的范围_越界不判_跳变照判(tmp_path, odometry):
 async def test_正常的重新匹配修正_定位器标了jump_0点66米_不算FATAL(tmp_path, odometry):
     """实测正常的修正 0.5–0.67 m(定位器自己报 jump):走原来的稳定期,不锁存。"""
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(0.66, 0.0, jump=True)
     assert "已锁存" not in t.why()
 
@@ -204,8 +209,7 @@ async def test_正常的重新匹配修正_定位器标了jump_0点66米_不算F
 @ODO
 async def test_正常走路_1米每秒_不锁存(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(-4.0, 0.0)
+    await t.起步(-4.0, 0.0)
     for i in range(1, 60):
         if odometry:
             t.odom = (0.1 * i, 0.0, 0.0)
@@ -216,8 +220,7 @@ async def test_正常走路_1米每秒_不锁存(tmp_path, odometry):
 @ODO
 async def test_时间戳往回拨_不因此放过跳变(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(4.0, 0.0, stamp=1)                            # 钟拨回去了,同一时刻跳 4 m
     assert not t.ok() and "已锁存" in t.why()
 
@@ -228,8 +231,7 @@ async def test_时间戳往回拨_不因此放过跳变(tmp_path, odometry):
 @ODO
 async def test_锁存_断开重连不解(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(3.0, 0.0)
     t.loc.on_disconnect()
     t.loc.on_connect()
@@ -241,8 +243,7 @@ async def test_锁存_断开重连不解(tmp_path, odometry):
 @ODO
 async def test_锁存_代理重启_同一次开机同一张图_读回来照样锁(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry, keep=True)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(3.0, 0.0)
     assert "已锁存" in t.why()
     t.loc = t._new("b1")                                # 代理重启
@@ -254,8 +255,7 @@ async def test_锁存_代理重启_同一次开机同一张图_读回来照样�
 @ODO
 async def test_锁存_换了一次开机_不读回(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry, keep=True)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(3.0, 0.0)
     t.loc = t._new("b2")
     await t.就绪()
@@ -265,8 +265,7 @@ async def test_锁存_换了一次开机_不读回(tmp_path, odometry):
 @ODO
 async def test_锁存_换图作废旧的那一轮(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry, keep=True)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(3.0, 0.0)
     t.loc.on_map(M2, t.dir)
     assert "已锁存" not in t.why()
@@ -279,8 +278,7 @@ async def test_锁存_换图作废旧的那一轮(tmp_path, odometry):
 @ODO
 async def test_人给的位置在8米外_重定位提交那一帧不算跳变_收敛后可信(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(-4.0, 0.0)
+    await t.起步(-4.0, 0.0)
     req = await t.人给位置((4.0, 0.0, 0.0))
     t.帧(4.0, 0.0, jump=True, reloc_id=req)
     t.帧(4.3, 0.1)                                      # 收敛期里挪一点
@@ -291,8 +289,7 @@ async def test_人给的位置在8米外_重定位提交那一帧不算跳变_�
 @ODO
 async def test_锁存之后_人给位置_新一轮核过稳下来_取代锁存(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry, keep=True)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(3.0, 0.0)
     assert "已锁存" in t.why()
     req = await t.人给位置((0.0, 0.0, 0.0))
@@ -306,8 +303,7 @@ async def test_锁存之后_人给位置_新一轮核过稳下来_取代锁存(t
 @ODO
 async def test_锁存之后_人给位置_收敛期跑到给的地方很远_再锁(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(3.0, 0.0)
     req = await t.人给位置((0.0, 0.0, 0.0))
     t.帧(0.0, 0.0, jump=True, reloc_id=req)
@@ -320,8 +316,7 @@ async def test_锁存之后_人给位置_收敛期跑到给的地方很远_再�
 @ODO
 async def test_锁存时_普通帧不算新一轮_重定位没回帧之前一直锁(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.帧(3.0, 0.0)
     await t.人给位置((0.0, 0.0, 0.0))
     t.稳(0.0, 0.0, n=50)                                # 没带这次重定位的请求号
@@ -422,15 +417,14 @@ async def test_现场_没有已提交的一轮_连上就发散_不认_锁存(tmp
     assert latched_at is not None and latched_at <= 1.5, latched_at
     t.稳(31.0, 7.5, n=50)                               # 之后连续稳在哪儿都不解
     assert not t.ok() and "已锁存" in t.why()
-    if odometry:
-        assert not seen_ok, "有里程:原地不动、输出在跑,交叉校验一帧也不该认"
+    # 有里程:交叉校验拦;没里程:没有能核绝对位置的锚,候选不提交(Phase 2b)
+    assert not seen_ok
 
 
 @ODO
 async def test_现场_原来可信_定位器重启_重连后发散_不认_锁存(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(-0.5, 0.1)
+    await t.起步(-0.5, 0.1)
     assert t.ok()
     t.loc.on_disconnect()                               # 定位器重启
     t.c.t += 19.0
@@ -444,8 +438,8 @@ async def test_现场_原来可信_定位器重启_重连后发散_不认_锁存
         if latched_at is not None:
             assert not t.ok()
     assert latched_at is not None and latched_at <= 1.5 and "已锁存" in t.why()
-    if odometry:
-        assert not seen_ok
+    # 有里程:交叉校验拦;没里程:锁存(≤1.5 s)早于候选能提交(暂定 2 s,Phase 2b)
+    assert not seen_ok
 
 
 @ODO
@@ -465,8 +459,8 @@ async def test_现场_人给位置之后_新一轮还没核过就发散_不认_�
         if latched_at is not None:
             assert not t.ok()
     assert latched_at is not None and "已锁存" in t.why()
-    if odometry:
-        assert not seen_ok
+    # 有里程:交叉校验拦;没里程:锁存(≤1.5 s)早于候选能提交(暂定 2 s,Phase 2b)
+    assert not seen_ok
 
 
 # ---------------------------------------------------------------- 非有限数
@@ -475,8 +469,7 @@ async def test_现场_人给位置之后_新一轮还没核过就发散_不认_�
 @ODO
 async def test_定位器报严重异常_锁存(tmp_path, odometry):
     t = 台(tmp_path, odometry=odometry)
-    await t.就绪()
-    t.稳(0.0, 0.0)
+    await t.起步(0.0, 0.0)
     t.loc.on_state(State(seq=99, state="lost", reason="x", fatal="定位引擎输出非有限数"))
     t.loc.on_state(State(seq=100, state="tracking"))
     t.稳(0.0, 0.0, n=50)
@@ -548,10 +541,8 @@ async def test_桥断着也能锁(tmp_path):
     await asyncio.sleep(0)
 
 
-@pytest.mark.xfail(strict=True, reason="Phase 2(T05/T16):重启 / 新一轮在核过之前一律不可信 —— "
-                   "没里程时,现场发散的头 0.5–1 s 看着像正常走路(<2 m/s),"
-                   "Phase 1 的运动学门槛拦不住")
 async def test_现场_没里程_锁存之前也一帧都不认(tmp_path):
+    """Phase 1 时登记为 xfail(strict);Phase 2b 关闭:没有能核绝对位置的锚,候选不提交。"""
     t = 台(tmp_path, odometry=False)
     await t.就绪()
     seen_ok = False

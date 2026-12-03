@@ -66,6 +66,10 @@
 就不开新会话)。代理起来、定位器断开重连、定位器报初始化或丢了(引擎重启)、人或自动重新设位置、换图、
 严重异常锁存 —— 当前会话一律作废,之后的帧当**候选**从头稳、按锚核,核过才提交新会话;作废到提交之间
 一律不可信(普通导航不许走)。已作废的重定位请求迟到的那一帧(带旧请求号)直接丢掉,不进任何状态。
+候选提交(§5 的一部分,:class:`CandidateRules`):帧数和时间一起卡;还要**绝对位置证据** —— 按锚、
+带里程核过(锚是同一段里程里可信过的位置 = 接着已验证的会话;锚是给的位置 = 先验,Phase 4 换成有界
+搜索 + 独立验证)。只有里程一致(相对运动)不算(T01):代理手里没有锚就不提交,要人给位置。代理重启前
+有未解决的严重异常 → 只有人给的位置能开新一轮(§4.4)。
 
 **锚记在盘上**(给了 ``keep``):代理重启以后锚还在 —— 重启前最后可信的位置(或人刚给的)连同那一刻的
 里程(运控自己的里程,代理重启不归零)。只拿来**核**,从不当成可信的位置用;同一次开机(``boot_id``)、
@@ -146,6 +150,9 @@ GIVEN = "given"
 #: 锚是从最后可信的位置按里程推过来的(引擎重置时的自动重定位):朝向也准,
 #: 按 :data:`ANCHOR_TRUSTED_M` 核。
 TRUSTED = "trusted"
+#: 锚的来源:自动找位置(全图套墙那一层,W41/W68)找到、跟定位器此刻给的一致、图上没有另一处也很像
+#: (Phase 2b:算绝对位置证据「搜索」;Phase 4 换成有界候选搜索 + 独立验证)。
+FOUND = "found"
 #: 「比平常晚到多少」按近这么久里最小的「收到时刻 − 时间戳」算(秒)。
 LAG_WINDOW_S = 10.0
 #: 配里程:离那一刻最近的里程样本差过这么多就配不上(秒)。
@@ -194,6 +201,18 @@ class Kinematics:
     calibrated: bool = False
 
 
+@dataclass(frozen=True)
+class CandidateRules:
+    """候选提交的规矩(V0.2.1 §5)。``calibrated`` 为假 = 暂定(开发 / 合成测试)。"""
+    confirm_s: float              # 候选从头稳起,至少过这么久(帧数另按 SETTLE_FIXES)
+    absolute: bool = True         # 要绝对位置证据;**只有分层的单元测试**关掉(只测锚那一层)
+    calibrated: bool = False
+
+
+#: 暂定(**未标定**):2 s。现场 12-03 的发散 1.1–1.5 s 锁存,在这之前提交不了。
+PROVISIONAL_CANDIDATE = CandidateRules(confirm_s=2.0)
+
+
 #: 暂定能力档案(**未标定**,不能当生产门槛;评审 12-03)。0.1 s 内允许 0.95 m:实测正常的重新匹配
 #: 修正(0.5–0.67 m,定位器自己报 ``jump``)不算,1 m 的瞬间跳变(10 m/s)算 FATAL。
 PROVISIONAL = Kinematics(max_speed_mps=1.5, max_yaw_rate=2.0, margin=1.0, allow_m=0.8,
@@ -238,6 +257,10 @@ class SessionCounter:
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 self._broken = f"会话编号文件读不懂({exc})"
                 log.error("%s:不开新会话,要人处理 %s", self._broken, path)
+
+    @property
+    def broken(self) -> str:
+        return self._broken
 
     def allocate(self) -> int:
         if self._broken:
@@ -310,7 +333,8 @@ class BridgeLocalizer:
 
     def __init__(self, *, monotonic: Callable[[], float], keep: Path | str | None = None,
                  boot_id: str | None = None, odometry: bool = True,
-                 kinematics: Kinematics = PROVISIONAL) -> None:
+                 kinematics: Kinematics = PROVISIONAL,
+                 candidate: CandidateRules | None = None) -> None:
         """``keep``:锚记在这个文件里(重启读回,只拿来核;``None`` = 不记)。``monotonic`` 要是整台机器
         同一个钟(``time.monotonic``:开机以来,代理重启不归零)—— 记下的锚按它算放了多久。``boot_id``:
         这一次开机的号(默认读 :data:`BOOT_ID_FILE`;读不到就不记)。``odometry`` 为假 = 根本没有里程
@@ -415,6 +439,10 @@ class BridgeLocalizer:
                             if self._keep is not None else None)
         self._fatal_kept: tuple[tuple[str, str], str] | None = self._load_fatal()
         #: 已提交的定位会话编号(``None`` = 没有:只有候选在核,一律不可信)与作废的原因。
+        self.rules = candidate if candidate is not None else PROVISIONAL_CANDIDATE
+        self._cand_at = 0.0                              # 这一轮候选从哪一刻稳起
+        self._alloc_err = ""                             # 上次会话编号写盘没成的原因
+        self._fatal_restart = False                      # 锁存是代理重启前留下的(只认人给的位置)
         self._session: int | None = None
         self._void_why = "代理刚起来,定位会话还未核过"
         self._sessions = SessionCounter(self._keep.with_name(self._keep.name + ".session")
@@ -506,6 +534,11 @@ class BridgeLocalizer:
             assert self._reloc is not None
             human = self._reloc[1]
             if self._fatal:
+                if self._fatal_restart and not human:
+                    # 代理重启前留下的锁存:只认人给的位置(§4.4),自动的这次不开新一轮
+                    log.warning("锁存是代理重启前留下的:自动重定位不算新一轮,等人给位置")
+                    self._reloc = None
+                    return
                 self._candidate = self._reloc[0]     # 锁着时的新一轮:稳下来才取代
             self._reloc = None
             self._jumped(new, "定位器按人给的位置重定位了,等它稳下来" if human
@@ -527,12 +560,18 @@ class BridgeLocalizer:
             return
         self._win.append(new)
         if self._settle > 0:
+            if self._session is None and not self._quality_ok(new):
+                self._cand_at = new.at               # 候选:质量不够的帧打断「持续」,时间从头算
             if self._settle == 1:
                 was, self._off_why = self._off_why, self._off_anchor(new)
                 if self._off_why:
                     if not was:
                         log.warning("%s", self._off_why)
                     return                           # 稳住了但对不上:不认,下一帧再比
+                wait = self._commit_wait(new)
+                if wait:
+                    self._settle_why = wait
+                    return                           # 候选还不能提交:下一帧再看
             self._settle -= 1
             if self._settle == 0:
                 self._settled(new)
@@ -588,10 +627,12 @@ class BridgeLocalizer:
             self.find_note = ""
             self.unconfirmed, self.rival = "", None
             self._fatal, self._candidate = "", None      # 换图:旧的那一轮作废
+            self._fatal_restart = False
             self._void("换了图,定位会话作废")
             fk, self._fatal_kept = self._fatal_kept, None
             if fk is not None and map_ref is not None and fk[0] == map_ref:
                 self._fatal = f"代理重启前{fk[1]}"
+                self._fatal_restart = True
                 log.error("读回代理重启前未解决的定位严重异常:%s", fk[1])
             else:
                 self._save_fatal()
@@ -1124,6 +1165,64 @@ class BridgeLocalizer:
         """已提交的定位会话编号;``None`` = 没有(只有候选在核,一律不可信)。"""
         return self._session
 
+    def _commit_wait(self, new: _Fix) -> str:
+        """候选(没有已提交的会话)稳住、按锚核过之后,还差什么才能提交;差不了回空串。会话里的复核、
+        还在等重定位那一帧的不归这里管(那时本来就不提交)。"""
+        if self._session is not None or self._reloc is not None:
+            return ""
+        if self._sessions.broken:
+            return f"定位会话编号写不进盘,不开新会话:{self._sessions.broken}"
+        r = self.rules
+        tag = "" if r.calibrated else "(门槛暂定)"
+        if not self._quality_ok(new):
+            if self._state in ("initializing", "lost"):
+                return f"定位器说{self._state}:候选不提交"
+            return f"定位偏差可能到 {new.sigma_xy:.1f} m:候选不提交"
+        left = r.confirm_s - (new.at - self._cand_at)
+        if left > 0:
+            return f"候选位置在核:还要稳 {left:.1f} 秒{tag}"
+        if r.absolute and not self._evidence(new):
+            return ("代理手里没有能核绝对位置的锚(刚起来、或没可信过;只有里程一致不算):"
+                    "请重新设位置")
+        return ""
+
+    def _quality_ok(self, f: _Fix) -> bool:
+        """候选那一帧的质量(§5 第 2 条):σ 在线内、定位器没说丢。RTK / 点云套图说不对不在这儿卡 ——
+        提交以后 ``why_not`` 照样因它们不可信;在这儿卡的话,它们要等候选核完才核,互相等死。"""
+        return f.sigma_xy <= SIGMA_LOST_M and self._state not in ("initializing", "lost")
+
+    def _evidence(self, new: _Fix) -> str:
+        """这一轮候选有没有绝对位置证据(已按 ``_off_anchor`` 核过之后调):接着已验证会话的锚
+        (``continuation``)、给的位置(``prior``,暂收,Phase 4 换);没有回空串。"""
+        a = self._anchor
+        if a is None:
+            return ""
+        if a.source == GIVEN:
+            return "prior"
+        if a.source == FOUND:
+            return "search"
+        if not self._odometry or a.odom is None or new.odom is None or a.epoch != new.epoch:
+            return ""                                # 里程接不上:可信过的位置推不过来
+        return "continuation"
+
+    def confirm_found(self, pose: tuple[float, float, float]) -> bool:
+        """自动找位置找到了 ``pose``、跟定位器此刻给的一致、没有另一处也很像(调用方核过):没有已提交
+        会话、候选卡在「没有能核绝对位置的锚」时,拿定位器此刻这一帧当锚(来源 :data:`FOUND`,按紧的线
+        核),下一帧接着提交。别的时候什么都不做,回假。"""
+        f = self._fix
+        if self._session is not None or self._reloc is not None or f is None or f.odom is None:
+            return False
+        if math.hypot(f.pose[0] - pose[0], f.pose[1] - pose[1]) > ANCHOR_TRUSTED_M:
+            return False
+        self._anchor = replace(f, source=FOUND)
+        self._anchor_m, self._anchor_yaw = ANCHOR_TRUSTED_M, ANCHOR_TRUSTED_YAW_RAD
+        self._anchor_what = "自动找位置找到的位置"
+        self._anchor_hold = None
+        self._off_why = ""
+        log.warning("自动找位置找到的位置跟定位器给的一致:当绝对位置证据,候选接着核")
+        self._save_keep()
+        return True
+
     def _void(self, why: str) -> None:
         """当前会话作废(不锁存):之后的帧当候选从头核。"""
         if self._session is not None:
@@ -1274,6 +1373,7 @@ class BridgeLocalizer:
         self._settle = SETTLE_FIXES
         self._off_why = ""
         self._settle_why = why
+        self._cand_at = new.at
         self._settle_human = self._settle_human or human
         self._unverified = self._unverified or seen
         self._win.clear()
@@ -1283,8 +1383,9 @@ class BridgeLocalizer:
         if self._session is None and self._reloc is None:
             try:
                 self._session = self._sessions.allocate()
+                self._alloc_err = ""
             except OSError as exc:
-                self._void_why = f"定位会话编号写不进盘,不开新会话:{exc}"
+                self._void_why = self._alloc_err = f"定位会话编号写不进盘,不开新会话:{exc}"
                 log.error("%s", self._void_why)
                 return
             log.info("定位会话 %d 提交(%s)", self._session, self._settle_why)
@@ -1305,6 +1406,7 @@ class BridgeLocalizer:
         if self._fatal and self._candidate is not None:
             log.warning("新一轮重定位核过、稳下来了:取代锁存的那一轮(%s)", self._fatal)
             self._fatal, self._candidate = "", None
+            self._fatal_restart = False
             self._save_fatal()
         if self._trusted(new):
             self._set_good(new)

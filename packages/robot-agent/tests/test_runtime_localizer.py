@@ -59,9 +59,21 @@ class 台子:
         await self.broker.drain()
 
     async def 连(self):
-        """连上、换好先验、第一帧稳下来(内审应修 6:连上之后的第一帧也要稳)。"""
+        """连上、换好先验、第一帧稳下来(内审应修 6:连上之后的第一帧也要稳)。
+
+        Phase 2b:代理手里没有能核绝对位置的锚(头一回起来)就不提交会话 —— 跟真机一样,这时人在
+        机器人此刻的位置设一次位置(真机上也可能是开机自动找位置找到的)。代理重启、读回了锚的不用。"""
         assert await self.loc.connect(), self.loc.error
         await self.拍(SETTLE_FIXES + 3)
+        from test_relocalize import _遥测
+        if "能核绝对位置的锚" in _遥测(self.ears).loc["reason"]:
+            x, y, yaw = self.loc.truth()
+            self.n_set = getattr(self, "n_set", 0) + 1
+            await self.rt._on_cmd(_cmd("relocalize", {"x": x, "y": y, "yaw": yaw},
+                                       f"setup-{self.n_set}", self.c))
+            await self.拍(SETTLE_FIXES + 3)
+        #: 起步时(包括上面这次)请过的重定位:用例看的是这之后的
+        self.relocs0 = len(self.loc.relocs)
 
     async def 收(self):
         await self.loc.close()
@@ -74,6 +86,14 @@ async def 台(tmp_path):
     t = await 台子().起(tmp_path)
     yield t
     await t.收()
+
+
+@pytest.fixture(autouse=True)
+def _候选不等时间(monkeypatch):
+    """这个文件的拍子数按原来的写(稳下来就走);候选要稳够时间(Phase 2b)在 test_loc_session.py 测。
+    绝对位置证据照样要(见 :meth:`台子.连`)。"""
+    import nexwar_agent.bridge_localizer as BL
+    monkeypatch.setattr(BL, "PROVISIONAL_CANDIDATE", BL.CandidateRules(confirm_s=0.0))
 
 
 def _goto(x, y, cid, c):
@@ -142,7 +162,7 @@ async def test_定位器自信地跳错_抓住停下_请它在推算的位置附
     assert not t.rt.parts.nav.anchor.ok(True)            # 对不上;引擎同一拍就请它重定位了
     assert t.rt.parts.engine.state is RunState.PAUSED or await t.dog.stopped()
     await t.拍(SETTLE_FIXES + 5)
-    [r] = t.loc.relocs
+    [r] = t.loc.relocs[t.relocs0:]
     assert r.sigma_xy == 1.0 and abs(r.x - t.dog.x) < 0.2, (r, t.dog.x)
     [(d, kw)] = got
     assert kw == {"reset_attempts": True} and d is not None and abs(d[0]) < 0.15, got
@@ -188,7 +208,7 @@ async def test_定位器卡了一下一批一起到_不当跳_接着走(台, mon
         assert t.rt.parts.nav.anchor.ok(True), t.rt.parts.nav.anchor.why_not(True)
         sources.append(t.rt.parts.nav.anchor.source)
     assert "dead_reckoning" in sources and sources[-1] == "scan_match", "卡着的时候在推算"
-    assert got == [] and not t.loc.relocs
+    assert got == [] and not t.loc.relocs[t.relocs0:]
     # 对账 S6:推算的那一阵(加 3 s)按「定位变差」限速 0.3 m/s,走完要多几秒(原来 60 拍)
     await t.拍(100)
     assert _事件(t.ears, "task_done"), t.ears.by.get("event")
@@ -201,8 +221,10 @@ async def test_地图系跟里程系不重合_走到点_人给位置的修正量
     frame = (3.0, -2.0, 0.8)
     t = await 台子().起(tmp_path, frame=frame)
     try:
-        t.loc.offset = [0.25, 0.0, 0.0]                  # 定位器一直偏 0.25 m(地图系里)
         await t.连()
+        t.loc.offset = [0.25, 0.0, 0.0]                  # 定位器一直偏 0.25 m(地图系里)
+        # 起步设位置之后再偏(设位置会把它清掉);站着等交叉校验的窗口(5 s)过去,偏之前的帧不再比
+        await t.拍(60)
         got = _记修正量(t, monkeypatch)
         tx, ty, _ = compose(frame, (1.5, 0.0, 0.0))
         await t.rt._on_cmd(_goto(tx, ty, "g1", t.c))
@@ -257,7 +279,7 @@ async def test_换图的时候不收设位置(台):
     await t.broker.drain()
     t.rt._switching = False
     assert _ack(t.ears)["reason"] == "busy: 在换图"
-    assert not t.loc.relocs
+    assert not t.loc.relocs[t.relocs0:]
 
 
 async def test_标原点用定位器的位置(台):
@@ -285,7 +307,12 @@ async def test_换图请定位器换先验_升级前检查有定位器这一项(
     t.rt._switch_map(ref)
     await t.拍(SETTLE_FIXES + 3)
     assert (t.loc.priors[-1].map_id, t.loc.priors[-1].map_version) == ("m", "2")
-    assert t.rt.parts.nav.anchor.ok(True), "定位器在新图上出位姿了、稳下来了"
+    # Phase 2b:新图上代理手里没有锚 —— 出位姿、稳下来也不提交,要在新图上给一次位置(或自动找到)
+    assert "能核绝对位置的锚" in t.rt.parts.nav.anchor.why_not(True)
+    x, y, yaw = t.loc.truth()
+    await t.rt._on_cmd(_cmd("relocalize", {"x": x, "y": y, "yaw": yaw}, "r-new-map", t.c))
+    await t.拍(SETTLE_FIXES + 3)
+    assert t.rt.parts.nav.anchor.ok(True), "新图上给了位置、稳下来了"
     await t.loc.close()
     await t.拍(25)
     got = await src()

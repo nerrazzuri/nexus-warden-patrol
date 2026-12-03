@@ -4,7 +4,9 @@
 这个文件测**锚、交叉校验、稳定期**那一层:很多用例拿「瞬间跳几米」造场景,那在新加的严重异常锁存
 (FATAL,nav-localization-impl Phase 1)前面就拦了。所以这里的定位源一律用不触发 FATAL 的能力档案
 (:data:`_不判FATAL`),断言跟原来一字不改;锁存那一层(以及它跟重定位、稳定期一起的流程)在
-``test_loc_fatal.py`` 单独测。"""
+``test_loc_fatal.py`` 单独测。同理,候选提交的「时间 + 绝对位置证据」(Phase 2b)在这里关掉
+(:data:`_只测锚`):这里很多用例连上就稳、不给位置(W34 那条路);默认规矩下那条路不提交,
+在 ``test_loc_session.py`` 测。"""
 
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from nexwar_agent.bridge_localizer import (
     FRESH_S,
     SETTLE_FIXES,
     SIGMA_LOST_M,
+    CandidateRules,
     Kinematics,
 )
 from nexwar_agent.bridge_localizer import BridgeLocalizer as _BridgeLocalizer
@@ -32,8 +35,13 @@ _不判FATAL = Kinematics(max_speed_mps=1e9, max_yaw_rate=1e9, margin=1.0, allow
                         allow_rad=1e9, map_margin_m=1e12)
 
 
+#: 只测锚那一层的候选规矩(见模块说明):不等时间、不要绝对位置证据。
+_只测锚 = CandidateRules(confirm_s=0.0, absolute=False)
+
+
 def BridgeLocalizer(**kw):  # 这个文件里替换掉类名,下面的用例照旧写
     kw.setdefault("kinematics", _不判FATAL)
+    kw.setdefault("candidate", _只测锚)
     return _BridgeLocalizer(**kw)
 
 

@@ -15,7 +15,7 @@ from nexwar_localizer.client import BridgeClient
 from nexwar_localizer.core import Estimate, LocalizerCore
 from nexwar_localizer.frames import Frames, mat_to_quat
 
-from nexwar_agent.bridge_localizer import SETTLE_FIXES, BridgeLocalizer
+from nexwar_agent.bridge_localizer import BridgeLocalizer
 from nexwar_agent.locbridge import LocBridgeServer
 
 FLAT = Frames(up=(0.0, 0.0, 1.0), sensor_up=(0.0, 0.0, 1.0), sensor_forward=(1.0, 0.0, 0.0),
@@ -117,8 +117,11 @@ async def test_人给位置_定位器收下_出帧_代理稳下来就信(台):
     await _等(lambda: "等人给初始位置" in t.agent.why_not(True))
     assert await t.agent.relocalize(M, (1.0, 2.0, 0.3)) == ""
     assert t.mola.relocs == [(1.0, 2.0, 0.3, 0.5)]
-    await t.帧(1.0, 2.0, 0.3, n=SETTLE_FIXES + 2)
-    await _等(lambda: t.agent.ok(True))
+    for _ in range(300):                       # 一直出帧(Phase 2b:候选要稳够暂定的时间才提交)
+        await t.帧(1.0, 2.0, 0.3)
+        if t.agent.ok(True):
+            break
+    assert t.agent.ok(True), t.agent.why_not(True)
     e = t.agent.estimate(t.odom)
     assert (round(e.x, 3), round(e.y, 3)) == (1.0, 2.0)
 

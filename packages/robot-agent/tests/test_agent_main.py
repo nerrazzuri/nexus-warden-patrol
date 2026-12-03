@@ -423,6 +423,12 @@ def test_仿真定位器经本机定位桥_跑通一条goto(tmp_path):
     try:
         a.start()
         deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and "能核绝对位置的锚" not in a.bridge.call(
+                lambda: _why(a), timeout_s=5.0):
+            time.sleep(0.05)
+        # Phase 2b:头一回起来、手里没有能核绝对位置的锚 → 跟真机一样,在机器人此刻的位置设一次位置
+        assert a.bridge.call(lambda: _set_here(a), timeout_s=5.0) == ""
+        deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline and not a.bridge.call(
                 lambda: _ok(a), timeout_s=5.0):
             time.sleep(0.05)
@@ -446,6 +452,14 @@ def test_仿真定位器经本机定位桥_跑通一条goto(tmp_path):
 
 async def _ok(a) -> bool:
     return a.runtime.parts.nav.anchor.ok(True)
+
+
+async def _why(a) -> str:
+    return a.runtime.parts.nav.anchor.why_not(True)
+
+
+async def _set_here(a) -> str:
+    return await a.runtime.parts.nav.anchor.relocalize(a.runtime.loaded_map, a.sim_loc.truth())
 
 
 def test_证书还没生效连不上_说是狗的钟可能不对():
