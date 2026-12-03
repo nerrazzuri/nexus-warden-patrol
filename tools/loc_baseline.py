@@ -547,6 +547,15 @@ def report(argv: Sequence[str]) -> int:
         L.append(f"- {b['label']}:每条跑 {b['repeat']} 次,结果一致才计;真实录包清单 "
                  f"`{b['real_manifest']}`(sha256 {str(b.get('real_manifest_sha256'))[:12]}),"
                  f"录包库 `{b['bag_store']}`")
+    nreal = sum(1 for x in bls[0]["outcomes"] if x["case"]["kind"] != "synthetic")
+    L += ["", "## 7. 这份基线说明不了什么", "",
+          f"- 真实录包用例 {nreal} 条(CI-2):"
+          + ("**还没有**,所以 FAR / FRR、定位误差、各层拒绝原因的真实分布都还没有。" if nreal == 0
+             else "见上表。"),
+          "- 合成用例只喂「定位器输出 + 腿式里程」,走被测版本的定位核心与代理;不跑 Super-LIO,"
+          "也不含站点派单判断。它回答「给定这样的输出,系统信不信」,不回答「现场会不会出现这样的输出」。",
+          "- 「错位」判据是暂定值;两份基线代码相同时结果相同是预期的,不代表改进。",
+          "- 两份基线的被测 `packages/` 树哈希见 §1;相同则行为差异只能来自运行环境。"]
     o.out.write_text("\n".join(L) + "\n")
     return 0
 
