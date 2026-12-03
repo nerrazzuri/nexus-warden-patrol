@@ -281,6 +281,21 @@ class PlannedNavBackend(HalNavBackend):
 
     # ------------------------------------------------------------ 图与区域
 
+    def on_loc_session(self, n: int) -> None:
+        """定位会话提交事务的导航那一步(§4.2a,P3-I4):旧会话上算的路径作废 —— 在跑的重规划取消、
+        算好没装的结果丢掉、之后装路径前比的「世代」加一(切换前开算的一律不装);正在走的路按新会话
+        的位置重新规划,规划出来之前原地等(:meth:`_drive` 里「原地等新路径」那一条)。"""
+        super().on_loc_session(n)
+        if self._replan is not None and not self._replan.done():
+            self._replan.cancel()
+        self._replan = None
+        self._replan_out = None
+        self._epoch += 1
+        if self._path is not None and self._target is not None \
+                and self._status in (NavStatus.INITIALIZING, NavStatus.ACTIVE):
+            log.warning("定位会话 %d 提交:旧路径作废,按新位置重新规划", n)
+            self._start_replan(why="loc_session", free=True)
+
     def _invalidate(self) -> None:
         self._epoch += 1
         self._cms = {}

@@ -406,6 +406,10 @@ class Nav2NavBackend(PlannedNavBackend):
         #: 转接服务端(:class:`~nexwar_agent.navbridge.NavBridgeServer`);``None`` = 没配,
         #: 永远退回自己的规划。
         self.link = link
+        #: P3-I4:最近一次定位会话切换时转接那头收到第几条报文;切换之前收到的速度、路线一律不认。
+        #: ``_switch_plan`` = 切换之后头一条本目标路线的报文号(控制器的速度要比它晚到)
+        self._loc_switch: int | None = None
+        self._switch_plan: int | None = None
         occ = os.environ.get("NEXWAR_NAV_OCC", "").strip()
         if occ and occ not in OCC_ALGOS:
             log.warning("NEXWAR_NAV_OCC=%r 不认识,按默认 %s", occ, OCC_ALGO)
@@ -1041,6 +1045,15 @@ class Nav2NavBackend(PlannedNavBackend):
 
     # ------------------------------------------------------------ 每拍
 
+    def on_loc_session(self, n: int) -> None:
+        """P3-I4:Nav2 这头的提交那一步 —— 转接那头缓存的速度作废,记下切换时刻:之后只认切换以后
+        收到的速度,控制器的还要等切换以后的新路线(Nav2 按新的 map→odom 重新规划)。"""
+        super().on_loc_session(n)
+        if self.link is not None:
+            self.link.cmd = None
+            self._loc_switch = int(getattr(self.link, "_rx", 0))
+            self._switch_plan = None
+
     async def step(self, dt_s: float) -> None:
         await super().step(dt_s)
         self._feed()
@@ -1178,6 +1191,9 @@ class Nav2NavBackend(PlannedNavBackend):
                 return
         c = link.cmd
         now = link._now()
+        if (c is not None and self._loc_switch is not None
+                and (len(c) <= 7 or c[7] <= self._loc_switch)):
+            c = None                       # P3-I4:定位会话切换之前收到的(旧坐标上算的)
         if c is None or now - c[0] > CMD_FRESH_S:
             await self._send(0.0, 0.0, dt_s)
             self._watch_stall(self._secs())
@@ -1198,6 +1214,16 @@ class Nav2NavBackend(PlannedNavBackend):
                 await self._send(0.0, 0.0, dt_s)
                 return
             prx = getattr(link, "plan_rx", {}).get(self._nav2_goal)
+            if self._loc_switch is not None:
+                # P3-I4:定位会话切换之后,控制器的速度要等 Nav2 按新坐标重新出的本目标路线来了、
+                # 而且比它晚到才认
+                last = getattr(link, "plan_last_rx", None)
+                if (self._switch_plan is None and last is not None and last > self._loc_switch
+                        and p is not None and p[0] == self._nav2_goal):
+                    self._switch_plan = last
+                if self._switch_plan is None or c[7] <= self._switch_plan:
+                    await self._send(0.0, 0.0, dt_s)
+                    return
             if len(c) > 7 and prx is not None and c[7] < prx:
                 await self._send(0.0, 0.0, dt_s)
                 return

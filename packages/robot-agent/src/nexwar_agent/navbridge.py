@@ -60,6 +60,7 @@ class NavBridgeServer:
         self.goal_states: deque[dict[str, Any]] = deque(maxlen=64)
         #: Nav2 最近一次规划出的路径:``(目标号, ((x, y), …))``。
         self.plan: tuple[int, tuple[tuple[float, float], ...]] | None = None
+        self.plan_last_rx: int | None = None
         #: 导航 V1 第 2 节:``plan_result`` 按 ``req_id`` 收着(Route Validator 取走;只留最近几个)。
         self.plan_results: dict[int, dict[str, Any]] = {}
 
@@ -162,6 +163,7 @@ class NavBridgeServer:
             self.goal_states.append(m)
         elif t == "path":
             self.plan = (m["goal_id"], tuple((float(x), float(y)) for x, y in m["pts"]))
+            self.plan_last_rx = self._rx         # P3-I4:最近一条路线是第几条报文(会话切换后要新的)
             if m["goal_id"] not in self.plan_rx:
                 self.plan_rx[m["goal_id"]] = self._rx
                 while len(self.plan_rx) > 16:
