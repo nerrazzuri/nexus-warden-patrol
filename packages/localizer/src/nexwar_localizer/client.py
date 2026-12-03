@@ -156,6 +156,8 @@ class BridgeClient:
     async def _reloc(self, m: Relocalize) -> dict[str, Any]:
         if self.core.map_ref != (m.map_id, m.map_version):
             return {"ok": False, "reason": "定位器载的不是这张图"}
+        if m.radius_m > 0:
+            self.core.expect_radius(m.req, m.radius_m)   # Phase 4:后端收下时核心按它核「照办没有」
         why = await self._ask(self.backend.relocalize(m.x, m.y, m.yaw, m.sigma_xy, req=m.req,
                                                       human=m.human))
         if why:

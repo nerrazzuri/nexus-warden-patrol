@@ -197,6 +197,9 @@ class Relocalize:
     sigma_xy: float
     #: 是不是人给的位置(W41:原来定位器一律当人给的,代理自己按最后位置请的也写「人给的」)。
     human: bool = True
+    #: 定位实施 Phase 4(V0.2.1 §7.1):先验**范围**(米)—— 给的位置只是「在哪儿找」,定位器在这个
+    #: 半径内收敛都算照办(不再拿 3σ / 1.5 m 当「没照办」的线)。0 = 老代理,没给(按 3σ 那条线)。
+    radius_m: float = 0.0
 
     def __post_init__(self) -> None:
         _pos_int(self.req, "req")
@@ -205,6 +208,7 @@ class Relocalize:
         for k in ("x", "y", "yaw"):
             _num(getattr(self, k), k)
         _num(self.sigma_xy, "sigma_xy", nonneg=True)
+        _num(self.radius_m, "radius_m", nonneg=True)
         if not isinstance(self.human, bool):
             raise ContractError("定位桥:human 要是布尔")
 
@@ -225,7 +229,12 @@ _TYPES: dict[str, type] = {c.T: c for c in (Hello, Pose, State, Heartbeat, Reply
 
 #: 后来才加的字段 → 默认值:取默认值时不写进报文,老版本收到的跟以前一字不差(W40/W41 外审 R9:新代理的
 #: 人工重定位总带 ``human: true``,老定位器整条拒收)。不是默认值照写 —— 老的拒收,不悄悄理解错。
-_LATE_DEFAULTS: dict[str, Any] = {"human": True, "icp_quality": None, "fatal": ""}
+_LATE_DEFAULTS: dict[str, Any] = {"human": True, "icp_quality": None, "fatal": "",
+                                  "radius_m": 0.0}
+
+#: 人在图上点的位置的先验范围(米,V0.2.1 §7.1 ``R_HUMAN``;**暂定、未标定**,等人点图误差实测)。
+#: 工单 10 的 4 m(人点偏 4 m、定位器收敛到对的地方)要在范围内,由独立核对决定提交不提交。
+HUMAN_PRIOR_M = 5.0
 
 
 def encode(msg: Message) -> bytes:

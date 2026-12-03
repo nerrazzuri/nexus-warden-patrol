@@ -207,8 +207,10 @@ def test_参考在别的系里_只拿代理信的帧对齐_错的那一大段不
 def test_重定位后第一帧离得远_回放里照样模拟再请一次_不一直卡着():
     """W09c 压缩实验踩到:回放里重定位没照办时没人再请,整段都不可信。"""
     fr = []
-    for i in range(100):                                   # 开头 3 帧离初值 3 m(MOLA 还没对上)
-        off = 3.0 if i < 3 else 0.0
+    # 开头 3 帧离初值 6 m(MOLA 还没对上)。Phase 4:人给的初值带先验范围 5 m,范围内的都算照办;
+    # 原来 3 m
+    for i in range(100):
+        off = 6.0 if i < 3 else 0.0
         fr.append(replay.Frame(stamp=100.0 + 0.1 * i, p=(0.05 * i + off, 0.0, 0.0), q=_q(0.0),
                                quality=0.97, proc_s=0.0))
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
@@ -297,8 +299,9 @@ def test_W68_Super_LIO没对上前时间戳为负的帧_回放不算():
 
 
 def test_W68_一直没对上_不信的时段算到录包结束_不只到最后一条报文():
-    """W68 验收(偏 3 m):核心三次判没照办之后不再出报文,报告原来只列到 3.1 s,看着像只有开头不信。"""
-    fr = [replay.Frame(stamp=100.0 + 0.1 * i, p=(0.05 * i + 3.0, 0.0, 0.0), q=_q(0.0),
+    """W68 验收(偏 3 m):核心三次判没照办之后不再出报文,报告原来只列到 3.1 s,看着像只有开头不信。
+    Phase 4:人给的初值带先验范围 5 m,改偏 6 m(范围外才算没照办)。"""
+    fr = [replay.Frame(stamp=100.0 + 0.1 * i, p=(0.05 * i + 6.0, 0.0, 0.0), q=_q(0.0),
                        quality=0.97, proc_s=0.0) for i in range(300)]
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
     view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))

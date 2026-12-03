@@ -181,6 +181,8 @@ class RelocWant:
     sigma: float
     req: int | None
     human: bool
+    #: 先验范围(米;Phase 4,代理在 ``Relocalize.radius_m`` 里给):在这个半径内收敛都算照办。0 = 没给
+    radius: float = 0.0
 
 
 class LocalizerCore:
@@ -233,6 +235,12 @@ class LocalizerCore:
         self._queued = False
         self._expired = False
         self._target: RelocWant | None = None           # 最近一次重定位给的位置(核第一帧用)
+        #: Phase 4:代理随请求给的先验范围(请求号 → 米),后端收下、调 :meth:`relocalized` 时取
+        self._radii: dict[int, float] = {}
+        #: Phase 4:重定位收敛期 (给的 x, y, 范围, 提交那一帧的时间戳);``_fout`` 收敛期里已经到了
+        #: 范围外(之后按能力上限比的是范围外的那几帧)
+        self._fconv: tuple[float, float, float, float] | None = None
+        self._fout = False
         self._retry: RelocWant | None = None
         self._retry_why = ""
         self._misses = 0
@@ -290,12 +298,21 @@ class LocalizerCore:
         else:
             self._want_reloc = self._good is not None and self._frames is not None
 
+    def expect_radius(self, req: int, radius: float) -> None:
+        """Phase 4:请求号 ``req`` 的先验范围(米)。后端收下、调 :meth:`relocalized` 时取用。"""
+        self._radii[req] = float(radius)
+        while len(self._radii) > 16:
+            self._radii.pop(next(iter(self._radii)))
+
     def relocalized(self, *, req: int | None, x: float, y: float, yaw: float, sigma: float,
                     human: bool) -> bool:
         """MOLA 收下了按 ``(x, y, yaw)`` 重定位(适配层调了它的服务)。先验没载好回假(不收)。"""
         if not self.can_relocalize():
             return False
-        want = RelocWant(float(x), float(y), float(yaw), float(sigma), req, human)
+        r = self._radii.pop(req, None) if req is not None else None
+        if r is None and self._target is not None and self._target.req == req:
+            r = self._target.radius                      # 同一次请求再请(没照办、引擎重启)
+        want = RelocWant(float(x), float(y), float(yaw), float(sigma), req, human, r or 0.0)
         if self._retry is None or (self._retry.x, self._retry.y, self._retry.req) != (x, y, req):
             self._misses = 0                             # 新的一次(不是再请的)
         self._target, self._retry = want, None
@@ -315,6 +332,7 @@ class LocalizerCore:
             log.warning("新的一次重定位:本地严重异常锁存放开(%s),新的一轮由代理核", self.fatal)
         self.fatal = ""
         self._fhist.clear()
+        self._fconv, self._fout = None, False
         log.info("重定位到 (%.2f, %.2f, %.2f),σ %.2f(%s)", x, y, yaw, sigma,
                  "人给的" if human else "自动")
         return True
@@ -385,7 +403,7 @@ class LocalizerCore:
             return
         if self.fatal:
             return                                       # 本地锁着:不发(等下一次重定位)
-        why = self._fatal_jump(e.stamp, x, y, committing=self._reloc_tag is not None)
+        why = self._fatal_jump(e.stamp, x, y, committing=self._reloc_tag is not None, now=now)
         if why:
             self.fatal = why
             log.error("定位严重异常,本地隔离、不再发位姿:%s", why)
@@ -567,7 +585,7 @@ class LocalizerCore:
         t = self._target
         assert t is not None
         d = math.hypot(x - t.x, y - t.y)
-        if d <= max(3 * t.sigma, RELOC_MISS_M):
+        if d <= max(3 * t.sigma, t.radius, RELOC_MISS_M):
             return False
         if now - self._reloc_at < RELOC_APPLY_S:
             self._stamp = None                           # 这帧不算数:下一帧照样核
@@ -610,13 +628,41 @@ class LocalizerCore:
         self._misses = 0
         self._reloc_failed = ""
 
-    def _fatal_jump(self, stamp: float, x: float, y: float, *, committing: bool) -> str:
-        """Phase 3 本地 FATAL(见 :data:`FATAL_WINDOW_S`)。重定位提交那一帧不比、从它重新记。"""
+    def _fatal_jump(self, stamp: float, x: float, y: float, *, committing: bool,
+                    now: float) -> str:
+        """Phase 3 本地 FATAL(见 :data:`FATAL_WINDOW_S`)。重定位提交那一帧不比、从它重新记。
+
+        Phase 4(评审 12-03,同代理那边):重定位收敛期里分两种 —— 在先验范围内(给的半径、3σ、
+        :data:`RELOC_MISS_M` 取大 + :data:`FATAL_ALLOW_M`)定位器在找,不按相邻帧比;到了范围外**不单凭
+        这个锁存**(候选落在范围外由代理拒),范围外的帧之间再按能力上限比,还在不可解释地挪才是 FATAL。
+        这里没有里程:范围不随时间放大(初始化时机器人应当停着,§7.2 第 1 步)。收敛期到
+        「按证据放手」或 :data:`RELOC_SETTLE_S` 为止。"""
         h = self._fhist
         if committing:
+            t = self._target
+            self._fconv = ((t.x, t.y, max(3 * t.sigma, t.radius, RELOC_MISS_M), stamp)
+                           if t is not None else None)
+            self._fout = False
             h.clear()
             h.append((stamp, x, y))
             return ""
+        c = self._fconv
+        since = now - self._reloc_at                     # 跟 σ 按证据放手同一个钟、同一条线
+        if c is not None and (since >= RELOC_SETTLE_S
+                              or (since >= RELOC_CONFIRM_MIN_S
+                                  and self._reloc_good >= RELOC_CONFIRM_FRAMES)):
+            self._fconv = c = None
+        if c is not None:
+            if math.hypot(x - c[0], y - c[1]) <= c[2] + FATAL_ALLOW_M:
+                self._fout = False
+                h.clear()
+                h.append((stamp, x, y))
+                return ""
+            if not self._fout:
+                self._fout = True                        # 头一回到范围外:从这帧起比
+                h.clear()
+                h.append((stamp, x, y))
+                return ""
         while h and stamp - h[0][0] > FATAL_WINDOW_S:
             h.popleft()
         for t0, x0, y0 in h:
@@ -624,7 +670,9 @@ class LocalizerCore:
             d = math.hypot(x - x0, y - y0)
             lim = FATAL_SPEED_MPS * (1.0 + FATAL_MARGIN) * dt + FATAL_ALLOW_M
             if d > lim:
-                return f"{dt:.2f} 秒内位置挪了 {d:.1f} m(上限 {lim:.1f} m,定位器本地,门槛暂定)"
+                where = "重定位收敛到给的范围外以后," if c is not None else ""
+                return (f"{where}{dt:.2f} 秒内位置挪了 {d:.1f} m(上限 {lim:.1f} m,"
+                        "定位器本地,门槛暂定)")
         h.append((stamp, x, y))
         return ""
 

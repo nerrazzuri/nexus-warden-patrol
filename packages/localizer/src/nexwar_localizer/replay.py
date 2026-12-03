@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nexwar_contract.locbridge import Pose, Reply, State
+from nexwar_contract.locbridge import HUMAN_PRIOR_M, Pose, Reply, State
 from nexwar_localizer.backend import FRAMES_FILE, PRIOR_FILE
 from nexwar_localizer.core import Estimate, LocalizerCore
 from nexwar_localizer.frames import Frames, quat_to_mat
@@ -215,6 +215,8 @@ def simulate(frames: Sequence[Frame], frames_cfg: Frames, init: tuple[float, flo
     clock.t = t0
     core.prior_loaded(MAP_REF, frames_cfg)
     core.backend_started()
+    # Phase 4:开头是人给的初值 —— 跟代理一样带先验范围(V0.2.1 §7.1 R_HUMAN)
+    core.expect_radius(1, max(HUMAN_PRIOR_M, 3 * sigma0))
     core.relocalized(req=1, x=init[0], y=init[1], yaw=init[2], sigma=sigma0, human=True)
     out: list[tuple[float, Any]] = []
     events = []
@@ -239,23 +241,34 @@ View = list[tuple[float, bool, str, int | None]]
 
 def agent_view(msgs: Sequence[tuple[float, Any]], *,
                odom: Sequence[tuple[float, tuple[float, float, float]]] = (),
-               init: tuple[float, float, float] | None = None) -> View:
+               init: tuple[float, float, float] | None = None,
+               verify: Any = None) -> View:
     """把报文流喂给代理的 ``BridgeLocalizer``(W09a 同一份代码),每条报文之后记一行:
     ``(时刻, 信不信, 为什么, 这条是位姿的话它的 stamp_ns)``。
     ``odom`` 是 ``[(时刻, (x, y, yaw))]``(录包里的里程替身);空的话不做交叉校验、不推算,也不核
     锚(代理按「根本没有里程」起,对账 S1 之后真代理没有能核的锚不认跳过的)。``init`` 给了:开头当人
-    在这里给了位置(跟现场一样,代理有锚可核;带里程时不给的话整段都「请重新设位置」)。"""
+    在这里给了位置(跟现场一样,代理有锚可核;带里程时不给的话整段都「请重新设位置」)。
+    ``verify``:Phase 4 人给的位置只当先验,提交前要独立核对 —— 离线回放没有点云,**不给就按
+    :func:`assume_verified`(核对未模拟、按核过算)**,看的是核对之外的那些规矩;要模拟核对传一个
+    ``(位姿) -> (核过没有, 说明)``。"""
     from nexwar_agent.bridge_localizer import BridgeLocalizer
 
-    return asyncio.run(_agent_view(BridgeLocalizer, msgs, odom, init))
+    return asyncio.run(_agent_view(BridgeLocalizer, msgs, odom, init,
+                                   verify if verify is not None else assume_verified))
+
+
+def assume_verified(pose: tuple[float, float, float]) -> tuple[bool, str]:
+    """离线回放没有点云:Phase 4 的候选独立核对**未模拟**,按核过算(报告里要写明)。"""
+    return True, "离线回放:独立核对未模拟,按核过算"
 
 
 async def _agent_view(cls: Any, msgs: Sequence[tuple[float, Any]],
                       odom: Sequence[tuple[float, tuple[float, float, float]]],
-                      init: tuple[float, float, float] | None = None) -> View:
+                      init: tuple[float, float, float] | None = None,
+                      verify: Any = None) -> View:
     clock = _Clock()
     clock.t = msgs[0][0] if msgs else 0.0
-    agent = cls(monotonic=clock, odometry=bool(odom))
+    agent = cls(monotonic=clock, odometry=bool(odom), verify=verify)
 
     class _Link:
         async def request(self, make: Any, timeout_s: float) -> Reply:
