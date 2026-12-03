@@ -463,3 +463,19 @@ def test_用户1127_站的地方贴墙_规划不出终点_不标_说往开阔处
     body = {"name": "wall", "map_id": "m", "map_version": "1", "x": 0.1, "y": 0.0}
     code, d = s.req("POST", "/api/robots/A/standby", body, token=alice)
     assert code == 409 and "Pick a spot further from walls" in d["reason_en"], d
+
+
+def test_Phase4_按地图坐标标原点_不需要先定位_坐标不全400(站点):
+    """V0.2.1 §9.1:设原点是确定性的坐标操作,按机器人现在载的图;机器人不用先定位、不用在那儿。"""
+    s = 站点
+    alice = _登(s, "alice")
+    _能标(s)
+    code, d = s.req("POST", "/api/robots/A/home/here", {"name": "dock", "x": 0.5, "y": 0.5},
+                    token=alice)
+    assert code == 400 and "三个" in d["error"], d
+    code, d = s.req("POST", "/api/robots/A/home/here",
+                    {"name": "dock", "x": 0.5, "y": 0.5, "yaw": 0.0}, token=alice)
+    assert code == 200 and d["ack"]["result"] == "accepted", d
+    assert d["ack"]["data"]["given"] is True
+    [p] = [x for x in s.stb_list("A") if x["name"] == "dock"]
+    assert (p["x"], p["y"]) == (0.5, 0.5)

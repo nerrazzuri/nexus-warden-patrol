@@ -3870,15 +3870,34 @@ class _Handler(TlsHandlerMixin):
                                  "或者说明要替换",
                             extra={"name_taken": {"map_id": old["map_id"],
                                                   "map_version": old["map_version"]}})
-        # 易用性 37 复测 P1-7:标之前按它此刻的遥测位置查一遍(狗上还没改);
-        # 图上走不了的地方当原点 = 之后回待命点、值守派单全被拒
-        pose = c.telemetry.pose if c is not None and c.telemetry is not None else None
-        if pose is not None:
-            self._standby_walkable(robot_id, pose.map_id, pose.map_version, pose.x, pose.y)
+        payload: dict[str, Any] = {"name": name}
+        given = [k for k in ("x", "y", "yaw") if k in d]
+        if given:
+            # 定位实施 Phase 4(V0.2.1 §9.1):按给的地图坐标标原点 —— 确定性的坐标操作,不需要机器人
+            # 先定位(建完图、还没定位时就能设)。坐标按机器人现在载的那张图
+            if len(given) != 3:
+                raise HttpError(400, "按坐标标原点要 x、y、yaw 三个都给")
+            for k in given:
+                v = d[k]
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                    raise HttpError(400, f"{k} 要是有限数")
+            if loaded[0] is None:
+                raise HttpError(409, "不知道机器人现在载的是哪张图:先下发地图")
+            self._standby_walkable(robot_id, loaded[0], loaded[1], float(d["x"]), float(d["y"]),
+                                   here=False)
+            payload |= {"x": float(d["x"]), "y": float(d["y"]), "yaw": float(d["yaw"]),
+                        "map_id": loaded[0], "map_version": loaded[1]}
+            self._audit_detail |= {"given": True}
+        else:
+            # 易用性 37 复测 P1-7:标之前按它此刻的遥测位置查一遍(狗上还没改);
+            # 图上走不了的地方当原点 = 之后回待命点、值守派单全被拒
+            pose = c.telemetry.pose if c is not None and c.telemetry is not None else None
+            if pose is not None:
+                self._standby_walkable(robot_id, pose.map_id, pose.map_version, pose.x, pose.y)
         # 有效期同设位置(30 s,Orin 的钟不准,再短就收不下);超时之后狗照样标了的,按事件补登记。
         try:
             r = self.site.dispatch(lambda: self.site.dispatcher.map_command(
-                robot_id, "mark_home", {"name": name}, issued_by=str(user),
+                robot_id, "mark_home", payload, issued_by=str(user),
                 ttl_ms=VIDEO_COMMAND_TTL_MS))
         except HttpError as exc:
             if exc.status == 504:
