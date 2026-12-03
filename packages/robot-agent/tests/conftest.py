@@ -30,3 +30,41 @@ def _测试误差界(monkeypatch):
 @pytest.fixture
 def 生产误差界(monkeypatch):
     monkeypatch.setattr(motion_permit, "PRODUCTION_BOUNDS", motion_permit.Uncalibrated())
+
+
+# ------------------------------------------------------------ 定位实施 Phase 4:候选的独立核对
+# 生产拿点云套图核(仿真台子大多没有感知的点云 → 核不了 = 人给的位置永远不提交)。测导航、任务这些
+# 许可之上的行为时换成测试替身「一律核过」;测核对本身的用例用 ``生产核对`` 换回生产那一份。
+
+class 测试用一律核过:
+    def __init__(self, rt):
+        self.rt = rt
+        self.asked: list[tuple[float, float, float]] = []
+
+    async def verify(self, pose):
+        from nexwar_agent.prior_verify import Verification
+        self.asked.append(tuple(pose))
+        return Verification(True, "测试替身:一律核过")
+
+
+@pytest.fixture(autouse=True)
+def _测试核对(monkeypatch):
+    """运行时那一路(后台核)和定位源单测那一路(``OFFLINE_VERIFY``,没有运行时)都换成一律核过。"""
+    from nexwar_agent import bridge_localizer, prior_verify
+    monkeypatch.setattr(prior_verify, "PRODUCTION", 测试用一律核过)
+    monkeypatch.setattr(bridge_localizer, "OFFLINE_VERIFY",
+                        lambda pose: (True, "测试替身:一律核过"))
+
+
+@pytest.fixture
+def 生产核对(monkeypatch):
+    from nexwar_agent import bridge_localizer, prior_verify
+    monkeypatch.setattr(prior_verify, "PRODUCTION", prior_verify.GlobalLocVerifier)
+    monkeypatch.setattr(bridge_localizer, "OFFLINE_VERIFY", None)
+
+
+@pytest.fixture
+def 运行时核对(monkeypatch):
+    """只留运行时后台核那一路(测试替身一律核过):测运行时的接线。"""
+    from nexwar_agent import bridge_localizer
+    monkeypatch.setattr(bridge_localizer, "OFFLINE_VERIFY", None)

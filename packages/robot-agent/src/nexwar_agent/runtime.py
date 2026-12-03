@@ -249,7 +249,7 @@ class AgentRuntime:
                  persons_listen: tuple[str, int] | None = None, persons_key: bytes | None = None,
                  persons_peer: str | None = None,
                  obs_socket: Path | None = None, nav2_socket: Path | None = None,
-                 motion_bounds: Any = None) -> None:
+                 motion_bounds: Any = None, prior_verifier: Any = None) -> None:
         self.registration = registration
         #: RTK 来源(W09e,``nexwar_agent.rtk``:自己的串口驱动或厂家的);没配是 None。
         self.rtk = rtk
@@ -270,6 +270,8 @@ class AgentRuntime:
         #: P3-I3:「仲裁 + 下发」与「撤销后叫停」排在同一把锁上 —— 已过仲裁、在途的那条命令落地之后
         #: 才发停车,停车永远是最后一条;锁住的这段里新命令照样过仲裁(撤销后一律拒)
         self._motion_lock: asyncio.Lock | None = None
+        #: §7.5:任务进行中定位会话作废过,下一次提交算「恢复」(先保持 T_RESUME_HOLD 再签许可)
+        self._recovering = False
         self._guard_velocity(hal)
         self.boot_id = boot_id or f"boot-{uuid.uuid4().hex[:10]}"
         self._now = now_ms
@@ -363,6 +365,12 @@ class AgentRuntime:
         self.globalloc: GlobalLoc | None = GlobalLoc(self.obs_view) \
             if self.obs_view is not None else None
         self._scan_job: asyncio.Task | None = None
+        #: Phase 4:候选位姿的独立核对(人给的位置只当先验):核对手段、后台活、下一次能核的时刻
+        from nexwar_agent import prior_verify
+        self.verifier = (prior_verifier if prior_verifier is not None
+                         else prior_verify.PRODUCTION(self))
+        self._verify_job: asyncio.Task | None = None
+        self._verify_next = -math.inf
         #: 工单 10:人给的位置跟定位器稳住的地方对不上时,点云核对的后台活、下一次能核的时刻。
         self._conflict_job: asyncio.Task | None = None
         self._conflict_next = -math.inf
@@ -1409,11 +1417,16 @@ class AgentRuntime:
         if self.parts is not None:
             self.parts.nav.on_loc_session(n)
         self.arbiter.switch(n)
+        if self._recovering:
+            self._recovering = False
+            self.permits.hold_after_recovery(n)          # §7.5:恢复提交后任务不马上续
         log.info("定位会话 %d:导航、仲裁器已切过去,等许可", n)
 
     def _loc_revoke(self, why: str) -> None:
         """独立撤销(§6.3a):定位会话作废 → 仲裁器当场不认这个会话;最近还在动就马上叫停,不等下一条
         命令、不等许可过期。"""
+        if self.arbiter.moving or (self.parts is not None and not self._tasks_idle()):
+            self._recovering = True                      # 任务进行中丢的:核回来算「恢复」(§7.5)
         if not self.arbiter.revoke(why):
             return
         try:
@@ -1421,6 +1434,30 @@ class AgentRuntime:
         except RuntimeError:
             return
         loop.create_task(self._revoke_stop(why))
+
+    def _verify_tick(self) -> None:
+        """Phase 4:定位源的候选在等独立核对(人给的位置只当先验)→ 后台核一次;没核过隔
+        :data:`~nexwar_agent.prior_verify.VERIFY_RETRY_S` 再核(换一份点云)。"""
+        a = self._anchor_now()
+        want = getattr(a, "verify_want", None)
+        if want is None or self._running(self._verify_job) or self._mono() < self._verify_next:
+            return
+        self._verify_job = asyncio.get_running_loop().create_task(self._verify(a, want))
+
+    async def _verify(self, a: Any, want: tuple[int, tuple[float, float, float]]) -> None:
+        from nexwar_agent.prior_verify import VERIFY_RETRY_S
+        gen, pose = want
+        try:
+            v = await self.verifier.verify(pose)
+        except Exception as exc:                          # 核对坏了 = 没核过(不放行)
+            log.exception("候选位置独立核对出错")
+            a.verify_failed(gen, f"核对出错:{exc}"[:160])
+            self._verify_next = self._mono() + VERIFY_RETRY_S
+            return
+        if v.ok and a.confirm_verified(gen, pose, v.why):
+            return
+        a.verify_failed(gen, v.why if not v.ok else "核的时候定位器已经离开那里:再核")
+        self._verify_next = self._mono() + VERIFY_RETRY_S
 
     def _mlock(self) -> asyncio.Lock:
         if self._motion_lock is None:
@@ -2154,6 +2191,8 @@ class AgentRuntime:
         busy = self._home_busy()
         if busy:
             return f"busy: {busy}"
+        if any(k in cmd.payload for k in ("x", "y", "yaw")):
+            return self._mark_home_at(cmd, m, name, target)
         if not await self.hal.stopped():
             return "moving"
         h = await self.hal.health()
@@ -2183,6 +2222,38 @@ class AgentRuntime:
         self.parts.home = HomePoint(map_id=m[0], pose=Pose.from_xy_yaw(est.x, est.y, est.yaw),
                                     marked_at_ms=self._now(),
                                     note=f"W00c6f:在当前位置标的({name})")
+        self.events.emit("home_marked", {"task_id": cmd.task_id, "name": name, **data})
+        return "", data
+
+    def _mark_home_at(self, cmd: Command, m: tuple[str, str], name: str,
+                      target: str) -> str | tuple[str, dict[str, Any]]:
+        """定位实施 Phase 4(V0.2.1 §9.1,评审「建图原点与初始定位解耦」):按给的**地图坐标**标原点 ——
+        确定性的坐标操作,不需要机器人先定位、不用停在那儿(建完图、还没定位时就能设)。带了图号就核。
+        它**不是**定位证据:设完之后第一次定位照样按先验 + 独立核对。"""
+        p = cmd.payload
+        if ("map_id" in p or "map_version" in p) \
+                and (p.get("map_id"), p.get("map_version")) != m:
+            return "map_mismatch"
+        vals = []
+        for k in ("x", "y", "yaw"):
+            v = p.get(k)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                return f"payload: {k} 要是有限数"
+            vals.append(float(v))
+        x, y, yaw = vals
+        data = {"map_id": m[0], "map_version": m[1], "x": round(x, 3), "y": round(y, 3),
+                "yaw": round(yaw, 4), "sigma_m": 0.0, "target": target, "given": True}
+        if target == "standby":
+            return "", data
+        try:
+            self.homes.put(m[0], m[1], (x, y, yaw), now_ms=self._now())
+        except OSError as exc:
+            log.warning("标原点落不了盘:%s", exc)
+            return f"persist_failed: {exc}"[:200]
+        assert self.parts is not None
+        self.parts.home = HomePoint(map_id=m[0], pose=Pose.from_xy_yaw(x, y, yaw),
+                                    marked_at_ms=self._now(),
+                                    note=f"按给的地图坐标标的({name},不需要定位)")
         self.events.emit("home_marked", {"task_id": cmd.task_id, "name": name, **data})
         return "", data
 
@@ -3146,6 +3217,8 @@ class AgentRuntime:
             self._scan_job.cancel()
         if self._find_job is not None and not self._find_job.done():
             self._find_job.cancel()
+        if self._verify_job is not None and not self._verify_job.done():
+            self._verify_job.cancel()
 
         async def _step(what: str, fn) -> None:
             try:
@@ -3617,6 +3690,7 @@ class AgentRuntime:
                     await self._publish_caps()
             # Phase 3:运动许可每拍续签(条件不满足就撤回);导航这一拍发的速度按它仲裁
             await self._stop_confirm()
+            self._verify_tick()
             self.permits.tick(bool(getattr(self.parts.nav, "odom_ok", True)))
             await self.parts.step(dt_s)          # 两个桥:导航状态机 + 设备事件
             await self._enforce_head()

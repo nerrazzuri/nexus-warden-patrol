@@ -462,3 +462,45 @@ async def test_P3_I3_撤销后运控一直不回执停下_过时限再叫停_一
         assert not t.rt.arbiter.stop_pending
     finally:
         await t.收()
+
+
+# ------------------------------------------------------------ §7.5 T_RESUME_HOLD(Phase 4)
+
+def test_T_RESUME_HOLD_恢复提交的会话先保持_过了才签_别的会话不受影响():
+    c, a, arb, iss = _台()
+    iss.hold_after_recovery(1)
+    why = iss.tick(True)
+    assert "T_RESUME_HOLD" in why and arb.permit is None
+    c.t += mp.T_RESUME_HOLD_S - 0.1
+    assert "T_RESUME_HOLD" in iss.tick(True)
+    c.t += 0.2
+    assert iss.tick(True) == "" and arb.permit is not None
+    iss.hold_after_recovery(1)
+    a.session = 2                                       # 保持只认恢复提交的那个会话
+    arb.switch(2)
+    assert "T_RESUME_HOLD" not in iss.tick(True)
+
+
+async def test_T_RESUME_HOLD_端到端_任务中定位严重异常_恢复提交后先保持_过了再接着走(台):
+    t = 台
+    await t.连()
+    await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
+    await t.拍(15)
+    assert t.rt.arbiter.moving
+    old = t.rt.parts.nav.anchor.session
+    t.loc.offset = [3.0, 0.0, 0.0]
+    await t.拍(1)
+    assert t.rt.parts.nav.anchor.latched
+    t.loc.offset = [0.0, 0.0, 0.0]
+    committed_at = signed_at = None
+    for _ in range(400):
+        await t.拍(1)
+        s = t.rt.arbiter.session
+        if committed_at is None and s is not None and s != old:
+            committed_at = t.c.mono
+            assert t.rt.arbiter.permit is None and "T_RESUME_HOLD" in t.rt.permits.why
+        if committed_at is not None and t.rt.arbiter.permit is not None:
+            signed_at = t.c.mono
+            break
+    assert committed_at is not None, "恢复提交没发生"
+    assert signed_at is not None and signed_at - committed_at >= mp.T_RESUME_HOLD_S - 0.11

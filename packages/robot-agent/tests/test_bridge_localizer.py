@@ -960,8 +960,8 @@ async def test_外审I1_按给的锚稳下来之后_锚跟着可信的帧走_不
 
 async def test_复查R1_等这次重定位的那一帧时_先稳下来的是普通帧_不许放开刚给的锚():
     """头一回设位置 x=2:先到的是没有请求号的普通帧(x=0,够稳一轮,离给的 2 m 在线内);原来这一轮
-    稳下来就把锚放开、盖成 0。随后这次请求的那一帧稳在 x=−2.5:离给的位置 4.5 m,却按 0 比成
-    2.5 m 认了。"""
+    稳下来就把锚放开、盖成 0。随后这次请求的那一帧稳在 x=−4:离给的位置 6 m,却按 0 比成 4 m 认了。
+    (Phase 4:人给的位置范围 5 m,原来是 x=−2.5 / 3 m)"""
     c, link, loc = await _就绪()
 
     def 先到(msg):
@@ -970,10 +970,10 @@ async def test_复查R1_等这次重定位的那一帧时_先稳下来的是普�
     link.before_reply = 先到
     assert await loc.relocalize(M, (2.0, 0.0, 0.0)) == ""
     r = [m for m in link.sent if isinstance(m, Relocalize)][-1]
-    loc.on_pose(_位姿(-2.5, 0.0, jump=True, reloc_id=r.req))
+    loc.on_pose(_位姿(-4.0, 0.0, jump=True, reloc_id=r.req))
     for _ in range(SETTLE_FIXES + 2):
-        loc.on_pose(_位姿(-2.5, 0.0))
-    assert not loc.ok(True) and "人给的位置差 4.5 m" in loc.why_not(True)
+        loc.on_pose(_位姿(-4.0, 0.0))
+    assert not loc.ok(True) and "人给的位置差 6.0 m" in loc.why_not(True)
 
 
 async def test_复查R1_回执已经回来了_普通帧稳一轮_也不放开_要等这次请求的那一帧():
@@ -984,10 +984,10 @@ async def test_复查R1_回执已经回来了_普通帧稳一轮_也不放开_�
     loc.on_pose(_位姿(0.5, 0.0, jump=True))               # 不是这次请求的:自己跳了一下,稳住
     for _ in range(SETTLE_FIXES + 2):
         loc.on_pose(_位姿(0.5, 0.0))
-    loc.on_pose(_位姿(-2.5, 0.0, jump=True, reloc_id=r.req))
+    loc.on_pose(_位姿(-4.0, 0.0, jump=True, reloc_id=r.req))
     for _ in range(SETTLE_FIXES + 2):
-        loc.on_pose(_位姿(-2.5, 0.0))
-    assert not loc.ok(True) and "人给的位置差 4.5 m" in loc.why_not(True)
+        loc.on_pose(_位姿(-4.0, 0.0))
+    assert not loc.ok(True) and "人给的位置差 6.0 m" in loc.why_not(True)
 
 
 async def test_复查R1_收下了但那一帧没来定位器就断了_连回来稳一轮_锚才放开():

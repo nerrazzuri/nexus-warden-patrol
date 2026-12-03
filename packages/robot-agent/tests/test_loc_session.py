@@ -254,8 +254,12 @@ async def test_T01_没有锚_机器人在走_定位与里程一致_也不提交(
     assert t.loc.session is None and "能核绝对位置的锚" in t.why()
 
 
-async def test_T01_人给A处_定位器锁在3点5米外很像的B处_里程一致_不提交(tmp_path):
-    """B 在收敛期的上限之内(不锁存),走锚那一条:跟给的位置对不上,不提交。"""
+async def test_T01_人给A处_定位器锁在3点5米外很像的B处_里程一致_不提交(tmp_path, monkeypatch):
+    """Phase 4:B 在人给的先验范围(5 m)之内 —— 原来靠「离给的位置 3 m」挡,现在人给的只是先验,
+    靠独立核对:图上 A、B 一样像 → 说不准,不提交(继续消歧 / 请人)。"""
+    from nexwar_agent import bridge_localizer
+    monkeypatch.setattr(bridge_localizer, "OFFLINE_VERIFY",
+                        lambda pose: (False, "图上 (-2.0, 0.0) 也一样像:两处说不准,继续消歧"))
     t = 台(tmp_path, odometry=True)
     await t.就绪()
     req = await t.人给位置((-2.0, 0.0, 0.0))
@@ -263,7 +267,20 @@ async def test_T01_人给A处_定位器锁在3点5米外很像的B处_里程一�
     for _ in range(300):
         t.帧(1.5, 0.0)
         assert not t.ok()
-    assert t.loc.session is None and "人给的位置" in t.why() and not t.loc.latched
+    assert t.loc.session is None and not t.loc.latched
+    assert "等独立核对" in t.why() and "两处说不准" in t.why()
+
+
+async def test_T01_人给A处_定位器锁在先验范围外的B处_里程一致_不提交_不锁存(tmp_path):
+    """B 在人给的范围(5 m)之外:候选收敛到范围外 → 按锚核不过、拒候选(不是 FATAL),请重新设位置。"""
+    t = 台(tmp_path, odometry=True)
+    await t.就绪()
+    req = await t.人给位置((-2.0, 0.0, 0.0))
+    t.帧(4.0, 0.0, jump=True, reloc_id=req)
+    for _ in range(300):
+        t.帧(4.0, 0.0)
+        assert not t.ok()
+    assert t.loc.session is None and "人给的位置差 6.0 m" in t.why() and not t.loc.latched
 
 
 @ODO

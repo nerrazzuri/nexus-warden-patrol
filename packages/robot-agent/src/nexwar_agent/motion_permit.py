@@ -45,6 +45,10 @@ log = logging.getLogger(__name__)
 PERMIT_TTL_S = 0.5
 #: P3-I3:撤销后等运控确认停下最多这么久(秒),过了再叫一次停、记错误(**暂定**,I01 真机实测定)。
 STOP_CONFIRM_S = 2.0
+#: V0.2.1 §7.5 ``T_RESUME_HOLD``(Phase 4):**恢复**提交后(任务进行中定位丢了、又核回来),先保持可信
+#: 这么久(秒)再签许可 —— 任务不马上续,由许可决定(**暂定**,未标定)。
+#: 空闲时(没任务、没在动)的新会话不卡。
+T_RESUME_HOLD_S = 3.0
 #: 命令来源。
 ORIGINS = ("nav", "relative", "teleop")
 #: 误差界来源三态(§6.1)。
@@ -241,6 +245,13 @@ class PermitIssuer:
         self.degraded_mps = degraded_mps
         self._seq = 0
         self.why = "还没签过许可"
+        #: §7.5:(恢复提交的会话, 保持到什么时候)
+        self._hold: tuple[int, float] | None = None
+
+    def hold_after_recovery(self, session: int) -> None:
+        """V0.2.1 §7.5:恢复提交的会话 ``session`` 先保持 :data:`T_RESUME_HOLD_S` 秒再签许可。"""
+        self._hold = (session, self._mono() + T_RESUME_HOLD_S)
+        log.warning("定位恢复(会话 %d):先保持 %.1f 秒再签运动许可", session, T_RESUME_HOLD_S)
 
     @property
     def anchor(self) -> Any:
@@ -251,6 +262,10 @@ class PermitIssuer:
         """现在签不出许可的原因;能签是空串。"""
         if self.arbiter.stop_pending:
             return f"撤销许可后运控还没确认停下({self.arbiter.stop_pending})"
+        h = self._hold
+        if h is not None and self._mono() < h[1] and h[0] == getattr(self.anchor, "session", None):
+            return (f"定位恢复后先保持 {T_RESUME_HOLD_S:g} 秒(还有 {h[1] - self._mono():.1f} 秒,"
+                    "T_RESUME_HOLD 暂定)再决定能不能接着走")
         a = self.anchor
         if a is None:
             return "没有定位源(没装导航)"

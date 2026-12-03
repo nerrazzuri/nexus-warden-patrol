@@ -99,7 +99,7 @@ from nexwar_agent.localization import (
     compose,
     inverse,
 )
-from nexwar_contract.locbridge import Pose, Relocalize, SetPrior, State
+from nexwar_contract.locbridge import HUMAN_PRIOR_M, Pose, Relocalize, SetPrior, State
 
 log = logging.getLogger(__name__)
 
@@ -208,6 +208,10 @@ class CandidateRules:
     absolute: bool = True         # 要绝对位置证据;**只有分层的单元测试**关掉(只测锚那一层)
     calibrated: bool = False
 
+
+#: Phase 4:离线的候选独立核对(见 :class:`BridgeLocalizer` 的 ``verify``)。**生产是 None**,生产代码里
+#: 没有地方设它;只有测试替身会换(``tests/conftest.py``)。
+OFFLINE_VERIFY: Callable[[tuple[float, float, float]], tuple[bool, str]] | None = None
 
 #: 暂定(**未标定**):2 s。现场 12-03 的发散 1.1–1.5 s 锁存,在这之前提交不了。
 PROVISIONAL_CANDIDATE = CandidateRules(confirm_s=2.0)
@@ -334,14 +338,20 @@ class BridgeLocalizer:
     def __init__(self, *, monotonic: Callable[[], float], keep: Path | str | None = None,
                  boot_id: str | None = None, odometry: bool = True,
                  kinematics: Kinematics = PROVISIONAL,
-                 candidate: CandidateRules | None = None) -> None:
-        """``keep``:锚记在这个文件里(重启读回,只拿来核;``None`` = 不记)。``monotonic`` 要是整台机器
+                 candidate: CandidateRules | None = None,
+                 verify: Callable[[tuple[float, float, float]], tuple[bool, str]] | None = None
+                 ) -> None:
+        """``verify``(Phase 4):**离线**的候选独立核对(回放工具、基线运行器按它们的模型核;测试替身),
+        同步回 (核过没有, 说明)。不给 = 用 :data:`OFFLINE_VERIFY`(生产是 ``None``:由运行时在后台拿
+        点云套图核,见 :mod:`nexwar_agent.prior_verify`)。
+        ``keep``:锚记在这个文件里(重启读回,只拿来核;``None`` = 不记)。``monotonic`` 要是整台机器
         同一个钟(``time.monotonic``:开机以来,代理重启不归零)—— 记下的锚按它算放了多久。``boot_id``:
         这一次开机的号(默认读 :data:`BOOT_ID_FILE`;读不到就不记)。``odometry`` 为假 = 根本没有里程
         (**只有离线回放**这么用,``replay.agent_view`` 没给里程时):核不了锚,稳下来就认(跟 W35 之前
         一样);真狗、仿真都有里程,不许这么用。"""
         self._now = monotonic
         self._odometry = odometry
+        self._verify_sync = verify
         #: 本机桥(``request(make, timeout_s) -> Reply``,没连上抛 :class:`LocalizerUnavailable`)。
         self.link: Any = None
         #: 跳变稳下来、重定位完:``on_corrected(修正量, 人给的)``。修正量 = 新 ``T`` ∘ 旧 ``T``⁻¹
@@ -438,7 +448,9 @@ class BridgeLocalizer:
         #: 重定位收敛期(提交那一帧到稳下来):(给的位置, 半径, 提交那一帧的时间戳)。这期间相邻两帧
         #: 挪得多是正常的收敛,改成比「离给的位置多远」。
         #: ``_reloc_area`` 是发请求时记的 (请求号, 位置, 半径)。
-        self._conv: tuple[tuple[float, float, float], float, float] | None = None
+        self._conv: tuple[tuple[float, float, float], float, float, float] | None = None
+        #: Phase 4:收敛期里已经到了先验范围外的那几帧(按能力上限互相比,判发散)
+        self._conv_out: deque[tuple[float, float, tuple[float, float, float]]] = deque()
         self._reloc_area: tuple[int, tuple[float, float, float], float] | None = None
         self._bounds: tuple[float, float, float, float] | None = None
         self._fatal_file = (self._keep.with_name(self._keep.name + ".fatal")
@@ -453,6 +465,14 @@ class BridgeLocalizer:
         self._void_why = "代理刚起来,定位会话还未核过"
         self._sessions = SessionCounter(self._keep.with_name(self._keep.name + ".session")
                                         if self._keep is not None else None)
+        #: Phase 4(V0.2.1 §2.1、§5 第 4 条、§7.1):**人给的位置只是先验,不是证据**。这一轮候选的锚是
+        #: 人给的(或工单 10 按点云比出来的)→ ``_need_verify``:提交前要独立核对(运行时拿点云套图:
+        #: 候选处够贴合、全图没有别处同样像)。``verify_want`` = (位姿世代, 候选位姿) 请运行时核;
+        #: 核过记在 ``_verified``(同一世代、候选没挪开才算);``verify_note`` 没核过的原因(给人看)。
+        self._need_verify = False
+        self._verified: tuple[int, tuple[float, float, float]] | None = None
+        self.verify_want: tuple[int, tuple[float, float, float]] | None = None
+        self.verify_note = ""
         #: 发出去的最后一个重定位请求号:带不大于它、又不是在等的那次的 ``reloc_id`` 的帧
         #: = 迟到的旧报文
         self._reloc_last = 0
@@ -521,8 +541,9 @@ class BridgeLocalizer:
         self._icp = p.icp_quality                        # 工单 11:原始 ICP 质量照实往上报
         if commit:
             ra = self._reloc_area
-            self._conv = ((ra[1], ra[2], stamp) if ra is not None and p.reloc_id is not None
-                          and ra[0] <= p.reloc_id else None)
+            self._conv = ((ra[1], ra[2], stamp, self._path) if ra is not None
+                          and p.reloc_id is not None and ra[0] <= p.reloc_id else None)
+            self._conv_out.clear()
         bad = self._fatal_check(p, stamp, now, commit)
         if commit:
             self._hist.clear()                       # 重定位提交:从这一帧重新比
@@ -632,6 +653,8 @@ class BridgeLocalizer:
             self.scan_disagree = ""
             self.find_note = ""
             self.unconfirmed, self.rival = "", None
+            self._need_verify = False
+            self._verified, self.verify_want, self.verify_note = None, None, ""
             self._fatal, self._candidate = "", None      # 换图:旧的那一轮作废
             self._fatal_restart = False
             self._void("换了图,定位会话作废")
@@ -863,11 +886,15 @@ class BridgeLocalizer:
                 self._anchor_m, self._anchor_yaw = ANCHOR_TRUSTED_M, ANCHOR_TRUSTED_YAW_RAD
                 self._anchor_what = "最后可信的位置(按里程推到现在)"
             else:
-                self._anchor_m = max(ANCHOR_M, 3 * sigma_xy)
+                # Phase 4:人给的位置是**先验范围**(V0.2.1 §7.1 R_HUMAN),不是证据;机器给的
+                # (RTK、自动找位置)照旧 3 m
+                self._anchor_m = max(HUMAN_PRIOR_M if human else ANCHOR_M, 3 * sigma_xy)
                 self._anchor_yaw = ANCHOR_YAW_RAD
                 self._anchor_what = "人给的位置" if human else "重定位给的位置"
             self._anchor_hold = req
             self._reloc_area = (req, self._anchor.pose, self._anchor_m)
+            self._need_verify = human and not trusted
+            self._verified, self.verify_want, self.verify_note = None, None, ""
             self._off_why = ""
             self.scan_disagree = ""                  # 新请了一次:点云套图的结论等它稳下来再核
             self.find_note = ""
@@ -875,7 +902,8 @@ class BridgeLocalizer:
                 self.unconfirmed, self.rival = "", None   # 用户 11-27:人给了位置就不再可疑
             self._save_keep()
             return Relocalize(req=req, map_id=map_ref[0], map_version=map_ref[1], x=pose[0],
-                              y=pose[1], yaw=pose[2], sigma_xy=sigma_xy, human=human)
+                              y=pose[1], yaw=pose[2], sigma_xy=sigma_xy, human=human,
+                              radius_m=0.0 if trusted else self._anchor_m)
         def undo() -> None:
             """这次没成:请求不等了;锚还是这次给的那个(没被换图清掉、没被更新的请求换掉)就退回去。"""
             self._forget_reloc(mine)
@@ -1093,6 +1121,9 @@ class BridgeLocalizer:
         self._anchor_what = "点云套图核过的位置"
         self._anchor_hold = None
         self._off_why = ""
+        # Phase 4:两处比出来定位器那处更像 ≠ 独立核过(没查图上别处像不像):照样要核
+        self._need_verify = True
+        self._verified, self.verify_want = None, None
         log.warning("%s:信定位器稳住的位置", why)
         self._save_keep()
         return True
@@ -1187,7 +1218,21 @@ class BridgeLocalizer:
         left = r.confirm_s - (new.at - self._cand_at)
         if left > 0:
             return f"候选位置在核:还要稳 {left:.1f} 秒{tag}"
+        if r.absolute and self._need_verify and not self._evidence(new):
+            fn = self._verify_sync if self._verify_sync is not None else OFFLINE_VERIFY
+            if fn is not None:
+                ok, why = fn(new.pose)
+                if ok:
+                    self._verified = (self.pose_gen, new.pose)
+                    self.verify_want, self.verify_note = None, ""
+                else:
+                    self.verify_note = why
         if r.absolute and not self._evidence(new):
+            if self._need_verify:
+                self.verify_want = (self.pose_gen, new.pose)
+                note = f":{self.verify_note}" if self.verify_note else ""
+                return (f"人给的位置只当先验(在 {self._anchor_m:.0f} m 范围里找),"
+                        f"候选等独立核对{note}")
             return ("代理手里没有能核绝对位置的锚(刚起来、或没可信过;只有里程一致不算):"
                     "请重新设位置")
         return ""
@@ -1199,17 +1244,47 @@ class BridgeLocalizer:
 
     def _evidence(self, new: _Fix) -> str:
         """这一轮候选有没有绝对位置证据(已按 ``_off_anchor`` 核过之后调):接着已验证会话的锚
-        (``continuation``)、给的位置(``prior``,暂收,Phase 4 换);没有回空串。"""
+        (``continuation``)、人给的先验经独立核对(``verified``,Phase 4)、机器给的位置(``prior``:
+        RTK、全图找到的);没有回空串。"""
         a = self._anchor
         if a is None:
             return ""
+        if self._need_verify:
+            v = self._verified
+            if (v is not None and v[0] == self.pose_gen
+                    and math.hypot(new.pose[0] - v[1][0], new.pose[1] - v[1][1]) <= ANCHOR_TRUSTED_M
+                    and abs(_wrap(new.pose[2] - v[1][2])) <= ANCHOR_TRUSTED_YAW_RAD):
+                return "verified"
+            return ""
         if a.source == GIVEN:
-            return "prior"
+            return "prior"                           # 机器给的:RTK(A 类)、全图找到(搜索)
         if a.source == FOUND:
             return "search"
         if not self._odometry or a.odom is None or new.odom is None or a.epoch != new.epoch:
             return ""                                # 里程接不上:可信过的位置推不过来
         return "continuation"
+
+    def confirm_verified(self, gen: int, pose: tuple[float, float, float], why: str) -> bool:
+        """Phase 4:运行时独立核对过 ``pose``(世代 ``gen`` 时请的)。世代变了(又设过位置、换过图)、
+        定位器此刻已离开那里 → 不算,回假。"""
+        f = self._fix
+        if gen != self.pose_gen or f is None or not self._need_verify:
+            return False
+        if (math.hypot(f.pose[0] - pose[0], f.pose[1] - pose[1]) > ANCHOR_TRUSTED_M
+                or abs(_wrap(f.pose[2] - pose[2])) > ANCHOR_TRUSTED_YAW_RAD):
+            return False
+        self._verified = (gen, (float(pose[0]), float(pose[1]), float(pose[2])))
+        self.verify_want, self.verify_note = None, ""
+        log.warning("候选位置独立核过(%s):可以提交", why)
+        return True
+
+    def verify_failed(self, gen: int, why: str) -> None:
+        """Phase 4:没核过(说不准、两处都像、没有点云……):候选照旧不提交,原因给人看;运行时过一会儿
+        再核。"""
+        if gen == self.pose_gen and self._need_verify:
+            if why != self.verify_note:
+                log.warning("候选位置独立核对没过:%s", why)
+            self.verify_note = why
 
     def confirm_found(self, pose: tuple[float, float, float]) -> bool:
         """自动找位置找到了 ``pose``、跟定位器此刻给的一致、没有另一处也很像(调用方核过):没有已提交
@@ -1254,14 +1329,28 @@ class BridgeLocalizer:
         if commit or not self._hist:
             return ""                                # 重定位提交、新连接的第一帧:不比跳变
         if self._conv is not None:
-            # 重定位收敛期:比离给的位置多远(给的半径 + 这期间最多能走的 + 正常修正)
-            g, r, t_c = self._conv
-            d = math.hypot(p.x - g[0], p.y - g[1])
-            lim = r + k.max_speed_mps * k.margin * max(0.0, stamp - t_c) + k.allow_m
-            if d > lim:
-                return f"重定位后离给的位置 {d:.1f} m(上限 {lim:.1f} m){tag}"
-            return ""
-        for t0, n0, q in reversed(self._hist):          # 从最近的一帧比起
+            # Phase 4(评审 12-03):重定位收敛期分两种 ——
+            # · 在先验范围内(给的半径 + 里程这期间挪过的 + 正常修正):定位器在找,不按相邻帧比;
+            # · 到了范围外:**不单凭这个锁存**(候选收敛到范围外 → 按锚核不过、拒候选、扩大搜索或求助,
+            #   见 ``_off_anchor``);范围外的帧之间再按能力上限比,还在不可解释地挪(发散)才是 FATAL
+            g, r, _t_c, path_c = self._conv
+            moved = max(0.0, self._path - path_c) if self._odometry else 0.0
+            if math.hypot(p.x - g[0], p.y - g[1]) <= r + moved + k.allow_m:
+                self._conv_out.clear()
+                return ""
+            out = self._conv_out
+            while out and now - out[0][1] > k.window_s:
+                out.popleft()
+            why = self._kin(p, stamp, now, out, tag) if out else ""
+            out.append((stamp, now, (p.x, p.y, p.yaw)))
+            return f"重定位收敛到给的范围外以后,{why}" if why else ""
+        return self._kin(p, stamp, now, self._hist, tag)
+
+    def _kin(self, p: Pose, stamp: float, now: float,
+             hist: deque[tuple[float, float, tuple[float, float, float]]], tag: str) -> str:
+        """这一帧跟 ``hist`` 里每一帧比:超出能力上限的位移或转角回原因,没有回空串。"""
+        k = self.kin
+        for t0, n0, q in reversed(hist):                 # 从最近的一帧比起
             # 时间戳往前走就按时间戳算;钟拨过(往回跳)按收到的时间算 —— 不因此放过跳变
             dt = stamp - t0 if stamp > t0 else max(0.0, now - n0)
             d = math.hypot(p.x - q[0], p.y - q[1])
@@ -1410,6 +1499,8 @@ class BridgeLocalizer:
             log.info("定位会话 %d 提交(%s)", self._session, self._settle_why)
         ref, human = self._ref, self._settle_human
         self._settle_human = False
+        self._need_verify = False                    # 提交了:以后跟着可信的帧走
+        self._verified, self.verify_want, self.verify_note = None, None, ""
         self._unverified = False                     # 按锚核过了(或一直连续、没有锚):从头记
         delta = None
         if ref is not None and ref.T is not None and new.T is not None and ref.epoch == new.epoch:

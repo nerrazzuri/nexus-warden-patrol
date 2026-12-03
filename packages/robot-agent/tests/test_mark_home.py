@@ -300,3 +300,39 @@ async def test_只标待命点_同样的检查同样回位置_狗上的原点不
     ack = [a for a in ears.by["cmd/ack"] if a["command_id"] == "s2"][-1]
     assert ack["result"] == "rejected" and "target" in ack["reason"]
     await rt.close()
+
+
+async def test_Phase4_按地图坐标标原点_不需要先定位_不用停在那儿(tmp_path):
+    """V0.2.1 §9.1(评审「建图原点与初始定位解耦」):设原点是确定性的坐标操作。定位还不可信、机器人在
+    别处、在动都能设;它不是定位证据(定位照样不可信)。"""
+    broker, c, ears, dog, rt = await _台(tmp_path)
+
+    async def 在走() -> bool:
+        return False
+    dog.stopped = 在走
+    assert rt.parts.nav.anchor.why_not(True), "还没定位"
+    await rt._on_cmd(_cmd("mark_home", {"name": "dock", "x": 4.0, "y": -1.5, "yaw": 1.0},
+                          "g1", c))
+    await _跑(rt, broker, n=2, r=dog, c=c)
+    ack = [a for a in ears.by["cmd/ack"] if a["command_id"] == "g1"][-1]
+    assert ack["result"] == "accepted", ack
+    assert ack["data"]["given"] is True and (ack["data"]["x"], ack["data"]["y"]) == (4.0, -1.5)
+    h = rt.parts.home
+    assert (h.pose.position.x, h.pose.position.y) == (4.0, -1.5)
+    assert rt.parts.nav.anchor.why_not(True), "设原点不是定位证据:定位照样不可信"
+    ev = _事件(ears, "home_marked")[-1]
+    assert ev["given"] is True
+    await rt.close()
+
+
+async def test_Phase4_按坐标标原点_图号不对_坐标不全_都拒(tmp_path):
+    broker, c, ears, dog, rt = await _台(tmp_path)
+    await rt._on_cmd(_cmd("mark_home", {"x": 1.0, "y": 1.0, "yaw": 0.0, "map_id": "m",
+                                        "map_version": "9"}, "g2", c))
+    await broker.drain()
+    assert _ack(ears)["reason"] == "map_mismatch"
+    await rt._on_cmd(_cmd("mark_home", {"x": 1.0, "y": 1.0}, "g3", c))
+    await broker.drain()
+    assert _ack(ears)["reason"].startswith("payload: yaw")
+    assert rt.parts.home is None or rt.parts.home.pose.position.x != 1.0
+    await rt.close()

@@ -192,3 +192,28 @@ def _测试误差界(monkeypatch):
     except ImportError:                                  # 没装代理包的环境:用不着
         return
     monkeypatch.setattr(motion_permit, "PRODUCTION_BOUNDS", _测试用已标定())
+
+
+# ---------------------------------------------------------------- 定位实施 Phase 4(独立核对)
+# 人给的位置只当先验,提交前要独立核对(生产拿点云套图)。站点测试的仿真没有感知点云:换成测试替身
+# 「一律核过」。同 packages/robot-agent/tests/conftest.py。
+
+
+class _测试用一律核过:
+    def __init__(self, rt):
+        self.rt = rt
+
+    async def verify(self, pose):
+        from nexwar_agent.prior_verify import Verification
+        return Verification(True, "测试替身:一律核过")
+
+
+@pytest.fixture(autouse=True)
+def _测试核对(monkeypatch):
+    try:
+        from nexwar_agent import prior_verify
+    except ImportError:
+        return
+    monkeypatch.setattr(prior_verify, "PRODUCTION", _测试用一律核过)
+    from nexwar_agent import bridge_localizer
+    monkeypatch.setattr(bridge_localizer, "OFFLINE_VERIFY", lambda pose: (True, "测试替身"))
