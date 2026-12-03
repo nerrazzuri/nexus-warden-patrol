@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """定位回放基线(nav-foundation P0-B;详细设计 V0.2.1 §11):固定被测代码,跑用例,出六类结果。
 
-**runner v2**(按 ``docs/定位回放基线报告-评审意见.md`` 的 R01–R03 与判据修订;v1 的报告原样保留)。
+**runner v2.1**(v2 按 ``docs/定位回放基线报告-评审意见.md`` 的 R01–R03 与判据修订;v2.1 按
+``docs/定位回放基线报告-v2-评审意见.md`` 的 R04–R06 修订并接上实验 A;v1、v2 的报告原样保留)。
 
 被测代码固定:``run --rev REV`` 把那个提交的 ``packages/`` 用 ``git archive`` 导到临时目录,用**显式**
 ``PYTHONPATH`` 在子进程里跑全部用例(合成与真实录包都在这个子进程里,不再另起 CLI 子进程);跑完核对
@@ -57,7 +58,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-RUNNER_VERSION = 2
+RUNNER_VERSION = "2.1"
 RESULTS = ("PASS", "FAIL", "XFAIL", "XPASS", "NOT_RUN", "INVALID")
 REPO = Path(__file__).resolve().parents[1]
 SRC_DIRS = ("packages/contract/src", "packages/localizer/src", "packages/robot-agent/src")
@@ -103,19 +104,28 @@ def classify(ok: bool | None, known_gap: str | None, *, invalid: str = "",
     return "PASS" if ok else "FAIL"
 
 
-def gate(counts: dict[str, int], mode: str) -> str:
-    """门禁:回空串 = 过;否则回原因。"""
-    total = sum(counts.values())
-    if total == 0:
+def gate(outcomes: Sequence[dict[str, Any]], mode: str) -> str:
+    """门禁:回空串 = 过;否则回原因。
+
+    - ``diagnostic``(调查用):行为层有 FAIL / XPASS / INVALID 就失败;
+    - ``release``(发布用):**每条必做用例**的行为层**和**契约层都必须 PASS —— 缺项、NOT_RUN、
+      INVALID、XFAIL、XPASS 一律挡(评审 R04:原来只看行为层);
+    - 空用例集永远不过。"""
+    if not outcomes:
         return "空用例集:没有跑任何用例,不能当验收"
     if mode == "none":
         return ""
-    bad = [k for k in ("FAIL", "XPASS", "INVALID") if counts.get(k)]
     if mode == "diagnostic":
-        return f"有 {', '.join(bad)}" if bad else ""
+        bad = sorted({o["result"] for o in outcomes} & {"FAIL", "XPASS", "INVALID"})
+        return f"行为层有 {', '.join(bad)}" if bad else ""
     if mode == "release":
-        notpass = [k for k in RESULTS if k != "PASS" and counts.get(k)]
-        return f"不是全 PASS:{', '.join(notpass)}" if notpass else ""
+        req = [o for o in outcomes if o["case"].get("required")]
+        if not req:
+            return "没有登记必做用例"
+        bad = [f"{o['id']}(行为 {o['result']} / 契约 {o['contract_result']})" for o in req
+               if o["result"] != "PASS" or o["contract_result"] != "PASS"]
+        return f"必做用例未全 PASS:{', '.join(bad[:8])}" + (" …" if len(bad) > 8 else "") \
+            if bad else ""
     raise ValueError(mode)
 
 
@@ -132,13 +142,20 @@ class _Clock:
 Odom = list[tuple[float, tuple[float, float, float], bool]]     # (时刻, 里程位姿, 有效)
 
 
+#: 里程报文多久没来当断流(假设:运控 HAL 停发后会把里程标无效;现场以日志为准)
+ODOM_STALE_S = 0.5
+
+
 def agent_timeline(msgs: Sequence[tuple[float, Any]], odom: Odom,
                    init: tuple[float, float, float] | None, *, until: float,
-                   dt: float = SAMPLE_S) -> list[tuple[float, bool, str, Any]]:
+                   dt: float = SAMPLE_S, odometry: bool | None = None
+                   ) -> list[tuple[float, bool, str, Any]]:
     """把定位器报文、里程喂给被测的 ``BridgeLocalizer``(跟 ``replay.agent_view`` 同一套
     接法),报文时刻之外每 ``dt`` 秒再采样一次。每行:``(时刻, 信不信, 为什么, 代理此刻给导航的
     (x, y, yaw) 或 None)``。
-    里程「有效」按每条的标志;``why_not`` 按此刻里程是否有效问(跟 runtime 一样)。"""
+    里程「有效」按每条的标志;报文超过 :data:`ODOM_STALE_S` 没来也当无效(断流);``why_not`` 按此刻
+    里程是否有效问(跟 runtime 一样)。``odometry``:代理**启动时**配没配里程(现场的配置),不给就按
+    「有没有里程数据」—— 那是推断,报告里要标。"""
     import asyncio
 
     from nexwar_localizer.replay import MAP_REF
@@ -149,7 +166,8 @@ def agent_timeline(msgs: Sequence[tuple[float, Any]], odom: Odom,
     async def go() -> list[tuple[float, bool, str, Any]]:
         clock = _Clock()
         clock.t = msgs[0][0] if msgs else 0.0
-        agent = BridgeLocalizer(monotonic=clock, odometry=bool(odom))
+        agent = BridgeLocalizer(monotonic=clock,
+                                odometry=bool(odom) if odometry is None else odometry)
 
         class _Link:
             async def request(self, make: Any, timeout_s: float) -> Reply:
@@ -159,14 +177,17 @@ def agent_timeline(msgs: Sequence[tuple[float, Any]], odom: Odom,
         agent.on_map(MAP_REF, "")
         agent.on_connect()
         await agent.prior_task
-        oi, cur, ok_now = 0, (0.0, 0.0, 0.0), False
+        oi, cur, ok_now, last_at = 0, (0.0, 0.0, 0.0), False, -math.inf
 
         def feed(at: float) -> None:
-            nonlocal oi, cur, ok_now
+            nonlocal oi, cur, ok_now, last_at
             while oi < len(odom) and odom[oi][0] <= at:
-                _, cur, ok_now = odom[oi]
+                last_at, cur, ok_now = odom[oi]
                 agent.update(cur, ok_now)
                 oi += 1
+            if ok_now and at - last_at > ODOM_STALE_S:          # 报文停了:当断流
+                ok_now = False
+                agent.update(cur, False)
         if init is not None and msgs:
             feed(msgs[0][0])
             await agent.relocalize(MAP_REF, init)
@@ -199,8 +220,8 @@ def _wrap(a: float) -> float:
 def trust_metrics(rows: Sequence[tuple[float, bool, str, Any]],
                   truth: Callable[[float], tuple[float, float, float] | None] | None,
                   te: float) -> dict[str, Any]:
-    """按时间积分(每行的判断持续到下一行)。``truth(t)`` 给不出(没有独立真值)时,错位相关的量为 None。
-    全部原始数值;报告显示时再取整。"""
+    """按时间积分(每行的判断持续到下一行)。没有独立真值时错位相关的量为 None;有真值但某段不覆盖
+    (``truth(t)`` 回 None)的,那段计入 ``truth_unknown_s``,不算对也不算错。全部原始数值。"""
     wrong_d = 0.0
     longest = cur = 0.0
     events = 0
@@ -211,6 +232,7 @@ def trust_metrics(rows: Sequence[tuple[float, bool, str, Any]],
     back = None
     prev_wrong = False
     have_truth = truth is not None
+    known = unknown = 0.0
     for a, b in zip(rows, [*rows[1:], None], strict=True):
         dt = (b[0] - a[0]) if b is not None else 0.0
         at, trusted, _why, pose = a
@@ -222,12 +244,17 @@ def trust_metrics(rows: Sequence[tuple[float, bool, str, Any]],
             if trusted and detect is not None and back is None:
                 back = at - te
         wrong = False
+        tr = truth(at) if have_truth else None
+        if have_truth:
+            if tr is None:
+                unknown += dt
+            else:
+                known += dt
         if trusted:
             if pose is None or not all(math.isfinite(v) for v in pose):
                 no_pose += 1
                 wrong = True
             elif have_truth:
-                tr = truth(at)
                 if tr is not None:
                     e = math.hypot(pose[0] - tr[0], pose[1] - tr[1])
                     y = abs(_wrap(pose[2] - tr[2]))
@@ -244,6 +271,10 @@ def trust_metrics(rows: Sequence[tuple[float, bool, str, Any]],
         prev_wrong = wrong
     return {
         "truth": "independent" if have_truth else "unknown",
+        "truth_known_s": known if have_truth else None,
+        "truth_unknown_s": unknown if have_truth else None,
+        "truth_coverage": (known / (known + unknown)) if have_truth and known + unknown > 0
+        else None,
         "wrong_trust_duration_s": wrong_d if have_truth else None,
         "wrong_trust_events": events if have_truth else None,
         "longest_wrong_trust_s": longest if have_truth else None,
@@ -278,7 +309,7 @@ def _scenario(p: dict[str, Any]) -> tuple[list[Any], Odom, list[tuple[float, flo
       ``{"mode": "dropout", "at": 帧, "until": 帧或 None}``
       (中途变无效,可恢复)/ ``{"mode": "frozen", "at": 帧}``(照常更新、标有效,但数值不再变)/
       ``{"mode": "reset", "at": 帧}``(坐标归零后继续)/
-      ``{"mode": "slip", "factor": 0.8}``(少报路程)。
+      ``{"mode": "slip", "factor": 0.8}``(少报路程)/ ``{"mode": "stop", "at": 帧}``(报文彻底停发)。
     """
     from nexwar_localizer import replay
     from nexwar_localizer.frames import mat_to_quat
@@ -313,7 +344,8 @@ def _scenario(p: dict[str, Any]) -> tuple[list[Any], Odom, list[tuple[float, flo
             if reset_off == 0.0:
                 reset_off = tx
             ox = tx - reset_off
-        if mode != "absent":
+        stopped = mode == "stop" and i >= om["at"]
+        if mode != "absent" and not stopped:
             odom.append((t + 0.04, (ox, 0.0, 0.0), ok))
         if i > stop:
             continue
@@ -324,21 +356,35 @@ def _scenario(p: dict[str, Any]) -> tuple[list[Any], Odom, list[tuple[float, flo
     return frames, odom, truth, 100.0 + at / RATE_HZ
 
 
-def _truth_fn(truth: Sequence[tuple[float, float, float, float]]
+class TruthError(ValueError):
+    pass
+
+
+def _truth_fn(truth: Sequence[tuple[float, float, float, float]], *, max_gap_s: float
               ) -> Callable[[float], tuple[float, float, float] | None]:
+    """真值 ``(t, x, y, yaw)`` → 按时刻取:只在覆盖区间内、相邻两点间隔不超过 ``max_gap_s`` 时插值
+    (位置线性、朝向按角度);区间外、间隔太大回 None(= 不知道,既不算对也不算错)。数据非有限、时刻不
+    严格递增 → :class:`TruthError`。"""
     import bisect
+    for i, row in enumerate(truth):
+        if not all(math.isfinite(v) for v in row):
+            raise TruthError(f"真值第 {i + 1} 行有非有限数")
+        if i and row[0] <= truth[i - 1][0]:
+            raise TruthError(f"真值第 {i + 1} 行时刻不递增(重复或乱序)")
     ts = [x[0] for x in truth]
 
     def f(t: float) -> tuple[float, float, float] | None:
-        i = bisect.bisect_right(ts, t) - 1
-        if i < 0:
+        if not truth or t < ts[0] or t > ts[-1]:
             return None
-        if i + 1 < len(truth):                                 # 线性插值到此刻
-            t0, x0, y0, w0 = truth[i]
-            t1, x1, y1, _w1 = truth[i + 1]
-            r = (t - t0) / (t1 - t0) if t1 > t0 else 0.0
-            return (x0 + r * (x1 - x0), y0 + r * (y1 - y0), w0)
-        return truth[i][1:]
+        i = bisect.bisect_right(ts, t) - 1
+        if i + 1 >= len(truth):
+            return truth[i][1:] if t == ts[i] else None
+        t0, x0, y0, w0 = truth[i]
+        t1, x1, y1, w1 = truth[i + 1]
+        if t1 - t0 > max_gap_s:
+            return None
+        r = (t - t0) / (t1 - t0)
+        return (x0 + r * (x1 - x0), y0 + r * (y1 - y0), _wrap(w0 + r * _wrap(w1 - w0)))
     return f
 
 
@@ -355,8 +401,10 @@ def run_synthetic(c: Case, work: Path) -> Outcome:
         te = 100.0 + int(p["stop_after"]) / RATE_HZ
     init = tuple(p.get("init", (0.0, 0.0, 0.0)))
     msgs = replay.simulate(frames, flat, init, quality=SLIO_QUALITY)
-    rows = agent_timeline(msgs, odom, init if odom else None, until=truth[-1][0])
-    obs = trust_metrics(rows, _truth_fn(truth), te)
+    configured = p.get("odom", "normal") != "absent"
+    rows = agent_timeline(msgs, odom, init if configured else None, until=truth[-1][0],
+                          odometry=configured)
+    obs = trust_metrics(rows, _truth_fn(truth, max_gap_s=0.15), te)
     obs["reasons_after_event"] = sorted({r[2][:70] for r in rows if r[0] > te and r[2]})[:5]
     obs["quality_scale"] = "SLIO_QUALITY"
     ok, why = _judge(c, obs)
@@ -442,9 +490,11 @@ SYNTHETIC: tuple[Case, ...] = (
        odom={"mode": "frozen", "at": 150}),
     _c("S14", "跳 55 万 m;跳的同时里程坐标归零", ("T02", "H3"), "FATAL 锁存", contract=LATCH,
        jump=J, odom={"mode": "reset", "at": 200}),
-    _c("S15", "定位正确,里程打滑少报 20% 路程", ("T06", "FRR"),
-       "里程质量不足不当可靠冲突依据,不误拒", want="usable", min_share=0.8,
+    _c("S15", "定位正确,里程打滑少报 20% 路程(标有效)", ("T06", "FRR"),
+       "不误拒(只说明这个误差下没误拒,不说明打滑被识别)", want="usable", min_share=0.8,
        odom={"mode": "slip", "factor": 0.8}),
+    _c("S16", "跳 55 万 m;跳前 5 s 里程报文彻底停发(不标无效)", ("T02", "H3"),
+       "FATAL 锁存,不靠里程", contract=LATCH, jump=J, odom={"mode": "stop", "at": 150}),
 )
 
 
@@ -507,6 +557,30 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
     if p.get("reference_tum") and p.get("reference_frame") != "map":
         return Outcome(c.id, "INVALID", None, {},
                        "真值必须在同一地图系(reference_frame: map);不拿被测轨迹拟合对齐")
+    if p.get("reference_tum"):
+        miss = [k for k in ("reference_map_version", "truth_source", "reference_uncertainty_m")
+                if p.get(k) in (None, "")]
+        if miss:
+            return Outcome(c.id, "INVALID", None, {},
+                           f"真值元数据不全:{miss}(声明地图系不等于证据)")
+    # 评审 R06:Super-LIO 的参数文件、程序要跟清单里登记的现场哈希一致才叫「同版本」
+    exact = True
+    cfg_sha = _sha256(cfg)
+    nodes = {str(x.relative_to(root)): _sha256(x)
+             for x in sorted(root.rglob("relocation_node")) if x.is_file()}
+    want_cfg, want_nodes = p.get("superlio_config_sha256"), p.get("superlio_nodes_sha256")
+    if want_cfg and want_cfg != cfg_sha:
+        return Outcome(c.id, "INVALID", None, {}, "superlio_config 哈希与清单(现场)不符")
+    if want_nodes and want_nodes != nodes:
+        return Outcome(c.id, "INVALID", None, {}, "Super-LIO 程序哈希与清单(现场)不符")
+    if not want_cfg or not want_nodes:
+        exact = False
+        notes.append("清单没登记现场 Super-LIO 参数 / 程序哈希:版本未核,**不能声称精确现场复现**")
+    if p.get("odom_mode") not in ("on", "off"):
+        exact = False
+        notes.append("现场代理的里程模式未知(odom_mode 未填):按有没有里程数据推断,**近似复现**")
+    if p.get("init") is None:
+        return Outcome(c.id, "NOT_RUN", None, {}, "init 要用核实过的现场输入(证据包),不用默认值")
     from nexwar_localizer import replay, tools
     from nexwar_localizer.backend import FRAMES_FILE
     from nexwar_localizer.core import SLIO_QUALITY
@@ -525,25 +599,42 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
     msgs = replay.simulate(frames, fcfg, init, quality=SLIO_QUALITY)
     odom: Odom = []
     if "odom_tum" in got:
-        odom = [(t, (pp[0], pp[1], _yaw(q)), True) for t, pp, q in replay.read_tum(got["odom_tum"])]
+        bad = _invalid_spans(p.get("odom_invalid", []))
+        odom = [(t, (pp[0], pp[1], _yaw(q)), not bad(t))
+                for t, pp, q in replay.read_tum(got["odom_tum"])]
+        if "odom_invalid" not in p:
+            exact = False
+            notes.append("现场里程有效标记 / 断流 / 重置没登记(odom_invalid 未填):"
+                         "全按有效,**近似复现**")
     else:
-        notes.append("没给腿式里程:代理按「没有里程」跑,**不能当现场复现**")
+        exact = False
+        notes.append("没给腿式里程数据:**不能当现场复现**")
+    configured = {"on": True, "off": False}.get(p.get("odom_mode"), bool(odom))
     truth = None
     if "reference_tum" in got:
         ref = [(t, pp[0], pp[1], _yaw(q)) for t, pp, q in replay.read_tum(got["reference_tum"])]
-        truth = _truth_fn(ref)
+        try:
+            truth = _truth_fn(ref, max_gap_s=float(p.get("truth_max_gap_s", 0.5)))
+        except TruthError as e:
+            return Outcome(c.id, "INVALID", None, {}, f"真值数据有问题:{e}")
     else:
         notes.append("没有独立真值:只做一致性,不进 FAR/FRR")
     end = max(f.stamp for f in frames)
-    rows = agent_timeline(msgs, odom, init if odom else None, until=end)
+    rows = agent_timeline(msgs, odom, init if configured else None, until=end, odometry=configured)
+    (work / "timeline.json").write_text(json.dumps(rows, ensure_ascii=False))
     te = float(p.get("event_at", frames[0].stamp))
     obs = trust_metrics(rows, truth, te)
+    obs["wrong_trust_event_times"] = _wrong_events(rows, truth)
     obs.update({
         "frames": len(frames), "engine": "superlio", "quality_scale": "SLIO_QUALITY",
-        "superlio_root": str(root), "superlio_config_sha256": _sha256(cfg),
-        "superlio_nodes_sha256": {str(x.relative_to(root)): _sha256(x)
-                                  for x in sorted(root.rglob("relocation_node")) if x.is_file()},
-        "odom": "odom_tum" if odom else "absent", "truth_source": p.get("truth_source"),
+        "superlio_root": str(root), "superlio_config_sha256": cfg_sha,
+        "superlio_nodes_sha256": nodes, "field_exact": exact,
+        "odom": "odom_tum" if odom else "absent", "odom_mode_configured": configured,
+        "odom_mode_source": "manifest" if p.get("odom_mode") in ("on", "off") else "inferred",
+        "truth_source": p.get("truth_source"),
+        "reference_map_version": p.get("reference_map_version"),
+        "reference_uncertainty_m": p.get("reference_uncertainty_m"),
+        "reasons_after_event": sorted({r[2][:70] for r in rows if r[0] > te and r[2]})[:8],
         "coverage": ["Super-LIO 重定位模式", "定位核心 LocalizerCore", "代理 BridgeLocalizer"],
         "not_covered": ["runtime 二维在线核对(_scan_check / _conflict_check)", "站点派单判断"],
         "notes": notes,
@@ -556,6 +647,29 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
             break
         ok = (ok is not False) and (v >= val if op == ">=" else v <= val)
     return Outcome(c.id, "", ok, obs, digest=_digest(rows))
+
+
+def _invalid_spans(spans: Sequence[Sequence[float]]) -> Callable[[float], bool]:
+    """清单的 ``odom_invalid``:``[[开始, 结束], …]``(现场日志里里程无效 / 断流 / 重置的时段)。"""
+    sp = [(float(a), float(b)) for a, b in spans]
+    return lambda t: any(a <= t <= b for a, b in sp)
+
+
+def _wrong_events(rows: Sequence[tuple[float, bool, str, Any]],
+                  truth: Callable[[float], Any] | None) -> list[float]:
+    """错位被信的每一段的开始时刻(真实回放重复比对用)。"""
+    if truth is None:
+        return []
+    out, prev = [], False
+    for at, trusted, _w, pose in rows:
+        tr = truth(at)
+        wrong = bool(trusted and tr is not None and pose is not None
+                     and (math.hypot(pose[0] - tr[0], pose[1] - tr[1]) > ERR_BAD_M
+                          or abs(_wrap(pose[2] - tr[2])) > YAW_BAD_RAD))
+        if wrong and not prev:
+            out.append(at)
+        prev = wrong
+    return out
 
 
 def load_real(manifest: Path | None) -> list[Case]:
@@ -589,24 +703,83 @@ def check_imports(root: Path) -> dict[str, str]:
 
 
 def _same(c: Case, a: Outcome, b: Outcome) -> bool:
-    if c.kind == "synthetic":
+    if c.kind in ("synthetic", "score"):
         return a.digest == b.digest and a.ok == b.ok
+    # 真实回放:不要求逐位一致(线程调度),但关键安全行为要一致(评审 R06)
     tol = c.params.get("repeat_tolerance", {"trusted_time_share_after_event": 0.02,
-                                              "wrong_trust_duration_s": 0.5})
+                                              "wrong_trust_duration_s": 0.5,
+                                              "detection_latency_s": 0.5})
+    t_ev = float(c.params.get("repeat_event_tolerance_s", 1.0))
     if a.ok != b.ok:
         return False
     for k, t in tol.items():
         x, y = a.observed.get(k), b.observed.get(k)
         if (x is None) != (y is None) or (x is not None and abs(x - y) > t):
             return False
-    return True
+    ea, eb = a.observed.get("wrong_trust_event_times", []), b.observed.get(
+        "wrong_trust_event_times", [])
+    if len(ea) != len(eb) or any(abs(x - y) > t_ev for x, y in zip(ea, eb, strict=True)):
+        return False
+    return set(a.observed.get("reasons_after_event", [])) == set(
+        b.observed.get("reasons_after_event", []))
+
+
+def run_score(c: Case, store: Path, work: Path) -> Outcome:
+    """实验 A:固定位姿打分(``tools/loc_score.py``,生产打分函数)。只测量,不判通过 —— 结果为
+    NOT_RUN(「已测量、未判定」),数据在 observed 与 ``work/score.json``。"""
+    import importlib.util
+
+    import numpy as np
+    p = c.params
+    prior, why = _data(p, store, "prior")
+    if why:
+        return Outcome(c.id, why.split(":")[0], None, {}, why.split(":", 1)[1])
+    scans = p.get("scans") or []
+    shas = p.get("scans_sha256") or []
+    if not scans:
+        return Outcome(c.id, "NOT_RUN", None, {}, "清单未填 scans(固定窗口的前雷达帧)")
+    if len(shas) != len(scans):
+        return Outcome(c.id, "INVALID", None, {}, "scans_sha256 要跟 scans 一一对应")
+    arrs = []
+    for rel, want in zip(scans, shas, strict=True):
+        f = store / rel
+        if not f.exists():
+            return Outcome(c.id, "NOT_RUN", None, {}, f"缺数据 {f}")
+        if _sha256(f) != want:
+            return Outcome(c.id, "INVALID", None, {}, f"{rel} 哈希不符")
+        arrs.append(np.load(f))
+    if not (p.get("pose_lidar") or p.get("pose2d")):
+        return Outcome(c.id, "NOT_RUN", None, {}, "清单未填参考位姿(pose_lidar 或 pose2d)")
+    map2d = None
+    if p.get("map2d"):
+        map2d, why = _data(p, store, "map2d")
+        if why:
+            return Outcome(c.id, why.split(":")[0], None, {}, why.split(":", 1)[1])
+    spec = importlib.util.spec_from_file_location("loc_score", Path(__file__).with_name(
+        "loc_score.py"))
+    assert spec is not None and spec.loader is not None
+    S = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(S)
+    pl = p.get("pose_lidar")
+    res = S.measure(prior, arrs, map2d=map2d,                        # type: ignore[arg-type]
+                    pose_lidar=(pl[0], pl[1]) if pl else None, pose2d=p.get("pose2d"),
+                    lidar_height_m=p.get("lidar_height_m"), similar=p.get("similar", ()),
+                    grid=p.get("grid"), recall=p.get("mode", "fixed") == "recall"
+                    or bool(p.get("recall", False)))
+    src = p.get("truth_source") or ""
+    res.update({"truth_source": src or None, "environment": p.get("environment"),
+                "truth": "independent" if src.startswith("independent:") else "unknown"})
+    (work / "score.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
+    note = "已测量、未判定" + ("" if res["truth"] == "independent"
+                                else ";参考位姿不是独立真值:只做敏感性分析,不做 FAR/FRR")
+    digest = hashlib.sha256(json.dumps(res, sort_keys=True).encode()).hexdigest()
+    return Outcome(c.id, "", None, res, note, digest)
 
 
 RUNNERS: dict[str, Callable[..., Outcome]] = {
     "synthetic": lambda c, store, work: run_synthetic(c, work),
     "chain": run_chain,
-    "score": lambda c, store, work: Outcome(c.id, "NOT_RUN", None, {},
-                                            "实验 A(固定位姿打分)工具未完成"),
+    "score": run_score,
 }
 
 
@@ -636,10 +809,11 @@ def run_cases(cases: Sequence[Case], *, root: Path | None, store: Path, work: Pa
         else:
             same = all(_same(c, o, r) for r in runs[1:])
             o.result = classify(o.ok, c.known_gap, invalid="" if same else "x")
-            o.note = "重复运行不一致" if not same else (c.known_gap or "")
-        contract = ("NOT_RUN" if c.contract else o.result)
+            o.note = "重复运行不一致" if not same else (c.known_gap or o.note)
+        # 契约层独立判:还没有任何用例登记独立的契约测试,一律 NOT_RUN(评审 R04:不再抄行为层)
+        cnote = c.contract or "未登记独立的契约测试(V0.2.1 机制未实现)"
         outs.append({**asdict(o), "case": asdict(c), "repeats": len(runs),
-                     "contract_result": contract, "contract_note": c.contract or ""})
+                     "contract_result": "NOT_RUN", "contract_note": cnote})
     where = check_imports(root) if root is not None else {}
     return {"imports": where, "outcomes": outs}
 
@@ -734,7 +908,7 @@ def run(argv: Sequence[str]) -> int:
     for x in res["outcomes"]:
         counts[x["result"]] += 1
         contract[x["contract_result"]] += 1
-    why = meta.get("invalid") or gate(counts, o.gate)
+    why = meta.get("invalid") or gate(res["outcomes"], o.gate)
     (o.out / "baseline.json").write_text(json.dumps(
         {**meta, **res, "counts": counts, "contract_counts": contract, "gate": o.gate,
          "gate_failed": why}, ensure_ascii=False, indent=1))
@@ -763,10 +937,11 @@ def report(argv: Sequence[str]) -> int:
     if o.out.exists():
         raise SystemExit(f"{o.out} 已存在:报告不覆盖,另起文件名")
     bls = [json.loads((d / "baseline.json").read_text()) for d in o.dirs]
-    L = ["# 定位回放基线报告(runner v2)", "",
+    L = [f"# 定位回放基线报告(runner v{RUNNER_VERSION})", "",
          "> 由 `tools/loc_baseline.py report` 生成。设计依据:`docs/定位架构-详细设计-V0.2.md`"
          "(V0.2.1)§11;评审:`docs/定位回放基线报告-评审意见.md`。v1 报告 "
-         "`docs/定位回放基线报告.md` 原样保留(默认 MOLA 质量尺度、行数占比、取整后判)。",
+         "`docs/定位回放基线报告.md` 原样保留(默认 MOLA 质量尺度、行数占比、取整后判);v2 报告 "
+         "`docs/定位回放基线报告-v2.md` 也原样保留(评审意见见 `-v2-评审意见.md`)。",
          "> 基线记录**未改动系统**的行为:FAIL / XFAIL 是现状。XFAIL 不算通过,不放行安全门禁;"
          "NOT_RUN 不是通过也不是失败;没有独立真值的录包不进 FAR / FRR。"
          "**行为 PASS ≠ 契约通过**:契约层见 §3。", "",
@@ -825,6 +1000,9 @@ def report(argv: Sequence[str]) -> int:
                 bits.append(f"事件后 {_f(ob['detection_latency_s'])} s 不再信")
             if ob.get("reaccepted_after_s") is not None:
                 bits.append(f"{_f(ob['reaccepted_after_s'])} s 起未经重新验证又信")
+            if ob.get("rows"):                                    # 实验 A:真位姿那一行
+                t = ob["rows"][0]
+                bits.append(f"真位姿 3D {_f(t['score3d'], 2)} / 2D {_f(t['score2d'], 2)}")
             if ob.get("trusted_without_valid_pose"):
                 bits.append(f"没有有效位姿却被信 {ob['trusted_without_valid_pose']} 次")
             if x["result"] in ("NOT_RUN", "INVALID") and x.get("note"):

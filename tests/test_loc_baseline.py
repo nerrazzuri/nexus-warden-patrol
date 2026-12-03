@@ -28,7 +28,7 @@ def test_合成用例的结果与登记一致(case, tmp_path):
     assert o["result"] == want, (
         f"{case.id} {case.title}:登记为 {want},这次是 {o['result']} —— XPASS 要人工核查后改登记;"
         f"观测 {json.dumps(o['observed'], ensure_ascii=False)}")
-    assert o["contract_result"] == ("NOT_RUN" if case.contract else want)
+    assert o["contract_result"] == "NOT_RUN"          # 还没有独立的契约测试(评审 R04)
 
 
 def test_六类结果的判法():
@@ -40,19 +40,27 @@ def test_六类结果的判法():
     assert B.classify(True, None, invalid="重复运行不一致") == "INVALID"
 
 
-def _counts(**kw):
-    return {k: kw.get(k, 0) for k in B.RESULTS}
+def _o(i, result="PASS", contract="PASS", required=True):
+    return {"id": i, "result": result, "contract_result": contract,
+            "case": {"required": required}}
 
 
 def test_门禁():
-    assert B.gate(_counts(), "diagnostic")                       # 空用例集不是通过
-    assert B.gate(_counts(), "none")
-    assert not B.gate(_counts(PASS=3, XFAIL=2, NOT_RUN=1), "diagnostic")
+    assert B.gate([], "diagnostic") and B.gate([], "release") and B.gate([], "none")
+    assert not B.gate([_o("a"), _o("b", "XFAIL"), _o("c", "NOT_RUN")], "diagnostic")
     for bad in ("FAIL", "XPASS", "INVALID"):
-        assert B.gate(_counts(PASS=1, **{bad: 1}), "diagnostic")
-    assert not B.gate(_counts(PASS=3), "release")
+        assert B.gate([_o("a"), _o("b", bad)], "diagnostic")
+    assert not B.gate([_o("a"), _o("b")], "release")
     for bad in ("XFAIL", "NOT_RUN", "FAIL", "XPASS", "INVALID"):
-        assert B.gate(_counts(PASS=1, **{bad: 1}), "release")
+        assert B.gate([_o("a"), _o("b", bad)], "release")
+    assert B.gate([_o("a", required=False)], "release")          # 没登记必做 → 不过
+
+
+def test_release_门禁_行为全过但必做契约没跑_必须失败():
+    """评审 R04 反例。"""
+    outs = [_o("a", "PASS", "NOT_RUN"), _o("b", "PASS", "PASS")]
+    assert not B.gate(outs, "diagnostic")
+    assert "a" in B.gate(outs, "release")
 
 
 def test_重复运行各用独立目录_第二次无效不被第一次掩盖(tmp_path):
@@ -160,3 +168,76 @@ def test_被测模块不在被测代码目录里就拒绝(tmp_path):
     import nexwar_localizer.core  # noqa: F401  确保至少加载了一个
     with pytest.raises(RuntimeError, match="不是被测代码"):
         B.check_imports(tmp_path)
+
+
+def test_真值_覆盖区间外与间隔太大是不知道_朝向按角度插值():
+    f = B._truth_fn([(0.0, 0.0, 0.0, 3.1), (1.0, 1.0, 0.0, -3.1), (5.0, 2.0, 0.0, 0.0)],
+                    max_gap_s=2.0)
+    assert f(-0.1) is None and f(5.1) is None and f(3.0) is None
+    x, _y, w = f(0.5)
+    assert x == 0.5 and abs(abs(w) - 3.14159) < 0.01                # 跨 ±π 走近路
+
+
+def test_真值_乱序重复非有限都拒绝():
+    for bad in ([(0.0, 0, 0, 0), (0.0, 1, 0, 0)], [(1.0, 0, 0, 0), (0.0, 1, 0, 0)],
+                [(0.0, float("nan"), 0, 0)]):
+        with pytest.raises(B.TruthError):
+            B._truth_fn(bad, max_gap_s=1.0)
+
+
+def test_真值不覆盖的时段不算对也不算错():
+    rows = [(0.0, True, "", (9.0, 0.0, 0.0)), (1.0, True, "", (9.0, 0.0, 0.0)),
+            (2.0, False, "x", None)]
+    m = B.trust_metrics(rows, lambda t: None, -1.0)
+    assert m["wrong_trust_duration_s"] == 0.0 and m["truth_unknown_s"] == 2.0
+    assert m["truth_coverage"] == 0.0
+
+
+def test_里程报文停了当断流(monkeypatch):
+    """报文彻底停发(不是标无效)超过 ODOM_STALE_S,代理收到的是「里程无效」。"""
+    from nexwar_localizer import replay
+    from nexwar_localizer.core import SLIO_QUALITY
+    from nexwar_localizer.frames import Frames
+
+    from nexwar_agent.bridge_localizer import BridgeLocalizer
+    case = next(c for c in B.SYNTHETIC if c.id == "S16")
+    frames, odom, _t, _te = B._scenario(case.params)
+    assert odom[-1][0] < frames[-1].stamp - 10                      # 报文真的停了,不是标无效
+    assert all(ok for _t, _p, ok in odom)
+    seen = []
+    orig = BridgeLocalizer.update
+    monkeypatch.setattr(BridgeLocalizer, "update",
+                        lambda self, o, ok=True: (seen.append(ok), orig(self, o, ok))[1])
+    flat = Frames(up=(0.0, 0.0, 1.0), sensor_up=(0.0, 0.0, 1.0),
+                  sensor_forward=(1.0, 0.0, 0.0), sensor_height=0.0)
+    msgs = replay.simulate(frames[:100], flat, (0.0, 0.0, 0.0), quality=SLIO_QUALITY)
+    B.agent_timeline(msgs, odom[:30], (0.0, 0.0, 0.0), until=frames[99].stamp, odometry=True)
+    assert True in seen and seen[-1] is False
+
+
+def _chain_store(tmp_path, **extra):
+    store = _store(tmp_path)
+    (store / "slio").mkdir()
+    cfg = store / "slio.yaml"
+    cfg.write_text("x: 1\n")
+    p = {"bag": "b", "bag_sha256": B._sha256(store / "b"), "prior": "p",
+         "prior_sha256": B._sha256(store / "p"), "init": [0, 0, 0],
+         "superlio_root": str(store / "slio"), "superlio_config": str(cfg), **extra}
+    return store, p
+
+
+def test_真实录包_SuperLIO_参数哈希与现场不符是_INVALID(tmp_path):
+    store, p = _chain_store(tmp_path, superlio_config_sha256="0" * 64)
+    o = B.run_cases([B.Case("R4", "chain", "t", (), "", params=p)], root=None, store=store,
+                    work=tmp_path / "w")["outcomes"][0]
+    assert o["result"] == "INVALID" and "现场" in o["note"]
+
+
+def test_真实录包_真值元数据不全是_INVALID(tmp_path):
+    store, p = _chain_store(tmp_path)
+    (store / "ref.tum").write_text("0 0 0 0 0 0 0 1\n")
+    p.update(reference_tum="ref.tum", reference_tum_sha256=B._sha256(store / "ref.tum"),
+             reference_frame="map")
+    o = B.run_cases([B.Case("R5", "chain", "t", (), "", params=p)], root=None, store=store,
+                    work=tmp_path / "w")["outcomes"][0]
+    assert o["result"] == "INVALID" and "元数据" in o["note"]
