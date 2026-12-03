@@ -168,3 +168,27 @@ def _new_site_armed(request, monkeypatch):
     测这条本身的带 ``new_site_unset`` 标记。"""
     if request.node.get_closest_marker("new_site_unset") is None:
         monkeypatch.setattr(_modes, "NEW_SITE_SET_BY", "")
+
+
+# ---------------------------------------------------------------- 定位实施 Phase 3(T22)
+# 生产只有「未标定」的误差界,签不出生产运动许可(机器人自主不许动,这是预期)。
+# 这里的站点测试把真代理拉起来派任务,测的是许可之上的行为:换成测试替身(定位可信时说已标定)。
+# 只在测试进程里;生产代码里没有能换它的配置。同 packages/robot-agent/tests/conftest.py。
+
+
+class _测试用已标定:
+    def bound(self, anchor, odom_ok):
+        from nexwar_agent import motion_permit
+        b = motion_permit.Uncalibrated().bound(anchor, odom_ok)
+        if b.source == "unknown":
+            return b
+        return motion_permit.ErrorBound("calibrated", b.position_m, b.yaw_rad, applicable=True)
+
+
+@pytest.fixture(autouse=True)
+def _测试误差界(monkeypatch):
+    try:
+        from nexwar_agent import motion_permit
+    except ImportError:                                  # 没装代理包的环境:用不着
+        return
+    monkeypatch.setattr(motion_permit, "PRODUCTION_BOUNDS", _测试用已标定())

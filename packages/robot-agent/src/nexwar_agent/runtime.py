@@ -248,7 +248,8 @@ class AgentRuntime:
                  persons_snapshots: Path | None = None,
                  persons_listen: tuple[str, int] | None = None, persons_key: bytes | None = None,
                  persons_peer: str | None = None,
-                 obs_socket: Path | None = None, nav2_socket: Path | None = None) -> None:
+                 obs_socket: Path | None = None, nav2_socket: Path | None = None,
+                 motion_bounds: Any = None) -> None:
         self.registration = registration
         #: RTK 来源(W09e,``nexwar_agent.rtk``:自己的串口驱动或厂家的);没配是 None。
         self.rtk = rtk
@@ -259,6 +260,13 @@ class AgentRuntime:
         self._rtk_reloc: asyncio.Task | None = None
         self.topics = registration.topics
         self.hal = hal
+        from nexwar_agent.bridges.hal_nav import LOC_DEGRADED_MPS
+        from nexwar_agent.motion_permit import MotionArbiter, PermitIssuer
+        #: Phase 3 最终指令仲裁:装在 ``_guard_velocity`` 那一道闸上;运动许可管理每拍续签(``step``)。
+        #: ``motion_bounds``:误差界来源,不给就是生产那一份(未标定 → 不签生产许可,T22)。
+        self.arbiter = MotionArbiter(monotonic or time.monotonic)
+        self.permits = PermitIssuer(self._anchor_now, self.arbiter, monotonic or time.monotonic,
+                                    bounds=motion_bounds, degraded_mps=LOC_DEGRADED_MPS)
         self._guard_velocity(hal)
         self.boot_id = boot_id or f"boot-{uuid.uuid4().hex[:10]}"
         self._now = now_ms
@@ -420,10 +428,12 @@ class AgentRuntime:
             src.link = self._locsrv
             src.on_corrected = self._loc_corrected
             parts.nav.use_anchor(src)
+            self._hook_anchor(src)
         elif parts is not None:
             anchor = OdomAnchor(identity=odom_identity)
             anchor.on_map(loaded_map)
             parts.nav.use_anchor(anchor)
+            self._hook_anchor(anchor)
         self.events = EventBook(store_dir / "events.jsonl", boot_id=self.boot_id, now_ms=now_ms)
         self.idem = IdempotencyStore(store_dir / "idempotency.jsonl")
         self.processor = CommandProcessor(
@@ -1352,6 +1362,16 @@ class AgentRuntime:
                         log.exception("受力锁着时停车失败")
                 return VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
                                       rejected=True, reason=why.split(":", 1)[0] or "force")
+            code, why = self.arbiter.check(cmd, self.loaded_map)
+            if code:
+                self.arbiter.rejected += 1
+                if cmd.vx or cmd.vy or cmd.wz:
+                    try:
+                        await hal.stop()
+                    except Exception:
+                        log.exception("仲裁拒了速度命令后停车失败")
+                return VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
+                                      rejected=True, reason=f"{code}: {why}")
             cap = self._cap_now()
             v = math.hypot(cmd.vx, cmd.vy)
             if v > cap:
@@ -1359,6 +1379,47 @@ class AgentRuntime:
                 cmd = dataclasses.replace(cmd, vx=cmd.vx * k, vy=cmd.vy * k)
             return await inner(cmd)
         hal.set_velocity = guarded  # type: ignore[method-assign]
+
+    # ------------------------------------------------------------ Phase 3:运动许可、撤销、提交事务
+
+    def _anchor_now(self) -> Any:
+        return self.parts.nav.anchor if self.parts is not None else None
+
+    def _hook_anchor(self, a: Any) -> None:
+        """定位源的两条通道接到仲裁器:会话作废 → 直接撤销;新会话 → 提交事务。已经有会话的(仿真按原样
+        的里程锚定一装上就锚好了)当场补做提交事务。起飞前检查问得到「签不签得出许可」。"""
+        if self.parts is not None:
+            nav = self.parts.nav
+            nav.permit_why = lambda: self.permits.why_not(bool(getattr(nav, "odom_ok", True)))
+        a.on_void = self._loc_revoke
+        a.on_commit = self._loc_commit
+        if getattr(a, "session", None) is not None and self.arbiter.session != a.session:
+            self._loc_commit(a.session)
+
+    def _loc_commit(self, n: int) -> None:
+        """提交事务(§4.2a):许可此刻是空的(作废时撤销过)→ 导航丢掉旧路径、旧指令、重新规划 →
+        仲裁器切到新会话。下一拍许可管理才签新会话的许可。哪一步抛错,定位源就不提交这个会话。"""
+        if self.parts is not None:
+            self.parts.nav.on_loc_session(n)
+        self.arbiter.switch(n)
+        log.info("定位会话 %d:导航、仲裁器已切过去,等许可", n)
+
+    def _loc_revoke(self, why: str) -> None:
+        """独立撤销(§6.3a):定位会话作废 → 仲裁器当场不认这个会话;最近还在动就马上叫停,不等下一条
+        命令、不等许可过期。"""
+        if not self.arbiter.revoke(why):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._revoke_stop(why))
+
+    async def _revoke_stop(self, why: str) -> None:
+        try:
+            await self.hal.stop()
+        except Exception:
+            log.exception("运动许可撤销后叫停失败(%s)", why)
 
     def _cap_now(self) -> float:
         """此刻有效的全狗限速(过期了就是不限)。"""
@@ -3520,6 +3581,8 @@ class AgentRuntime:
                 self._speed_cap_told = sc
                 if self.transport.connected:
                     await self._publish_caps()
+            # Phase 3:运动许可每拍续签(条件不满足就撤回);导航这一拍发的速度按它仲裁
+            self.permits.tick(bool(getattr(self.parts.nav, "odom_ok", True)))
             await self.parts.step(dt_s)          # 两个桥:导航状态机 + 设备事件
             await self._enforce_head()
         try:

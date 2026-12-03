@@ -1,0 +1,280 @@
+"""运动许可与最终指令仲裁(定位架构 V0.2.1 §1、§4.2a、§4.3、§6;实施 Phase 3)。
+
+三个问题分开答(§0):定位可信 ≠ 允许运动。这里是第三层:
+
+- :class:`PermitIssuer`(运动许可管理):每拍看定位状态、**误差界来源**、会话,签发带有效期的
+  :class:`Permit`;条件不满足就不签、并撤回手里的许可。
+- :class:`MotionArbiter`(最终指令仲裁):每条**自主**速度命令发出前查许可(会话、地图、序号、有效期、
+  模式、速度)和独立撤销;任一不过 → 零速。装在 ``hal.set_velocity`` 那唯一一道闸上
+  (``AgentRuntime._guard_velocity``),谁拿着这个 HAL 都绕不过去。
+
+**生产误差界只认 ``calibrated``**(§6.1,T22):本模块只有一个生产实现 :class:`Uncalibrated` ——
+还没有标定过的误差界(Phase 6 拿现场数据标定),它对 σ 只能给 ``provisional``,所以
+**生产自主运动默认不许动**。
+这是预期行为,不是缺陷;**不是配置开关**:没有哪个参数能让 provisional 签出生产许可。测试换误差界来源
+用构造参数(依赖注入,tests/conftest.py 里那一份测试替身),生产代码里没有绕过的路。
+
+受控运动实验许可(§6.1「实验许可」,构建级、不进生产包)**本阶段不做**:没有它,任何非生产运动也走不了
+生产许可。
+
+命令来源(:data:`ORIGINS`):
+
+- ``nav``(默认):按地图位姿算出来的导航命令。要带算它时用的定位会话号 ``session``,跟许可、仲裁器
+  当前会话都对得上才放 —— 新会话不执行旧会话的路径和指令(§4.2a)。**没标来源的命令按 nav 算**,
+  不带会话就拒(默认拒绝)。
+- ``relative``:跟人、保持距离 —— 这一拍按相对观测算的,不沿用旧路径;照样要有效许可。
+- ``teleop``:人遥控(有自己的帧有效期、松手就停)。不要定位许可;受力锁、急停、限速照旧管。
+
+零速命令永远放行(停车不需要许可)。
+
+时钟(§4.3、I02):许可的截止时间是**签发方的单调时钟上的绝对时刻**(同一进程、同一个单调钟),
+仲裁器再跟「收到时刻 + TTL」取更早;延迟到达的、序号合法但已过截止的许可都不收。不用墙上时间。
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+log = logging.getLogger(__name__)
+
+#: 许可有效期(秒)。**暂定**(§6.4「短」):每拍(0.1 s)续一次,健康管理卡住 0.5 s 就失效。
+PERMIT_TTL_S = 0.5
+#: 命令来源。
+ORIGINS = ("nav", "relative", "teleop")
+#: 误差界来源三态(§6.1)。
+BOUND_SOURCES = ("unknown", "provisional", "calibrated")
+#: 仲裁拒绝的原因码(``VelocityResult.reason``;导航桥据此写任务失败原因)。
+REJECT_CODES = ("no_permit", "permit_revoked", "permit_expired", "permit_session",
+                "permit_map", "permit_speed", "permit_origin")
+
+
+@dataclass(frozen=True)
+class ErrorBound:
+    """定位误差界(§6.1)。``source`` 三态;``applicable``:当前工况在标定的适用域之内。"""
+
+    source: str
+    position_m: float = math.inf
+    yaw_rad: float = math.inf
+    applicable: bool = False
+
+    def __post_init__(self) -> None:
+        if self.source not in BOUND_SOURCES:
+            raise ValueError(f"误差界来源只能是 {BOUND_SOURCES},给的是 {self.source!r}")
+
+
+class BoundSource(Protocol):
+    def bound(self, anchor: Any, odom_ok: bool) -> ErrorBound: ...
+
+
+class Uncalibrated:
+    """生产唯一的误差界来源(Phase 6 标定之前):有 σ 就是 ``provisional``,没有就是 ``unknown``。
+
+    **永远不给 calibrated。**"""
+
+    def bound(self, anchor: Any, odom_ok: bool) -> ErrorBound:
+        sx = getattr(anchor, "sigma_xy", None)
+        sy = getattr(anchor, "sigma_yaw", None)
+        if not isinstance(sx, (int, float)) or not math.isfinite(sx):
+            return ErrorBound("unknown")
+        yaw = sy if isinstance(sy, (int, float)) and math.isfinite(sy) else math.inf
+        return ErrorBound("provisional", float(sx), float(yaw), applicable=False)
+
+
+#: 生产默认。**不要在生产代码里换它**;测试用构造参数注入替身。
+PRODUCTION_BOUNDS: BoundSource = Uncalibrated()
+
+
+@dataclass(frozen=True)
+class Permit:
+    """普通导航许可(§6、§6.3a)。``deadline``:签发方单调钟上的绝对截止时刻(秒)。"""
+
+    kind: str
+    session: int
+    map_ref: tuple[str, str]
+    seq: int
+    deadline: float
+    max_speed_mps: float
+
+
+class MotionArbiter:
+    """最终指令仲裁(§6.3a)。**不读定位器**:它知道的会话、许可、撤销都是别人告诉它的 ——
+    健康管理卡住不签,许可自己过期;撤销(FATAL、作废、换图)走 :meth:`revoke`,不等过期。"""
+
+    def __init__(self, monotonic: Callable[[], float]) -> None:
+        self._mono = monotonic
+        self._permit: Permit | None = None
+        self._until = -math.inf                         # 本地截止 = min(源端截止, 收到 + TTL)
+        self._seq = 0                                   # 收过的最大许可序号(旧的、乱序的不收)
+        #: 当前已提交、而且提交事务已切到这里的会话(:meth:`switch`)。``None``:没有。
+        self.session: int | None = None
+        #: 被撤销过的会话号上限:不大于它的会话的许可一律不收(撤销直达,不靠续期)。
+        self._floor = 0
+        self.revoked_why = ""
+        #: 最近一条放行的自主命令是不是非零(撤销时据此马上叫停)。
+        self.moving = False
+        self.rejected = 0
+
+    # ---------------------------------------------------------------- 许可、会话、撤销
+
+    def switch(self, session: int) -> None:
+        """提交事务第 4 步(§4.2a):切到新会话。旧许可作废;会话号只升不降。"""
+        if self.session is not None and session <= self.session:
+            raise ValueError(f"仲裁器会话只升不降:当前 {self.session},给的 {session}")
+        if session <= self._floor:
+            raise ValueError(f"会话 {session} 已被撤销(≤ {self._floor}),不能再切回来")
+        self.session = session
+        self._permit, self._until = None, -math.inf
+        self.revoked_why = ""
+
+    def accept(self, p: Permit) -> str:
+        """收下一份许可;不收回原因。"""
+        now = self._mono()
+        if p.kind != "navigate":
+            return f"许可种类 {p.kind!r} 不认"
+        if p.seq <= self._seq:
+            return f"许可序号 {p.seq} 不比收过的 {self._seq} 新(旧的或乱序)"
+        if self.session is None or p.session != self.session:
+            return f"许可的会话 {p.session} 不是仲裁器当前会话 {self.session}"
+        if p.session <= self._floor:
+            return f"会话 {p.session} 已被撤销"
+        if p.deadline <= now:
+            return "许可到的时候已经过期(在途延迟)"
+        self._seq = p.seq
+        self._permit = p
+        self._until = min(p.deadline, now + PERMIT_TTL_S)
+        return ""
+
+    def withdraw(self, why: str) -> None:
+        """许可管理这拍不签了(定位变差、断流):撤回手里的许可。会话还在,条件回来可以再签。"""
+        if self._permit is not None:
+            log.info("运动许可撤回:%s", why)
+        self._permit, self._until = None, -math.inf
+
+    def revoke(self, why: str) -> bool:
+        """**独立撤销**(FATAL、会话作废、重新初始化、换图):当前会话作废,它的许可再也不收。
+        回 ``True`` 表示最近还在动(调用方马上叫停)。"""
+        if self.session is not None:
+            self._floor = max(self._floor, self.session)
+        if self.session is not None or self._permit is not None:
+            log.warning("运动许可撤销:%s", why)
+        self.session = None
+        self._permit, self._until = None, -math.inf
+        self.revoked_why = why
+        moving, self.moving = self.moving, False
+        return moving
+
+    @property
+    def permit(self) -> Permit | None:
+        return self._permit if self._mono() < self._until else None
+
+    # ---------------------------------------------------------------- 每条命令
+
+    def check(self, cmd: Any, map_ref: tuple[str, str] | None) -> tuple[str, str]:
+        """``(原因码, 说明)``;放行是 ``("", "")``。零速和遥控只记不拦(遥控另有自己的闸)。"""
+        origin = getattr(cmd, "origin", "nav")
+        zero = not (cmd.vx or cmd.vy or cmd.wz)
+        if zero:
+            if origin != "teleop":
+                self.moving = False
+            return "", ""
+        if origin == "teleop":
+            return "", ""
+        if origin not in ORIGINS:
+            return "permit_origin", f"命令来源 {origin!r} 不认"
+        p = self._permit
+        if p is None or self.session is None:
+            why = (f"运动许可已撤销:{self.revoked_why}" if self.revoked_why and self.session is None
+                   else "没有运动许可")
+            return ("permit_revoked" if self.revoked_why and self.session is None
+                    else "no_permit"), why
+        if self._mono() >= self._until:
+            return "permit_expired", "运动许可过期了(健康管理没续)"
+        if p.session != self.session:
+            return "permit_session", f"许可的会话 {p.session} 不是当前会话 {self.session}"
+        if origin == "nav":
+            cs = getattr(cmd, "session", None)
+            if cs is None or cs != self.session:
+                return "permit_session", (f"命令按会话 {cs} 的位姿算的,当前会话是 {self.session}:"
+                                          "不执行旧会话的路径和指令")
+        if map_ref is None or tuple(map_ref) != tuple(p.map_ref):
+            return "permit_map", f"导航用的地图 {map_ref} 不是许可的地图 {p.map_ref}"
+        if math.hypot(cmd.vx, cmd.vy) > p.max_speed_mps + 1e-9:
+            return "permit_speed", (f"速度 {math.hypot(cmd.vx, cmd.vy):.2f} m/s 超过许可的 "
+                                    f"{p.max_speed_mps:.2f} m/s")
+        self.moving = True
+        return "", ""
+
+
+class PermitIssuer:
+    """运动许可管理(§6):每拍 :meth:`tick` 一次,条件都满足就签一份短许可给仲裁器,否则撤回。
+
+    签发条件(§6.1、§6.2、T22):
+    - 定位可信(``anchor.ok``),而且有已提交的会话、没有锁存;
+    - 误差界 ``calibrated`` 且在适用域内(生产 :class:`Uncalibrated` 永远不满足);
+    - 有地图。
+    速度上限:定位变差(``degraded``)时压到 ``degraded_mps``(降级预算本身在 Phase 5)。"""
+
+    def __init__(self, anchor: Any, arbiter: MotionArbiter, monotonic: Callable[[], float],
+                 *, bounds: BoundSource | None = None, degraded_mps: float = math.inf) -> None:
+        #: 定位源(``BridgeLocalizer`` / ``OdomAnchor``),或者每次现取它的函数(换图会换导航部件)。
+        self._anchor = anchor
+        self.arbiter = arbiter
+        self._mono = monotonic
+        self.bounds = bounds if bounds is not None else PRODUCTION_BOUNDS
+        self.degraded_mps = degraded_mps
+        self._seq = 0
+        self.why = "还没签过许可"
+
+    @property
+    def anchor(self) -> Any:
+        a = self._anchor
+        return a() if callable(a) and not hasattr(a, "why_not") else a
+
+    def why_not(self, odom_ok: bool) -> str:
+        """现在签不出许可的原因;能签是空串。"""
+        a = self.anchor
+        if a is None:
+            return "没有定位源(没装导航)"
+        why = a.why_not(odom_ok)
+        if why:
+            return f"定位不可信:{why}"
+        if getattr(a, "latched", False):
+            return "定位严重异常锁存着"
+        s = getattr(a, "session", None)
+        if s is None:
+            return "没有已提交的定位会话"
+        if getattr(a, "map_ref", None) is None:
+            return "没有加载地图"
+        b = self.bounds.bound(a, odom_ok)
+        if b.source != "calibrated":
+            return (f"定位误差界是 {b.source}(未标定):不签生产运动许可"
+                    "(标定之前生产自主运动不许动,这是预期行为)")
+        if not b.applicable:
+            return "定位误差界超出标定的适用域:不签生产运动许可"
+        if self.arbiter.session != s:
+            return f"定位会话 {s} 的提交事务还没切到仲裁器"
+        return ""
+
+    def tick(self, odom_ok: bool) -> str:
+        why = self.why_not(odom_ok)
+        if why:
+            if why != self.why:
+                log.info("运动许可不签:%s", why)
+            self.why = why
+            self.arbiter.withdraw(why)
+            return why
+        a = self.anchor
+        self._seq += 1
+        deg = getattr(a, "degraded", None)
+        cap = self.degraded_mps if callable(deg) and deg(odom_ok) else math.inf
+        p = Permit(kind="navigate", session=a.session, map_ref=tuple(a.map_ref), seq=self._seq,
+                   deadline=self._mono() + PERMIT_TTL_S, max_speed_mps=cap)
+        got = self.arbiter.accept(p)
+        if got:
+            log.warning("仲裁器不收许可:%s", got)
+        self.why = got
+        return got

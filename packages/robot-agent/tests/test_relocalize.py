@@ -129,8 +129,9 @@ async def test_没有任务_狗在动_不收(tmp_path):
     """遥控开着走(直接下 HAL 速度,不经任务):狗在动就不收。"""
     from nexwar_contract.hal import VelocityCommand
     broker, c, ears, dog, rt = await _台(tmp_path)
+    # Phase 3:没标来源的按导航命令算、要许可(默认拒绝);遥控标 teleop
     await dog.set_velocity(VelocityCommand(seq=1, ttl_ms=5000, frame="base", vx=0.5, vy=0.0,
-                                           wz=0.0))
+                                           wz=0.0, origin="teleop"))
     dog.tick(0.2)
     await rt._on_cmd(_cmd("relocalize", {"x": 0, "y": 0, "yaw": 0}, "m1", c))
     await broker.drain()

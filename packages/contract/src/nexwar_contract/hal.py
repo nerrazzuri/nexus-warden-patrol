@@ -51,10 +51,18 @@ class VelocityCommand:
     vx: float
     vy: float
     wz: float
+    #: 谁发的(定位实施 Phase 3,代理的最终仲裁看它):``nav`` 按地图位姿算的导航命令(默认 —— 没标的
+    #: 按它算,要带会话号)、``relative`` 跟人 / 保持距离、``teleop`` 人遥控。适配器不看。
+    origin: str = "nav"
+    #: ``nav`` 命令算的时候用的定位会话号;跟当前会话对不上的不执行。
+    session: int | None = None
 
     def __post_init__(self) -> None:
         if self.ttl_ms <= 0:
             raise ContractError("VelocityCommand: ttl_ms 必须为正")
+        if self.origin not in ("nav", "relative", "teleop"):
+            raise ContractError("VelocityCommand: origin 只能是 nav/relative/teleop,"
+                                f"给的是 {self.origin!r}")
 
 
 @dataclass(frozen=True)

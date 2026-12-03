@@ -331,7 +331,8 @@ class FollowTask(Task):
         self._backing = "retreat"
         self._vseq += 1
         got = await self._hal.set_velocity(VelocityCommand(
-            seq=self._vseq, ttl_ms=BACK_CMD_TTL_MS, frame="base", vx=cmd[0], vy=0.0, wz=cmd[1]))
+            seq=self._vseq, ttl_ms=BACK_CMD_TTL_MS, frame="base", vx=cmd[0], vy=0.0, wz=cmd[1],
+            origin="relative"))                         # 自主的:照样要运动许可(Phase 3)
         if getattr(got, "rejected", False):
             log.warning("跟人 %s:退的速度被 HAL 拒了(%s)", self.task_id, getattr(got, "reason", ""))
         return True

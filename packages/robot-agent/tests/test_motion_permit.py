@@ -1,0 +1,379 @@
+"""定位实施 Phase 3 契约测试:运动许可与最终指令仲裁(设计 V0.2.1 §4.2a、§4.3、§6;T10、T17、T22、
+I01、I02)。
+
+上半是许可管理、仲裁器本身(假定位源,时钟手拨);下半是真代理 + 仿真狗 + 仿真定位器(本机桥)的端到端。
+I01 的真机部分(进程被杀、断网、命令停发、最后一条非零命令滞留时**实测**停车时间与距离)只能在
+真机上验收,这里只钉软件那一层:速度命令的有效期在独立执行层(仿真狗 / 旁路进程
+``motion/vel_gate.hpp``)到期自停。
+"""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+from test_relocalize import _goto
+from test_runtime_localizer import _候选不等时间, 台子  # noqa: F401 - 夹具(autouse)跟着用
+
+from nexwar_agent import motion_permit as mp
+from nexwar_agent.motion_permit import (
+    PERMIT_TTL_S,
+    ErrorBound,
+    MotionArbiter,
+    Permit,
+    PermitIssuer,
+    Uncalibrated,
+)
+from nexwar_contract.hal import VelocityCommand
+
+M = ("m", "1")
+
+
+class 钟:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+class 假定位:
+    def __init__(self):
+        self.why = ""
+        self.latched = ""
+        self.session: int | None = 1
+        self.map_ref = M
+        self.sigma_xy = 0.1
+        self.sigma_yaw = 0.02
+        self.deg = ""
+
+    def why_not(self, odom_ok):
+        return self.why
+
+    def degraded(self, odom_ok):
+        return self.deg
+
+
+class 已标定:
+    def __init__(self, applicable=True):
+        self.applicable = applicable
+
+    def bound(self, anchor, odom_ok):
+        return ErrorBound("calibrated", 0.2, 0.05, applicable=self.applicable)
+
+
+def _台(bounds=None):
+    c, a = 钟(), 假定位()
+    arb = MotionArbiter(c)
+    iss = PermitIssuer(a, arb, c, bounds=bounds if bounds is not None else 已标定(),
+                       degraded_mps=0.3)
+    arb.switch(1)
+    return c, a, arb, iss
+
+
+def _走(session=1, vx=0.5, origin="nav"):
+    return VelocityCommand(seq=1, ttl_ms=300, frame="base", vx=vx, vy=0.0, wz=0.0,
+                           origin=origin, session=session)
+
+
+# ---------------------------------------------------------------- T22:未标定不签生产许可
+
+
+@pytest.mark.parametrize("bounds,why", [
+    (Uncalibrated(), "provisional"),
+    (已标定(applicable=False), "适用域"),
+])
+def test_T22_误差界不是已标定且在适用域内_不签生产许可_自主命令零速(bounds, why):
+    c, a, arb, iss = _台(bounds)
+    got = iss.tick(True)
+    assert why in got and arb.permit is None
+    assert arb.check(_走(), M)[0] == "no_permit"
+
+
+def test_T22_生产默认就是未标定_没有能换的配置():
+    """生产代码里误差界来源只有一种;``PermitIssuer`` 不给 bounds 就用它。"""
+    assert isinstance(Uncalibrated().bound(假定位(), True), ErrorBound)
+    assert Uncalibrated().bound(假定位(), True).source == "provisional"
+    a = 假定位()
+    a.sigma_xy = math.nan
+    assert Uncalibrated().bound(a, True).source == "unknown"
+    assert mp.Uncalibrated.bound.__doc__ is None or "calibrated" not in (
+        mp.Uncalibrated.bound.__doc__ or "")
+
+
+def test_T22_生产误差界换回来以后_签不出(生产误差界):
+    c, a = 钟(), 假定位()
+    arb = MotionArbiter(c)
+    arb.switch(1)
+    iss = PermitIssuer(a, arb, c)                       # 不给 bounds:生产那一份
+    assert "未标定" in iss.tick(True)
+
+
+# ---------------------------------------------------------------- 默认拒绝、来源
+
+
+def test_默认拒绝_没标来源的命令按导航算_不带会话不放():
+    c, a, arb, iss = _台()
+    iss.tick(True)
+    plain = VelocityCommand(seq=1, ttl_ms=300, frame="base", vx=0.3, vy=0.0, wz=0.0)
+    assert plain.origin == "nav" and arb.check(plain, M)[0] == "permit_session"
+    assert arb.check(_走(), M) == ("", "")
+
+
+def test_零速永远放行_遥控不要定位许可_跟人要():
+    c, a, arb, iss = _台()
+    assert arb.check(_走(vx=0.0), M) == ("", "")
+    assert arb.check(_走(origin="teleop", session=None), M) == ("", "")
+    assert arb.check(_走(origin="relative", session=None), M)[0] == "no_permit"
+    iss.tick(True)
+    assert arb.check(_走(origin="relative", session=None), M) == ("", "")
+
+
+# ---------------------------------------------------------------- T10:过期、断流、地图不符
+
+
+def test_T10_许可没人续_到期零速():
+    c, a, arb, iss = _台()
+    iss.tick(True)
+    assert arb.check(_走(), M) == ("", "")
+    c.t += PERMIT_TTL_S + 0.01                          # 健康管理卡住:不再 tick
+    assert arb.check(_走(), M)[0] == "permit_expired"
+
+
+def test_T10_定位断流_当拍撤回许可():
+    c, a, arb, iss = _台()
+    iss.tick(True)
+    a.why = "定位器的位置不新鲜"
+    assert "不新鲜" in iss.tick(True)
+    assert arb.check(_走(), M)[0] == "no_permit"
+
+
+def test_T10_地图版本不符_零速():
+    c, a, arb, iss = _台()
+    iss.tick(True)
+    assert arb.check(_走(), ("m", "2"))[0] == "permit_map"
+    assert arb.check(_走(), None)[0] == "permit_map"
+
+
+def test_定位变差_许可限速_超了零速():
+    c, a, arb, iss = _台()
+    a.deg = "推算中"
+    iss.tick(True)
+    assert arb.permit.max_speed_mps == pytest.approx(0.3)
+    assert arb.check(_走(vx=0.5), M)[0] == "permit_speed"
+    assert arb.check(_走(vx=0.3), M) == ("", "")
+
+
+def test_锁存或没有会话_不签():
+    c, a, arb, iss = _台()
+    a.latched = "跳了 3 m"
+    assert "锁存" in iss.tick(True)
+    a.latched, a.session = "", None
+    assert "没有已提交的定位会话" in iss.tick(True)
+
+
+# ------------------------------------------------------------ T17 / I02:卡死、旧指令、时钟、延迟
+
+
+def test_T17_旧会话的命令积压_新会话不执行():
+    c, a, arb, iss = _台()
+    iss.tick(True)
+    arb.revoke("重新设位置")
+    a.session = 2
+    arb.switch(2)
+    iss.tick(True)
+    assert arb.check(_走(session=1), M)[0] == "permit_session"
+    assert arb.check(_走(session=2), M) == ("", "")
+
+
+def test_T17_I02_序号合法但在途延迟已过截止的许可_不收():
+    c, a, arb, iss = _台()
+    late = Permit(kind="navigate", session=1, map_ref=M, seq=99, deadline=c.t + 0.2,
+                  max_speed_mps=math.inf)
+    c.t += 0.3                                          # 路上耽搁了 0.3 s
+    assert "过期" in arb.accept(late) and arb.permit is None
+
+
+def test_T17_I02_有效期取源端截止与本地收到加TTL的更早者_不能被延长():
+    c, a, arb, iss = _台()
+    p = Permit(kind="navigate", session=1, map_ref=M, seq=5, deadline=c.t + 10.0,
+               max_speed_mps=math.inf)
+    assert arb.accept(p) == ""
+    c.t += PERMIT_TTL_S + 0.01
+    assert arb.permit is None, "源端给 10 s 也只按本地收到 + TTL 算"
+
+
+def test_T17_旧序号_重复_乱序的许可不收():
+    c, a, arb, iss = _台()
+    iss.tick(True)
+    n = iss._seq
+    old = Permit(kind="navigate", session=1, map_ref=M, seq=n, deadline=c.t + 0.4,
+                 max_speed_mps=math.inf)
+    assert "不比收过的" in arb.accept(old)
+
+
+def test_T17_只用单调钟_墙上时间回拨不影响():
+    """仲裁器只拿构造时给的单调钟;许可里没有墙上时间(§4.3)。"""
+    assert "wall" not in {f for f in Permit.__dataclass_fields__} and "stamp" not in {
+        f for f in Permit.__dataclass_fields__}
+
+
+def test_I02_重启以后不认旧会话的许可():
+    c = 钟()
+    arb = MotionArbiter(c)                              # 重启:新仲裁器什么都没有
+    p = Permit(kind="navigate", session=3, map_ref=M, seq=1, deadline=c.t + 0.4,
+               max_speed_mps=math.inf)
+    assert "不是仲裁器当前会话" in arb.accept(p)
+    arb.switch(4)
+    assert "不是仲裁器当前会话" in arb.accept(p)
+    assert arb.check(_走(session=3), M)[0] == "no_permit"
+
+
+# ---------------------------------------------------------------- 独立撤销
+
+
+def test_撤销直达_那个会话的许可再也不收_不等过期():
+    c, a, arb, iss = _台()
+    iss.tick(True)
+    assert arb.check(_走(), M) == ("", "")
+    assert arb.revoke("定位严重异常") is True, "刚才在动:调用方要马上叫停"
+    code, why = arb.check(_走(), M)
+    assert code == "permit_revoked" and "严重异常" in why
+    p = Permit(kind="navigate", session=1, map_ref=M, seq=10 ** 6, deadline=c.t + 0.4,
+               max_speed_mps=math.inf)
+    assert arb.accept(p)
+    with pytest.raises(ValueError):
+        arb.switch(1)
+    assert "当前会话" in iss.tick(True) or arb.permit is None
+
+
+def test_没在动时撤销_不用叫停():
+    c, a, arb, iss = _台()
+    iss.tick(True)
+    assert arb.check(_走(vx=0.0), M) == ("", "")
+    assert arb.revoke("换图") is False
+
+
+# ------------------------------------------------------------ 端到端(真代理 + 仿真狗 + 仿真定位器)
+
+
+@pytest.fixture
+async def 台(tmp_path):
+    t = await 台子().起(tmp_path)
+    yield t
+    await t.收()
+
+
+async def test_T22_端到端_生产误差界_定位可信也不起飞_狗不动(tmp_path, 生产误差界):
+    t = await 台子().起(tmp_path)
+    try:
+        await t.连()
+        assert t.rt.parts.nav.anchor.ok(True), "定位是可信的"
+        x0, y0 = t.dog.x, t.dog.y
+        await t.rt._on_cmd(_goto(2.0, 0.0, "g1", t.c))
+        await t.拍(30)
+        from test_relocalize import _事件
+        failed = _事件(t.ears, "task_failed")
+        assert failed and "没有运动许可" in failed[-1]["reason"], t.ears.by.get("event")
+        assert "未标定" in failed[-1]["reason"]
+        assert math.hypot(t.dog.x - x0, t.dog.y - y0) < 1e-6
+    finally:
+        await t.收()
+
+
+async def test_测试误差界下照常走(台):
+    t = 台
+    await t.连()
+    await t.rt._on_cmd(_goto(1.0, 0.0, "g1", t.c))
+    await t.拍(60)
+    assert t.dog.x > 0.5 and t.rt.arbiter.rejected == 0
+
+
+async def test_走着走着定位严重异常_撤销直达_马上叫停_之后的命令都零速(台):
+    t = 台
+    await t.连()
+    await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
+    await t.拍(15)
+    assert t.rt.arbiter.moving and t.dog.x > 0.2
+    t.loc.offset = [3.0, 0.0, 0.0]                      # 一帧跳 3 m:FATAL 锁存 → 会话作废 → 撤销
+    await t.拍(1)
+    assert t.rt.parts.nav.anchor.latched
+    # 撤销的原因是最近那次作废的(锁存之后代理又按最后可信的位置请了一次重定位,原因随之更新)
+    assert t.rt.arbiter.session is None and t.rt.arbiter.revoked_why
+    assert not t.rt.arbiter.moving
+    await t.拍(3)
+    assert abs(t.dog._vx) < 0.05, "撤销当拍叫停,仿真狗 0.2 s 刹住(不等许可过期)"
+    # (之后代理按最后可信的位置自动重定位、新会话核过提交,任务会接着走 —— W29 的老行为;§7.5 的
+    #  「恢复后先保持 T_RESUME_HOLD 再由许可决定」没在 Phase 3 做,登记在关闭记录)
+    got = await t.rt.hal.set_velocity(VelocityCommand(
+        seq=10 ** 6, ttl_ms=300, frame="base", vx=0.5, vy=0.0, wz=0.0,
+        origin="nav", session=1))
+    assert got.rejected and got.reason.startswith("permit_revoked")
+
+
+async def test_提交事务_新会话起来以后_旧会话算的命令不执行(台):
+    t = 台
+    await t.连()
+    old = t.rt.parts.nav.anchor.session
+    from test_runtime_maps import _cmd
+    x, y, yaw = t.loc.truth()
+    await t.rt._on_cmd(_cmd("relocalize", {"x": x, "y": y, "yaw": yaw}, "r9", t.c))
+    await t.拍(30)
+    new = t.rt.parts.nav.anchor.session
+    assert new is not None and new > old and t.rt.arbiter.session == new
+    assert t.rt.parts.nav.loc_session == new, "导航那一步做过了"
+    got = await t.rt.hal.set_velocity(VelocityCommand(
+        seq=10 ** 6, ttl_ms=300, frame="base", vx=0.3, vy=0.0, wz=0.0, origin="nav",
+        session=old))
+    assert got.rejected and got.reason.startswith("permit_session")
+    got = await t.rt.hal.set_velocity(VelocityCommand(
+        seq=10 ** 6 + 1, ttl_ms=300, frame="base", vx=0.3, vy=0.0, wz=0.0, origin="nav",
+        session=new))
+    assert not got.rejected
+
+
+async def test_提交事务哪一步没做完_不开会话_照旧不可信(台):
+    t = 台
+    await t.连()
+
+    def boom(n):
+        raise RuntimeError("导航取消旧路径没回")
+    t.rt.parts.nav.on_loc_session = boom
+    from test_runtime_maps import _cmd
+    x, y, yaw = t.loc.truth()
+    await t.rt._on_cmd(_cmd("relocalize", {"x": x, "y": y, "yaw": yaw}, "r9", t.c))
+    await t.拍(30)
+    a = t.rt.parts.nav.anchor
+    assert a.session is None and not a.ok(True) and "提交没做完" in a.why_not(True)
+    assert t.rt.arbiter.permit is None
+
+
+async def test_T10_端到端_定位器断流_许可撤回_导航命令零速(台):
+    t = 台
+    await t.连()
+    await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
+    await t.拍(10)
+    assert t.rt.arbiter.permit is not None
+    t.loc.paused = 10 ** 6                              # 定位器不出位姿了
+    await t.拍(20)
+    assert t.rt.arbiter.permit is None
+    got = await t.rt.hal.set_velocity(VelocityCommand(
+        seq=10 ** 6, ttl_ms=300, frame="base", vx=0.3, vy=0.0, wz=0.0, origin="nav",
+        session=t.rt.arbiter.session))
+    assert got.rejected
+
+
+async def test_I01_软件层_代理不再发命令_执行层按命令有效期自己停(台):
+    """代理进程「卡死 / 被杀」:不再发任何命令。停车靠独立执行层(这里是仿真狗;真机是旁路进程
+    ``motion/vel_gate.hpp`` 的 ttl,另有 C++ 测试 ``motion/test_vel_gate.cpp``)。**实测停车时间与距离
+    只能真机验收(I01)。**"""
+    t = 台
+    await t.连()
+    await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
+    await t.拍(15)
+    assert t.dog._vx > 0.1
+    for _ in range(10):                                 # 代理不拍了,只有狗自己在走时间
+        t.dog.tick(0.1)
+        t.c.ms += 100
+        t.c.mono += 0.1
+    assert abs(t.dog._vx) < 1e-6, "最后一条命令的有效期(≤ 3 拍)到了,执行层自己停"

@@ -26,6 +26,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from nexwar_agent.localization import OdomAnchor
+from nexwar_agent.motion_permit import REJECT_CODES
 from nexwar_contract.hal import RobotHAL, VelocityCommand
 from nexwar_contract.navcodes import FAIL_CODES
 from nexwar_patrol.backends.base import (
@@ -138,6 +139,11 @@ class HalNavBackend(NavBackend):
         # 就会悄悄拿原始里程当地图位姿)。
         sim = str(getattr(hal, "adapter_id", "")).split("/")[0] == "sim"
         self.use_anchor(anchor if anchor is not None else OdomAnchor(identity=sim))
+
+    def on_loc_session(self, n: int) -> None:
+        """定位会话提交事务的导航那一步(§4.2a 第 2、5 步,Phase 3):旧会话的路径、排着的指令、跟踪误差
+        都不要了,按新会话重新规划。之后发的速度带新会话号(:meth:`_send`)。抛错 = 这一步没做完。"""
+        self.loc_session = n
 
     def use_anchor(self, anchor: OdomAnchor) -> None:
         """地图位姿从哪来(W00c6e):里程锚定。仿真按原样(里程就是地图位姿);真狗没锚过就不可信。"""
@@ -446,10 +452,18 @@ class HalNavBackend(NavBackend):
 
     async def _send(self, vx: float, wz: float, dt_s: float) -> None:
         self._seq += 1
+        # Phase 3:带上算这一拍位姿用的定位会话号(``_drive`` 同一拍从锚上取的);仲裁器对不上就零速
         got = await self._hal.set_velocity(VelocityCommand(
-            seq=self._seq, ttl_ms=max(300, int(dt_s * 3000)), frame="base", vx=vx, vy=0.0, wz=wz))
+            seq=self._seq, ttl_ms=max(300, int(dt_s * 3000)), frame="base", vx=vx, vy=0.0, wz=wz,
+            origin="nav", session=getattr(self.anchor, "session", None)))
         if got.rejected:
             log.warning("HAL 拒了速度命令(%s),导航按 Failed 收尾", got.reason)
+            code, _, detail = (got.reason or "").partition(":")
+            if code in REJECT_CODES:
+                # Phase 3 最终仲裁拒的:说清楚是哪一条(未标定、过期、会话不对、被撤销……)
+                await self._fail(f"没有运动许可:{detail.strip() or code}",
+                                 code="localization_unreliable")
+                return
             await self._fail(_REJECT_TEXT.get(got.reason or "",
                                               f"机器人不收速度命令({got.reason})"),
                              code="robot_not_ready")

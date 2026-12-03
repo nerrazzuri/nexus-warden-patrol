@@ -103,6 +103,12 @@ async def _check_localized(nav: NavBackend) -> CheckResult:
     if status is None:
         return CheckResult("localized", False, "定位状态无法识别,不予放行")
     ok = status is LocStatus.CONTINUOUS_LOC
+    permit_why = getattr(nav, "permit_why", None)
+    if ok and callable(permit_why):
+        # 定位实施 Phase 3:定位可信 ≠ 允许运动。签不出运动许可(误差界未标定、会话没切过去……)就不起飞
+        why = permit_why()
+        if why:
+            return CheckResult("localized", False, f"没有运动许可:{why}")
     return CheckResult("localized", ok,
                        "定位已收敛" if ok
                        else f"定位当前是 {status.value},不是 ContinuousLoc")

@@ -85,6 +85,32 @@ class OdomAnchor:
         #: 仿真里人设过位置:不再是「按原样」。
         self._moved = False
         self.reason = "尚未设位置:开机、换图之后要人给一次(或者说「机器人在原点」)"
+        #: 定位会话(Phase 3,跟 ``BridgeLocalizer`` 同一个接口):每锚一次开一个新的,作废清掉。只在内存
+        #: 里(代理重启后仲裁器也是新的、什么许可都没有)。
+        self._sessions = 0
+        self.session: int | None = None
+        self.on_void: Any = None
+        self.on_commit: Any = None
+
+    def _commit(self) -> None:
+        self._void("重新锚定")
+        self._sessions += 1
+        n = self._sessions
+        if self.on_commit is not None:
+            try:
+                self.on_commit(n)
+            except Exception as exc:                     # noqa: BLE001 - 提交没做完:不开会话
+                self.reason = f"定位会话提交没做完:{exc}"
+                return
+        self.session = n
+
+    def _void(self, why: str) -> None:
+        self.session = None
+        if self.on_void is not None:
+            try:
+                self.on_void(why)
+            except Exception:                            # noqa: BLE001
+                pass
 
     @property
     def source(self) -> str:
@@ -105,6 +131,10 @@ class OdomAnchor:
             self._map = map_ref
             self._T = (0.0, 0.0, 0.0) if map_ref is not None else None
             self.reason = "" if map_ref is not None else "没有加载地图"
+            if map_ref is not None:
+                self._commit()
+            else:
+                self._void("没有加载地图")
             return
         if map_ref != self._map:
             self.clear("换了地图,要重新设位置")
@@ -127,6 +157,7 @@ class OdomAnchor:
         self.reason = ""
         if self.identity:
             self._moved = True
+        self._commit()
         return delta
 
     def clear(self, reason: str) -> None:
@@ -134,6 +165,7 @@ class OdomAnchor:
             return
         self._T = None
         self.reason = reason
+        self._void(reason)
 
     def update(self, odom: tuple[float, float, float], odom_ok: bool = True) -> None:
         """每拍喂一次里程:累计走过的距离;一拍挪太多、转太多就当里程跳了。
@@ -179,6 +211,8 @@ class OdomAnchor:
         """为什么不可信;可信是空串。"""
         if not self.anchored:
             return self.reason or "尚未设位置"
+        if self.session is None:
+            return self.reason or "定位会话没提交"
         if not odom_ok:
             return "运控里程不新鲜(旁路进程已断开?)"
         if self.sigma_xy > SIGMA_LOST_M:

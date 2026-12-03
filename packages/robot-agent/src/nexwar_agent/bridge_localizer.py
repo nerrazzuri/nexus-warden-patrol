@@ -347,6 +347,12 @@ class BridgeLocalizer:
         #: 跳变稳下来、重定位完:``on_corrected(修正量, 人给的)``。修正量 = 新 ``T`` ∘ 旧 ``T``⁻¹
         #: (给不出是 ``None``);``人给的`` 为真 = 人设位置触发的(引擎据此把丢定位的次数从头算)。
         self.on_corrected: Callable[[tuple[float, float, float] | None, bool], None] | None = None
+        #: Phase 3:会话作废(断开、丢、重新设位置、换图、锁存)→ ``on_void(原因)``,
+        #: 运动许可**直接撤销**、不等过期(§6.3a)。
+        self.on_void: Callable[[str], None] | None = None
+        #: Phase 3 提交事务(§4.2a):新会话号定下来、对外宣布可信**之前**调 ``on_commit(会话号)`` ——
+        #: 导航取消旧路径和指令、仲裁器切到新会话。抛错 = 提交没做完:不开这个会话、照旧不可信。
+        self.on_commit: Callable[[int], None] | None = None
         self.prior_task: asyncio.Task | None = None
         self._connected = False
         self._map: tuple[str, str] | None = None
@@ -1229,6 +1235,11 @@ class BridgeLocalizer:
             log.warning("定位会话 %d 作废:%s", self._session, why)
         self._session = None
         self._void_why = why
+        if self.on_void is not None:
+            try:
+                self.on_void(why)
+            except Exception:                        # 撤销那头坏了不许把作废也带走
+                log.exception("会话作废时撤销运动许可出错")
 
     # ------------------------------------------------------------ 严重异常(FATAL)
 
@@ -1388,6 +1399,14 @@ class BridgeLocalizer:
                 self._void_why = self._alloc_err = f"定位会话编号写不进盘,不开新会话:{exc}"
                 log.error("%s", self._void_why)
                 return
+            if self.on_commit is not None:
+                try:
+                    self.on_commit(self._session)
+                except Exception as exc:
+                    log.exception("定位会话 %d 的提交事务没做完", self._session)
+                    self._session = None
+                    self._void_why = f"定位会话提交没做完(导航 / 仲裁器没切过去):{exc}"
+                    return
             log.info("定位会话 %d 提交(%s)", self._session, self._settle_why)
         ref, human = self._ref, self._settle_human
         self._settle_human = False
