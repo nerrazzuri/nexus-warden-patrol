@@ -422,6 +422,17 @@ class HalNavBackend(NavBackend):
         if here is None:
             await self._fail(self._loc_why(), code="localization_unreliable")
             return
+        hold = getattr(self, "permit_hold", None)
+        why = hold() if callable(hold) else ""
+        if why:
+            # 定位实施 Phase 4(§7.5 T_RESUME_HOLD)、P3-I3(撤销后等运控确认停下):许可**暂时**不签,
+            # 原地等(零速),不算这一段失败;过了接着走
+            if why != getattr(self, "_held", ""):
+                log.info("导航原地等许可:%s", why)
+            self._held = why
+            await self._send(0.0, 0.0, dt_s)
+            return
+        self._held = ""
         await self._drive(here, dt_s)
 
     def _odom_seen(self, odom: Any) -> None:

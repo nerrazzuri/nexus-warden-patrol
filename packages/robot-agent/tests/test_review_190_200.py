@@ -152,11 +152,13 @@ async def _对不上的场面(tmp_path, *, conflict=True):
     c, link, loc = await b._就绪()
     true = (3.0, 3.0, 0.4)
     if conflict:
-        await loc.relocalize(b.M, true)                              # 人给对了、定位器锁到 7 m 那儿
+        # 人给对了、定位器锁到 9 m 那儿(Phase 4:差 6 m,在人给的先验范围 5 m 之外 → 对不上;范围内的
+        # 由独立核对把关,见 test_prior_verify)
+        await loc.relocalize(b.M, true)
         req = [r for r in link.sent if isinstance(r, Relocalize)][-1]
-        loc.on_pose(b._位姿(7.0, 3.0, 0.4, jump=True, reloc_id=req.req))
+        loc.on_pose(b._位姿(9.0, 3.0, 0.4, jump=True, reloc_id=req.req))
         for _ in range(b.SETTLE_FIXES + 3):
-            loc.on_pose(b._位姿(7.0, 3.0, 0.4))
+            loc.on_pose(b._位姿(9.0, 3.0, 0.4))
         assert loc.conflict_poses() is not None
     else:
         b._稳(loc, 7.0, 3.0, 0.4)                                     # 定位器锁错、自己说可信
