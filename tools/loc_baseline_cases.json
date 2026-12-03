@@ -1,0 +1,134 @@
+{
+ "about": "真实录包 / 实验 A 用例清单(tools/loc_baseline.py,runner v2)。录包、地图不进 git,放录包库(NEXWAR_BAG_STORE,默认 ~/nexwar-bags),路径相对录包库,每项必须给 sha256。superlio_root / superlio_config 必须给现场同版本(不用开发机默认)。odom_tum = 现场腿式里程(从录包导出,写明来源);reference_tum 只接受同一地图系的独立真值(reference_frame: map),没有就不填 = truth unknown,不进 FAR/FRR。用途 purpose:calibration / validation / held_out,按场地与会话隔离。required = 必做;没数据时是 NOT_RUN,发布门禁挡。 B 用例(B-core:Super-LIO→核心→代理)另要:odom_mode(现场代理启动时 on/off,从日志核实,不按文件有没有推断)、odom_invalid([[开始,结束],…] 现场里程无效/断流/重置时段)、superlio_config_sha256 / superlio_nodes_sha256(现场)、init(证据包里核实过的人给位置);有真值时 reference_map_version / truth_source / reference_uncertainty_m 必填。B-runtime(二维在线核对,H1)、B-site(站点派单,H4)不在这条链里,按现场日志另做。A 用例:scans / scans_sha256(loc_score.py extract 抽的固定窗口)、prior、pose_lidar 或 pose2d、truth_source(独立真值写 independent:<来源>)、environment(indoor / outdoor_no_wall / slope / glass / similar)、similar(相似结构的平面位姿)。",
+ "cases": [
+  {
+   "id": "B01",
+   "kind": "chain",
+   "required": true,
+   "title": "12-03 Sime Darby:map-2 录包在 map-1 上定位(实验 B,现场同版本)",
+   "tests": [
+    "H1",
+    "H3",
+    "H4"
+   ],
+   "expect": "记录各层信不信与拒绝原因;有真值时错位不被信",
+   "contract": "V0.2.1 全套机制现有系统没有;本链不含二维在线核对与站点派单",
+   "params": {
+    "bag": null,
+    "prior": null,
+    "init": null,
+    "odom_tum": null,
+    "reference_tum": null,
+    "reference_frame": "map",
+    "truth_source": null,
+    "superlio_root": null,
+    "superlio_config": null,
+    "purpose": "validation",
+    "site": "sime-darby",
+    "session": "2026-12-03",
+    "odom_mode": null,
+    "odom_invalid": null,
+    "superlio_config_sha256": null,
+    "superlio_nodes_sha256": null,
+    "layer": "B-core",
+    "reference_map_version": null,
+    "reference_uncertainty_m": null
+   }
+  },
+  {
+   "id": "B02",
+   "kind": "chain",
+   "required": true,
+   "title": "12-03 人给位置后「差 1.7 m」那一段(实验 B)",
+   "tests": [
+    "H2",
+    "T13"
+   ],
+   "expect": "定位器收敛位置、被拒原因、高度与姿态初值",
+   "params": {
+    "bag": null,
+    "prior": null,
+    "init": null,
+    "odom_tum": null,
+    "superlio_root": null,
+    "superlio_config": null,
+    "purpose": "validation",
+    "site": "sime-darby",
+    "session": "2026-12-03",
+    "odom_mode": null,
+    "odom_invalid": null,
+    "superlio_config_sha256": null,
+    "superlio_nodes_sha256": null,
+    "layer": "B-core"
+   }
+  },
+  {
+   "id": "B03",
+   "kind": "chain",
+   "required": true,
+   "title": "12-03 位置跳到 55 万那一段(实验 B;里程正常 / 缺失 / 断流对照)",
+   "tests": [
+    "H3",
+    "T02"
+   ],
+   "expect": "首次异常、再次被信的时刻与原因",
+   "params": {
+    "bag": null,
+    "prior": null,
+    "init": null,
+    "odom_tum": null,
+    "superlio_root": null,
+    "superlio_config": null,
+    "purpose": "validation",
+    "site": "sime-darby",
+    "session": "2026-12-03",
+    "odom_mode": null,
+    "odom_invalid": null,
+    "superlio_config_sha256": null,
+    "superlio_nodes_sha256": null,
+    "layer": "B-core"
+   }
+  },
+  {
+   "id": "A01",
+   "kind": "score",
+   "required": true,
+   "title": "实验 A:固定位姿打分(正确位置 vs X/Y/Z/yaw 扰动、相似结构),2D 与 3D 分开",
+   "tests": [
+    "H1"
+   ],
+   "expect": "两种分数能否区分对错;不适用 / 无观测与低分分开",
+   "params": {
+    "prior": null,
+    "scans": [],
+    "scans_sha256": [],
+    "pose2d": null,
+    "truth_source": null,
+    "environment": null,
+    "similar": [],
+    "mode": "fixed"
+   }
+  },
+  {
+   "id": "A02",
+   "kind": "score",
+   "required": true,
+   "title": "实验 A':全局候选检索 Recall@K(独立于固定位姿打分)",
+   "tests": [
+    "H1",
+    "T18"
+   ],
+   "expect": "真实位置进前 K 的比例,按环境分开",
+   "params": {
+    "prior": null,
+    "scans": [],
+    "scans_sha256": [],
+    "pose2d": null,
+    "truth_source": null,
+    "environment": null,
+    "similar": [],
+    "mode": "recall"
+   }
+  }
+ ]
+}
