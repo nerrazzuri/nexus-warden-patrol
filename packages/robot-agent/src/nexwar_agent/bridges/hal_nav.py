@@ -473,7 +473,7 @@ class HalNavBackend(NavBackend):
             if code in REJECT_CODES:
                 # Phase 3 最终仲裁拒的:说清楚是哪一条(未标定、过期、会话不对、被撤销……)
                 await self._fail(f"没有运动许可:{detail.strip() or code}",
-                                 code="localization_unreliable")
+                                 code="motion_not_authorized")
                 return
             await self._fail(_REJECT_TEXT.get(got.reason or "",
                                               f"机器人不收速度命令({got.reason})"),

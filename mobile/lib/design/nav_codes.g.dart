@@ -19,6 +19,8 @@ const Map<String, (String, String, String, String)> navFailCodes = <String, (Str
       'Take over by remote control', '遥控接管'),
   'localization_unreliable': ('Localization unreliable', '定位不可信,不敢走',
       'Set the robot\'s position again on the Localization page', '在「定位」页重新标一下机器人在哪儿'),
+  'motion_not_authorized': ('Motion not authorized', '没有运动许可,机器人不走',
+      'Read which condition the failure reason names; if it says not calibrated, contact an engineer', '看失败原因里写的是哪一条;是「没标定」就联系工程师'),
   'sensor_lost': ('Lidar or obstacle data lost', '雷达或障碍数据断了',
       'Check that the lidar on the robot\'s head is not covered and is spinning; if that does not help, restart the robot on the Diagnostics page', '看一下机器人头上的雷达有没有被挡住、在不在转;还不行就在「诊断」页重启这台机器人'),
   'robot_not_ready': ('Robot is not taking automatic driving commands: e-stop pressed, someone is driving it, a fault, or it is not standing yet', '机器人现在不听自动行走的命令:急停按着、有人在遥控、有故障,或还没站好',

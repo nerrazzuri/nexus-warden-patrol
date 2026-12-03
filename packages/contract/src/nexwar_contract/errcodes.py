@@ -184,6 +184,9 @@ _T: tuple[tuple[int, str, str, str, str, str, str, str], ...] = (
      "看路上是不是有东西", "Check the way for obstacles"),
     (0x040E, "nav.nogo", "error", "user", "机器人进了禁行区", "Robot entered a no-go zone", "去现场看看", "Go and check on site"),
     (0x040F, "nav.fallback_planner", "info", "engineer", "Nav2 没就绪，退回备用规划", "Nav2 not ready; using the fallback planner", "", ""),
+    (0x0410, "nav.motion_not_authorized", "error", "user", "没有运动许可，停下了",
+     "Motion not authorized; stopped", "看原因；没标定就联系工程师",
+     "Read the reason; if not calibrated, contact an engineer"),
     # ---- 0x05 机器人本体
     (0x0501, "robot.estop_pressed", "error", "user", "急停按下了", "Emergency stop pressed", "确认安全后松开急停", "Release it once safe"),
     (0x0502, "robot.fallen", "error", "user", "机器人倒了", "Robot has fallen", "去现场扶起来", "Go and help it up"),

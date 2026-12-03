@@ -72,6 +72,15 @@ FAIL_CODES: dict[str, FailCode] = {
         "在「定位」页重新标一下机器人在哪儿",
         "Set the robot's position again on the Localization page",
     ),
+    # 定位实施 Phase 5(合并前):运动许可签不出 / 被撤销,跟「定位不可信」分开(处理办法不一样:
+    # 定位可能是好的,是许可的其它条件不满足 —— 还没标定、定位刚恢复在核对、急停……)
+    "motion_not_authorized": FailCode(
+        "没有运动许可,机器人不走",
+        "Motion not authorized",
+        "看失败原因里写的是哪一条;是「没标定」就联系工程师",
+        "Read which condition the failure reason names; if it says not calibrated, "
+        "contact an engineer",
+    ),
     "sensor_lost": FailCode(
         "雷达或障碍数据断了",
         "Lidar or obstacle data lost",

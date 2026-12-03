@@ -9,7 +9,9 @@ V1_CODES = {"route_too_narrow", "goal_too_close_to_wall", "goal_occupied", "goal
             "dynamic_obstacle_blocked", "robot_trapped", "controller_stalled",
             "localization_unreliable", "sensor_lost", "nav2_plan_failed",
             # 开工时补的两个:急停 / 没控制权 / 故障 / 头尾不明;Nav2 没起来或掉了(处理方法都不一样)
-            "robot_not_ready", "nav_unavailable"}
+            "robot_not_ready", "nav_unavailable",
+            # 定位实施 Phase 5:运动许可签不出 / 被撤销(跟定位不可信分开)
+            "motion_not_authorized"}
 
 
 def test_失败码就是设计里那些():
