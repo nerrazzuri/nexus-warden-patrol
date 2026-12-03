@@ -19,7 +19,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
 import os
 import socket
 import stat
@@ -211,6 +213,8 @@ class LocBridgeServer:
                 msg = parse(line)
             except ContractError as exc:
                 log.warning("定位器发来一行不成形,丢掉:%s", exc)
+                if _nonfinite_pose(line):
+                    self._sink("on_fatal", "定位器发来的位姿不是有限数")
                 continue
             if isinstance(msg, Reply):
                 fut = self._pending.get(msg.req)
@@ -260,3 +264,15 @@ class LocBridgeServer:
                     fut.set_exception(LocalizerUnavailable(why))
             self._sink("on_disconnect")
         conn.writer.close()
+
+
+def _nonfinite_pose(line: bytes) -> bool:
+    """不成形的那一行是不是一帧数值坏了(NaN / ±inf)的位姿 —— 严重异常,要锁存(V0.2.1 §3)。"""
+    try:
+        d = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(d, dict) or d.get("t") != "pose":
+        return False
+    return any(isinstance(d.get(k), float) and not math.isfinite(d[k])
+               for k in ("x", "y", "yaw", "sigma_xy", "sigma_yaw"))

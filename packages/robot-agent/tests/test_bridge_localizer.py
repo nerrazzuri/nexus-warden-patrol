@@ -1,5 +1,10 @@
 """定位器经本机桥给的位姿,代理这边怎么判能不能信(W09a,W08 决定 3、4)。单元测试:假桥、手拨的
-单调钟。"""
+单调钟。
+
+这个文件测**锚、交叉校验、稳定期**那一层:很多用例拿「瞬间跳几米」造场景,那在新加的严重异常锁存
+(FATAL,nav-localization-impl Phase 1)前面就拦了。所以这里的定位源一律用不触发 FATAL 的能力档案
+(:data:`_不判FATAL`),断言跟原来一字不改;锁存那一层(以及它跟重定位、稳定期一起的流程)在
+``test_loc_fatal.py`` 单独测。"""
 
 from __future__ import annotations
 
@@ -15,12 +20,21 @@ from nexwar_agent.bridge_localizer import (
     FRESH_S,
     SETTLE_FIXES,
     SIGMA_LOST_M,
-    BridgeLocalizer,
+    Kinematics,
 )
+from nexwar_agent.bridge_localizer import BridgeLocalizer as _BridgeLocalizer
 from nexwar_agent.localization import compose, inverse
 from nexwar_contract.locbridge import Pose, Relocalize, Reply, SetPrior, State
 
 M = ("estate-1", "7")
+#: 不触发 FATAL 的能力档案(见模块说明)。
+_不判FATAL = Kinematics(max_speed_mps=1e9, max_yaw_rate=1e9, margin=1.0, allow_m=1e9,
+                        allow_rad=1e9, map_margin_m=1e12)
+
+
+def BridgeLocalizer(**kw):  # 这个文件里替换掉类名,下面的用例照旧写
+    kw.setdefault("kinematics", _不判FATAL)
+    return _BridgeLocalizer(**kw)
 
 
 class 钟:

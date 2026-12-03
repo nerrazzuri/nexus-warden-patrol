@@ -344,7 +344,14 @@ class LocalizerCore:
         now = self._now()
         vals = (e.stamp, e.quality, *e.p, *e.q)
         if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in vals):
-            log.warning("定位程序给了一帧不是有限数的估计,丢掉")
+            # 严重异常(V0.2.1 §3 FATAL):这一帧本地隔离(不发),并报给代理锁存
+            log.error("定位程序给了一帧不是有限数的估计,丢掉并报严重异常")
+            if self._map is not None:
+                self._seq += 1
+                self._out.append(State(seq=self._seq, state="lost",
+                                       reason="定位引擎输出非有限数",
+                                       fatal="定位引擎输出非有限数"))
+                self._state = ("lost", "定位引擎输出非有限数")
             return                                       # 先查,再改任何状态(W09b 内审)
         if e.stamp <= 0:
             # W68:Super-LIO 重定位模式还没对上时先发几帧时间戳 −1 的位姿(回放 glass-160827)

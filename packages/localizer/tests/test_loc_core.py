@@ -828,3 +828,18 @@ def test_W70_没对好过的_没有信用():
     t = 台(quality=SLIO_QUALITY)
     t.walk(100, q=0.57)
     assert t.poses()[-1].sigma_xy > 0.5
+
+
+def test_Phase1_引擎吐了非有限数_这一帧不发_报严重异常给代理锁存():
+    """V0.2.1 §3 FATAL:本地隔离(不发这一帧)+ 状态报文带 ``fatal``(代理收到就锁存)。"""
+    t = 台()
+    t.walk(5)
+    t.core.drain()
+    t.stamp += 0.1
+    t.core.on_scan()
+    t.core.on_estimate(Estimate(stamp=t.stamp, p=(math.inf, 0.0, 0.0), q=(0.0, 0.0, 0.0, 1.0),
+                                quality=0.9))
+    out = t.core.drain()
+    assert [m for m in out if isinstance(m, Pose)] == []
+    [s] = [m for m in out if isinstance(m, State)]
+    assert s.state == "lost" and s.fatal == "定位引擎输出非有限数"

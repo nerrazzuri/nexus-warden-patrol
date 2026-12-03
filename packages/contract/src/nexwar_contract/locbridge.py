@@ -133,12 +133,18 @@ class State:
     seq: int
     state: str
     reason: str = ""
+    #: 定位器本地查到的严重异常(详细设计 V0.2.1 §3 FATAL,比如引擎吐了非有限数):非空 = 代理要
+    #: 锁存。空就不上线(老代理照旧能读)。
+    fatal: str = ""
 
     def __post_init__(self) -> None:
         _pos_int(self.seq, "seq")
         if self.state not in STATES:
             raise ContractError(f"定位桥:state 要是 {'/'.join(STATES)}:{self.state!r}")
         _text(self.reason, "reason", 200)
+        _text(self.fatal, "fatal", 200)
+        if self.fatal and self.state == "tracking":
+            raise ContractError("定位桥:报了严重异常就不能是 tracking")
 
 
 @dataclass(frozen=True)
@@ -219,7 +225,7 @@ _TYPES: dict[str, type] = {c.T: c for c in (Hello, Pose, State, Heartbeat, Reply
 
 #: 后来才加的字段 → 默认值:取默认值时不写进报文,老版本收到的跟以前一字不差(W40/W41 外审 R9:新代理的
 #: 人工重定位总带 ``human: true``,老定位器整条拒收)。不是默认值照写 —— 老的拒收,不悄悄理解错。
-_LATE_DEFAULTS: dict[str, Any] = {"human": True, "icp_quality": None}
+_LATE_DEFAULTS: dict[str, Any] = {"human": True, "icp_quality": None, "fatal": ""}
 
 
 def encode(msg: Message) -> bytes:

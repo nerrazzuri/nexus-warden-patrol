@@ -51,6 +51,17 @@
 - 其余(跳过 / 重定位过而没有锚、里程断过、锚当时没配上里程)一律「请重新设位置」,跟锚对不上一样卡着,
   等人(或 RTK)给位置。
 
+**严重异常锁存**(详细设计 V0.2.1 §3「FATAL」,nav-localization-impl Phase 1):每一帧先过三条 ——
+明确越出地图范围(图的范围 + :attr:`Kinematics.map_margin_m`);同一次连接里、最近
+:attr:`Kinematics.window_s` 秒内超出能力上限的位移或转角(不是重定位提交的那一帧:人设位置、自动
+重定位把位置挪很远是合法的;收敛期改比离给的位置多远);数值本身坏(契约层拒收,本机桥、定位器
+报上来走 :meth:`BridgeLocalizer.on_fatal`)。
+任何一条成立 → **锁存**:这一帧和之后的帧都不采用(不当位置、不进交叉校验),一直不可信 —— 后面的帧
+再连续、σ 再小、断开重连、代理重启(同一次开机、同一张图)都不解;只有**一次新的重定位**(人给的、
+丢定位后自动按最后可信位置请的)收下、按锚核过、稳下来,才由新的这一轮取代(锁存属于旧的那一轮,不是
+「清掉」);换图也作废旧的。门槛是**暂定、未标定**的(:data:`PROVISIONAL`),只会让系统更保守
+(多拒,不会多信);生产许可按标定状态另拦(Phase 3)。
+
 **锚记在盘上**(给了 ``keep``):代理重启以后锚还在 —— 重启前最后可信的位置(或人刚给的)连同那一刻的
 里程(运控自己的里程,代理重启不归零)。只拿来**核**,从不当成可信的位置用;同一次开机(``boot_id``)、
 同一张图才读回,换图就删。这样「代理重启、这期间定位器跳到了别处」也抓得住,而定位器一直在跟的照样不用人。
@@ -164,6 +175,45 @@ KEEP_VERSION = 1
 BOOT_ID_FILE = Path("/proc/sys/kernel/random/boot_id")
 
 
+@dataclass(frozen=True)
+class Kinematics:
+    """判「不可解释的物理跳变」、越界用的能力档案。``calibrated`` 为假 = 暂定(开发 / 合成测试)。"""
+    max_speed_mps: float          # 机器人能走多快
+    max_yaw_rate: float           # 能转多快(rad/s)
+    margin: float                 # 上限再乘这么多
+    allow_m: float                # 再加这么多:点云重新匹配上时的正常修正(实测 0.5–0.66 m)
+    allow_rad: float
+    map_margin_m: float           # 图的范围再往外放这么多才算越界
+    #: 跟这么久之内的每一帧都比(只比相邻两帧的话,每帧都在余量里的匀速发散看不出:现场 12-03)
+    window_s: float = 2.0
+    calibrated: bool = False
+
+
+#: 暂定能力档案(**未标定**,不能当生产门槛;评审 12-03)。0.1 s 内允许 0.95 m:实测正常的重新匹配
+#: 修正(0.5–0.67 m,定位器自己报 ``jump``)不算,1 m 的瞬间跳变(10 m/s)算 FATAL。
+PROVISIONAL = Kinematics(max_speed_mps=1.5, max_yaw_rate=2.0, margin=1.0, allow_m=0.8,
+                         allow_rad=0.5, map_margin_m=5.0)
+
+
+def map_bounds(dir: str) -> tuple[float, float, float, float] | None:
+    """站点地图目录里 ``floor.yaml`` + ``floor.pgm`` 的范围 (xmin, ymin, xmax, ymax)。
+    读不了回 None(越界就不判)。"""
+    if not dir:
+        return None
+    from nexwar_contract.planning.costmap import CostmapError, parse_pgm, parse_yaml
+    try:
+        d = Path(dir)
+        meta = parse_yaml((d / "floor.yaml").read_text(encoding="utf-8"))
+        img = parse_pgm((d / "floor.pgm").read_bytes())
+    except (OSError, CostmapError, ValueError) as exc:
+        log.warning("读不了图的范围(%s):越界检查不做", exc)
+        return None
+    h, w = img.shape
+    ox, oy = float(meta["origin"][0]), float(meta["origin"][1])
+    r = float(meta["resolution"])
+    return (ox, oy, ox + w * r, oy + h * r)
+
+
 class LocalizerUnavailable(RuntimeError):
     """定位器没连上(``link.request`` 抛)。"""
 
@@ -222,7 +272,8 @@ class BridgeLocalizer:
     AUTO_RECOVERS = True
 
     def __init__(self, *, monotonic: Callable[[], float], keep: Path | str | None = None,
-                 boot_id: str | None = None, odometry: bool = True) -> None:
+                 boot_id: str | None = None, odometry: bool = True,
+                 kinematics: Kinematics = PROVISIONAL) -> None:
         """``keep``:锚记在这个文件里(重启读回,只拿来核;``None`` = 不记)。``monotonic`` 要是整台机器
         同一个钟(``time.monotonic``:开机以来,代理重启不归零)—— 记下的锚按它算放了多久。``boot_id``:
         这一次开机的号(默认读 :data:`BOOT_ID_FILE`;读不到就不记)。``odometry`` 为假 = 根本没有里程
@@ -310,6 +361,22 @@ class BridgeLocalizer:
         self._epoch = 0
         self._path = 0.0
         self._turned = 0.0
+        #: 严重异常锁存(见模块说明):非空 = 锁着(给人看的原因)。``_candidate`` = 锁着时收下的那次
+        #: 重定位(请求号),它稳下来才取代;``_hist`` 见下。
+        self.kin = kinematics
+        self._fatal = ""
+        self._candidate: int | None = None
+        #: 这次连接里最近 :attr:`Kinematics.window_s` 秒的帧 (时间戳, 收到的时刻, 位姿),判跳变用
+        self._hist: deque[tuple[float, float, tuple[float, float, float]]] = deque()
+        #: 重定位收敛期(提交那一帧到稳下来):(给的位置, 半径, 提交那一帧的时间戳)。这期间相邻两帧
+        #: 挪得多是正常的收敛,改成比「离给的位置多远」。
+        #: ``_reloc_area`` 是发请求时记的 (请求号, 位置, 半径)。
+        self._conv: tuple[tuple[float, float, float], float, float] | None = None
+        self._reloc_area: tuple[int, tuple[float, float, float], float] | None = None
+        self._bounds: tuple[float, float, float, float] | None = None
+        self._fatal_file = (self._keep.with_name(self._keep.name + ".fatal")
+                            if self._keep is not None else None)
+        self._fatal_kept: tuple[tuple[str, str], str] | None = self._load_fatal()
 
     # ------------------------------------------------------------ 本机桥喂进来的
 
@@ -327,6 +394,18 @@ class BridgeLocalizer:
 
     def on_state(self, s: State) -> None:
         self._state, self._state_reason = s.state, s.reason
+        if s.fatal:
+            self.on_fatal(f"定位器报:{s.fatal}")
+
+    @property
+    def latched(self) -> str:
+        """锁着的严重异常(给人看的原因);没锁、或新一轮已经在核了,空串。"""
+        return self._fatal if self._candidate is None else ""
+
+    def on_fatal(self, why: str) -> None:
+        """定位器那边(或本机桥)查到的严重异常:锁存(没载图就没有可锁的一轮,不管)。"""
+        if self._map is not None:
+            self._latch(why)
 
     def lidar_blocked(self) -> bool:
         """定位器说雷达被挡住了(W34 判据;W74 四期判被遮挡用)。"""
@@ -347,10 +426,30 @@ class BridgeLocalizer:
         self._stamp = stamp
         self._wrong_map = False
         self._icp = p.icp_quality                        # 工单 11:原始 ICP 质量照实往上报
+        commit = (self._reloc is not None and p.reloc_id is not None
+                  and p.reloc_id >= self._reloc[0])
+        if commit:
+            ra = self._reloc_area
+            self._conv = ((ra[1], ra[2], stamp) if ra is not None and p.reloc_id is not None
+                          and ra[0] <= p.reloc_id else None)
+        bad = self._fatal_check(p, stamp, now, commit)
+        if commit:
+            self._hist.clear()                       # 重定位提交:从这一帧重新比
+        self._hist.append((stamp, now, (p.x, p.y, p.yaw)))
+        while self._hist and now - self._hist[0][1] > self.kin.window_s:
+            self._hist.popleft()
+        if bad:
+            self._latch(bad)
+            return
+        if self._fatal and not commit and self._candidate is None:
+            return                                   # 锁着:这一轮的帧一律不采用
         new = self._pair(p, now, stamp)
         prev, self._fix = self._fix, new
-        if self._reloc is not None and p.reloc_id is not None and p.reloc_id >= self._reloc[0]:
+        if commit:
+            assert self._reloc is not None
             human = self._reloc[1]
+            if self._fatal:
+                self._candidate = self._reloc[0]     # 锁着时的新一轮:稳下来才取代
             self._reloc = None
             self._jumped(new, "定位器按人给的位置重定位了,等它稳下来" if human
                          else "定位器重定位了,等它稳下来", human=human)
@@ -428,6 +527,13 @@ class BridgeLocalizer:
             self.scan_disagree = ""
             self.find_note = ""
             self.unconfirmed, self.rival = "", None
+            self._fatal, self._candidate = "", None      # 换图:旧的那一轮作废
+            fk, self._fatal_kept = self._fatal_kept, None
+            if fk is not None and map_ref is not None and fk[0] == map_ref:
+                self._fatal = f"代理重启前{fk[1]}"
+                log.error("读回代理重启前未解决的定位严重异常:%s", fk[1])
+            else:
+                self._save_fatal()
             kept, self._kept = self._kept, None
             if kept is not None and map_ref is not None and kept[0] == map_ref:
                 # 代理重启前记下的锚(同一次开机、同一张图):只拿来核(对账 S1)
@@ -439,6 +545,8 @@ class BridgeLocalizer:
                          *fix.pose, self._now() - fix.at)
             else:
                 self._save_keep()                    # 别的图(或没有图):记下的那份作废
+        if dir != self._dir or map_ref != self._map:
+            self._bounds = map_bounds(dir)
         self._map, self._dir = map_ref, dir
         self._prior_ok = None
         self._prior_err = ""
@@ -531,6 +639,8 @@ class BridgeLocalizer:
         if self._prior_ok != self._map:
             return f"定位器无法切换此地图的先验:{self._prior_err}" if self._prior_err \
                 else "定位器在换图"
+        if self._fatal and self._candidate is None:
+            return f"定位严重异常(已锁存):{self._fatal};请重新设位置"
         if self._state in ("initializing", "lost"):
             what = "还在初始化" if self._state == "initializing" else "说定位丢了"
             return f"定位器{what}" + (f":{self._state_reason}" if self._state_reason else "")
@@ -642,6 +752,7 @@ class BridgeLocalizer:
                 self._anchor_yaw = ANCHOR_YAW_RAD
                 self._anchor_what = "人给的位置" if human else "重定位给的位置"
             self._anchor_hold = req
+            self._reloc_area = (req, self._anchor.pose, self._anchor_m)
             self._off_why = ""
             self.scan_disagree = ""                  # 新请了一次:点云套图的结论等它稳下来再核
             self.find_note = ""
@@ -738,6 +849,9 @@ class BridgeLocalizer:
             self._reloc = None
 
     def _reset_fix(self) -> None:
+        self._hist.clear()                               # 新的连接 / 图:跟前面的帧没法比(锁存不清)
+        self._candidate = None
+        self._conv = None
         self._fix = None
         self._wrong_map = False
         self._settle = 0
@@ -935,6 +1049,87 @@ class BridgeLocalizer:
                    odom=odom, epoch=0, path=0.0, dr0=0.0)
         return (m[0], m[1]), fix, line, yaw_line, what
 
+    # ------------------------------------------------------------ 严重异常(FATAL)
+
+    def _fatal_check(self, p: Pose, stamp: float, now: float, commit: bool) -> str:
+        """这一帧是不是 FATAL(见模块说明);是回原因,不是回空串。"""
+        k = self.kin
+        tag = "" if k.calibrated else "(门槛暂定)"
+        b = self._bounds
+        if b is not None and not (b[0] - k.map_margin_m <= p.x <= b[2] + k.map_margin_m
+                                  and b[1] - k.map_margin_m <= p.y <= b[3] + k.map_margin_m):
+            return f"位置 ({p.x:.1f}, {p.y:.1f}) 越出地图范围{tag}"
+        if commit or not self._hist:
+            return ""                                # 重定位提交、新连接的第一帧:不比跳变
+        if self._conv is not None:
+            # 重定位收敛期:比离给的位置多远(给的半径 + 这期间最多能走的 + 正常修正)
+            g, r, t_c = self._conv
+            d = math.hypot(p.x - g[0], p.y - g[1])
+            lim = r + k.max_speed_mps * k.margin * max(0.0, stamp - t_c) + k.allow_m
+            if d > lim:
+                return f"重定位后离给的位置 {d:.1f} m(上限 {lim:.1f} m){tag}"
+            return ""
+        for t0, n0, q in reversed(self._hist):          # 从最近的一帧比起
+            # 时间戳往前走就按时间戳算;钟拨过(往回跳)按收到的时间算 —— 不因此放过跳变
+            dt = stamp - t0 if stamp > t0 else max(0.0, now - n0)
+            d = math.hypot(p.x - q[0], p.y - q[1])
+            lim = k.max_speed_mps * k.margin * dt + k.allow_m
+            if d > lim:
+                return f"{dt:.2f} 秒内位置挪了 {d:.1f} m(上限 {lim:.1f} m){tag}"
+            turn = abs(_wrap(p.yaw - q[2]))
+            lim = k.max_yaw_rate * k.margin * dt + k.allow_rad
+            if turn > lim:
+                return f"{dt:.2f} 秒内朝向转了 {math.degrees(turn):.0f}°{tag}"
+        return ""
+
+    def _latch(self, why: str) -> None:
+        """锁存:当前这一轮作废,这一帧不采用;之后只有新的一轮重定位稳下来才取代。"""
+        if not self._fatal or self._candidate is not None:
+            log.error("定位严重异常,锁存:%s", why)
+        self._fatal, self._candidate = why, None
+        self._conv = None
+        self._fix = None
+        self._settle = 0
+        self._off_why = ""
+        self._win.clear()
+        self._save_fatal()
+
+    def _save_fatal(self) -> None:
+        """未解决的锁存记在盘上(同一次开机、同一张图读回;V0.2.1 §4.4)。"""
+        f = self._fatal_file
+        if f is None:
+            return
+        try:
+            if not self._fatal or self._map is None:
+                f.unlink(missing_ok=True)
+                return
+            body = {"version": KEEP_VERSION, "boot_id": self._boot, "map": list(self._map),
+                    "why": self._fatal.removeprefix("代理重启前")}
+            tmp = f.with_name(f.name + ".tmp")
+            tmp.write_text(json.dumps(body, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, f)
+        except OSError as exc:
+            log.warning("锁存写不进 %s:%s", f, exc)
+
+    def _load_fatal(self) -> tuple[tuple[str, str], str] | None:
+        f = self._fatal_file
+        if f is None or not f.exists():
+            return None
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            if d.get("boot_id") != self._boot:
+                return None
+            m, why = d["map"], d["why"]
+            if not (isinstance(m, list) and len(m) == 2 and all(isinstance(x, str) for x in m)
+                    and isinstance(why, str) and why):
+                raise ValueError("map/why")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            # 读不懂就不知道是哪张图的,挂不上;记错误日志
+            # (已知局限:Phase 2 的会话计数器做 fail-closed)
+            log.error("盘上的锁存读不懂,没法读回:%s", exc)
+            return None
+        return (m[0], m[1]), why
+
     def _send_prior(self) -> None:
         if not self._connected or self._map is None:
             return
@@ -1015,6 +1210,11 @@ class BridgeLocalizer:
         # 请求跟着连接一起没了(断开时 ``_reloc`` 清了)也算到头:连回来稳的那一轮放手。
         if self._reloc is None:
             self._anchor_hold = None
+        self._conv = None                            # 收敛期到头:以后按相邻两帧比
+        if self._fatal and self._candidate is not None:
+            log.warning("新一轮重定位核过、稳下来了:取代锁存的那一轮(%s)", self._fatal)
+            self._fatal, self._candidate = "", None
+            self._save_fatal()
         if self._trusted(new):
             self._set_good(new)
         log.info("定位器稳下来了,修正量 %s%s", delta, "(人给的位置)" if human else "")
