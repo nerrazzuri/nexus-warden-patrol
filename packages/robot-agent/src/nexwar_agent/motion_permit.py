@@ -43,6 +43,8 @@ log = logging.getLogger(__name__)
 
 #: 许可有效期(秒)。**暂定**(§6.4「短」):每拍(0.1 s)续一次,健康管理卡住 0.5 s 就失效。
 PERMIT_TTL_S = 0.5
+#: P3-I3:撤销后等运控确认停下最多这么久(秒),过了再叫一次停、记错误(**暂定**,I01 真机实测定)。
+STOP_CONFIRM_S = 2.0
 #: 命令来源。
 ORIGINS = ("nav", "relative", "teleop")
 #: 误差界来源三态(§6.1)。
@@ -117,6 +119,10 @@ class MotionArbiter:
         #: 最近一条放行的自主命令是不是非零(撤销时据此马上叫停)。
         self.moving = False
         self.rejected = 0
+        #: P3-I3:撤销时还在动 → 叫停之后要等运控确认停了(``stopped()``)才清;没清之前不签新许可
+        #: (§7.2 第 1 步「先撤销、确认已停,才开候选会话」)。非空 = 在等(撤销的原因)。
+        self.stop_pending = ""
+        self.stop_since = -math.inf
 
     # ---------------------------------------------------------------- 许可、会话、撤销
 
@@ -165,7 +171,14 @@ class MotionArbiter:
         self._permit, self._until = None, -math.inf
         self.revoked_why = why
         moving, self.moving = self.moving, False
+        if moving:
+            self.stop_pending, self.stop_since = why or "撤销", self._mono()
         return moving
+
+    def stop_confirmed(self) -> None:
+        if self.stop_pending:
+            log.info("撤销后运控确认已停(%s)", self.stop_pending)
+        self.stop_pending = ""
 
     @property
     def permit(self) -> Permit | None:
@@ -236,6 +249,8 @@ class PermitIssuer:
 
     def why_not(self, odom_ok: bool) -> str:
         """现在签不出许可的原因;能签是空串。"""
+        if self.arbiter.stop_pending:
+            return f"撤销许可后运控还没确认停下({self.arbiter.stop_pending})"
         a = self.anchor
         if a is None:
             return "没有定位源(没装导航)"

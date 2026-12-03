@@ -9,12 +9,14 @@ I01 的真机部分(进程被杀、断网、命令停发、最后一条非零命
 
 from __future__ import annotations
 
+import asyncio
 import math
 
 import pytest
 from test_relocalize import _goto
 from test_runtime_localizer import _候选不等时间, 台子  # noqa: F401 - 夹具(autouse)跟着用
 
+from nexwar_adapter_sim.robot import SimRobot
 from nexwar_agent import motion_permit as mp
 from nexwar_agent.motion_permit import (
     PERMIT_TTL_S,
@@ -377,3 +379,86 @@ async def test_I01_软件层_代理不再发命令_执行层按命令有效期�
         t.c.ms += 100
         t.c.mono += 0.1
     assert abs(t.dog._vx) < 1e-6, "最后一条命令的有效期(≤ 3 拍)到了,执行层自己停"
+
+
+# ------------------------------------------------------------ P3-I3:撤销、在途指令、停车回执的竞态
+
+class 慢狗(SimRobot):
+    """速度命令可以卡在半路(``gate`` 没放开就不落地);记下落地的先后。``不停`` 为真:问停了没有
+    一直说没有(运控没回执)。"""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.gate: asyncio.Event | None = None
+        self.calls: list[tuple[str, float]] = []
+        self.不停 = False
+
+    async def set_velocity(self, cmd):
+        if self.gate is not None:
+            await self.gate.wait()
+        self.calls.append(("move", cmd.vx))
+        return await super().set_velocity(cmd)
+
+    async def stop(self):
+        self.calls.append(("stop", 0.0))
+        return await super().stop()
+
+    async def stopped(self):
+        return False if self.不停 else await super().stopped()
+
+
+async def test_P3_I3_已过仲裁的指令在途时撤销_停车排在它后面落地_之后的命令一律拒(tmp_path):
+    t = await 台子().起(tmp_path, dog=慢狗)
+    try:
+        await t.连()
+        await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
+        await t.拍(10)
+        assert t.rt.arbiter.moving
+        s = t.rt.arbiter.session
+        t.dog.gate = asyncio.Event()
+        n0 = len(t.dog.calls)
+        late = asyncio.get_running_loop().create_task(t.rt.hal.set_velocity(VelocityCommand(
+            seq=10 ** 6, ttl_ms=300, frame="base", vx=0.5, vy=0.0, wz=0.0, origin="nav",
+            session=s)))
+        for _ in range(3):
+            await asyncio.sleep(0)                       # 过了仲裁,卡在去运控的半路
+        t.rt._loc_revoke("测试:严重异常")
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert ("stop", 0.0) not in t.dog.calls[n0:], "在途那条还没落地:停车排在它后面等"
+        t.dog.gate.set()
+        await late
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert t.dog.calls[n0:] == [("move", 0.5), ("stop", 0.0)], "停车是最后落地的一条"
+        got = await t.rt.hal.set_velocity(VelocityCommand(
+            seq=10 ** 6 + 1, ttl_ms=300, frame="base", vx=0.5, vy=0.0, wz=0.0, origin="nav",
+            session=s))
+        assert got.rejected and got.reason.startswith("permit_revoked")
+        assert t.dog.calls[-1] == ("stop", 0.0)
+        assert t.rt.arbiter.stop_pending and "运控还没确认停下" in t.rt.permits.why_not(True)
+        await t.拍(5)
+        assert not t.rt.arbiter.stop_pending, "运控确认停下了"
+    finally:
+        await t.收()
+
+
+async def test_P3_I3_撤销后运控一直不回执停下_过时限再叫停_一直不签新许可(tmp_path):
+    from nexwar_agent.motion_permit import STOP_CONFIRM_S
+    t = await 台子().起(tmp_path, dog=慢狗)
+    try:
+        await t.连()
+        await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
+        await t.拍(10)
+        t.dog.不停 = True
+        t.rt._loc_revoke("测试:严重异常")
+        await t.拍(1)
+        stops = t.dog.calls.count(("stop", 0.0))
+        await t.拍(round(STOP_CONFIRM_S * 10) + 5)
+        assert t.dog.calls.count(("stop", 0.0)) > stops, "过时限再叫一次停"
+        assert t.rt.arbiter.stop_pending and t.rt.arbiter.permit is None
+        t.dog.不停 = False
+        await t.拍(3)
+        assert not t.rt.arbiter.stop_pending
+    finally:
+        await t.收()

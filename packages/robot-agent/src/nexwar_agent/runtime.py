@@ -267,6 +267,9 @@ class AgentRuntime:
         self.arbiter = MotionArbiter(monotonic or time.monotonic)
         self.permits = PermitIssuer(self._anchor_now, self.arbiter, monotonic or time.monotonic,
                                     bounds=motion_bounds, degraded_mps=LOC_DEGRADED_MPS)
+        #: P3-I3:「仲裁 + 下发」与「撤销后叫停」排在同一把锁上 —— 已过仲裁、在途的那条命令落地之后
+        #: 才发停车,停车永远是最后一条;锁住的这段里新命令照样过仲裁(撤销后一律拒)
+        self._motion_lock: asyncio.Lock | None = None
         self._guard_velocity(hal)
         self.boot_id = boot_id or f"boot-{uuid.uuid4().hex[:10]}"
         self._now = now_ms
@@ -1353,6 +1356,10 @@ class AgentRuntime:
         inner = hal.set_velocity
 
         async def guarded(cmd: VelocityCommand) -> VelocityResult:
+            async with self._mlock():
+                return await gate(cmd)
+
+        async def gate(cmd: VelocityCommand) -> VelocityResult:
             why = self._force_gate()
             if why:
                 if cmd.vx or cmd.vy or cmd.wz:
@@ -1415,11 +1422,38 @@ class AgentRuntime:
             return
         loop.create_task(self._revoke_stop(why))
 
+    def _mlock(self) -> asyncio.Lock:
+        if self._motion_lock is None:
+            self._motion_lock = asyncio.Lock()
+        return self._motion_lock
+
     async def _revoke_stop(self, why: str) -> None:
+        """P3-I3:等在途的那条命令落地(同一把锁)再叫停 —— 停车排在它后面;确认停下在每拍
+        :meth:`_stop_confirm` 里等。"""
+        async with self._mlock():
+            try:
+                await self.hal.stop()
+            except Exception:
+                log.exception("运动许可撤销后叫停失败(%s)", why)
+
+    async def _stop_confirm(self) -> None:
+        """撤销后等运控确认停下(``stopped()``);过 :data:`STOP_CONFIRM_S` 还没停:再叫一次、
+        记错误,确认之前一直不签新许可。"""
+        a = self.arbiter
+        if not a.stop_pending:
+            return
         try:
-            await self.hal.stop()
+            if await self.hal.stopped():
+                a.stop_confirmed()
+                return
         except Exception:
-            log.exception("运动许可撤销后叫停失败(%s)", why)
+            log.exception("问运控停了没有出错")
+        from nexwar_agent.motion_permit import STOP_CONFIRM_S
+        if a._mono() - a.stop_since > STOP_CONFIRM_S:
+            log.error("撤销许可 %.1f 秒后运控还没确认停下(%s):再叫停", STOP_CONFIRM_S,
+                      a.stop_pending)
+            a.stop_since = a._mono()
+            await self._revoke_stop(a.stop_pending)
 
     def _cap_now(self) -> float:
         """此刻有效的全狗限速(过期了就是不限)。"""
@@ -3582,6 +3616,7 @@ class AgentRuntime:
                 if self.transport.connected:
                     await self._publish_caps()
             # Phase 3:运动许可每拍续签(条件不满足就撤回);导航这一拍发的速度按它仲裁
+            await self._stop_confirm()
             self.permits.tick(bool(getattr(self.parts.nav, "odom_ok", True)))
             await self.parts.step(dt_s)          # 两个桥:导航状态机 + 设备事件
             await self._enforce_head()
