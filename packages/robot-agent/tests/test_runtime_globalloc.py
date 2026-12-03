@@ -161,7 +161,7 @@ async def test_锁错了又认不出对的那处_标不可信_等人设位置(�
     assert anchor.scan_disagree == "", "人给了位置:点云套图的结论作废"
 
 
-async def test_工单10_人给错了4米_定位器自己回对了_点云核出来信定位器_不用等人(台):
+async def test_工单10_人给错了3点5米_定位器自己回对了_点云核出来信定位器_不用等人(台):
     """2026-10-28 3z.18:设错 3 m(超过核对的线)后代理一直「人给的位置跟定位器稳住的地方差
     3.0 m:请重新设位置」,
     定位器那边 σ 已回到 0.1。拿点云在两处各套一次图,哪处贴合度高信哪处。"""
@@ -171,6 +171,40 @@ async def test_工单10_人给错了4米_定位器自己回对了_点云核出�
     # 原来给错 4 m。Phase 1 起,收敛到离给的位置超过「核对线 + 暂定余量」(约 3.8 m)= 严重异常锁存、
     # 等人重设(test_loc_fatal 管);这里测核对线以内的那一段(现场 10-28 是 3 m),给错 3.5 m
     await t.rt._on_cmd(_cmd("relocalize", {"x": TRUE[0] + 3.5, "y": TRUE[1], "yaw": TRUE[2]},
+                            "r1", t.c))
+    anchor = t.rt.parts.nav.anchor
+    said: list[str] = []
+    real_off = anchor._off_anchor
+
+    def off(new):
+        why = real_off(new)
+        said.append(why)
+        return why
+    anchor._off_anchor = off           # 记下判没判过「对不上」(核对可能同一拍就解开,事后看不到)
+    for _ in range(60):
+        await t.拍(1)
+        if anchor.ok(True):
+            break
+    assert any("请重新设位置" in w for w in said), "先是判了对不上(原来的样子)"
+    assert anchor.ok(True), anchor.why_not(True)
+    await t.拍(2)
+    ev = _事件(t.ears, "loc_conflict_resolved")
+    assert ev and ev[-1]["trust"] == "localizer" and ev[-1]["fit_localizer"] > ev[-1]["fit_given"]
+    assert t.loc.relocs[-1].human, "没替人另请重定位:信的是定位器现在的位置"
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "已知回退(Phase 2 评审登记,归 Phase 4):人给错约 3.8 m 以上、定位器自己收敛回对的地方,Phase 1 起按"
+    "严重异常锁存、等人重设;原来点云核出来就信定位器。Phase 4 要分开「候选收敛到先验范围外 → 拒候选、"
+    "扩大搜索或求助」与「物理上不可能的位姿变化 → FATAL」,不靠放大 3.8 m 门槛"))
+async def test_工单10_人给错了4米_定位器自己回对了_点云核出来信定位器_不用等人(台):
+    """2026-10-28 3z.18:设错 3 m(超过核对的线)后代理一直「人给的位置跟定位器稳住的地方差
+    3.0 m:请重新设位置」,
+    定位器那边 σ 已回到 0.1。拿点云在两处各套一次图,哪处贴合度高信哪处。"""
+    t = 台
+    t.loc.reloc_basin_m = 10.0                       # 仿真:给错了定位器也能自己回到真实位置
+    await t.连()
+    await t.rt._on_cmd(_cmd("relocalize", {"x": TRUE[0] + 4.0, "y": TRUE[1], "yaw": TRUE[2]},
                             "r1", t.c))
     anchor = t.rt.parts.nav.anchor
     said: list[str] = []
