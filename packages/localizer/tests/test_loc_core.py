@@ -9,6 +9,7 @@ import math
 import pytest
 from nexwar_localizer.core import (
     AUTO_RELOC_SIGMA_M,
+    FATAL_SPEED_MPS,
     JUMP_LOST_N,
     NO_SCAN_S,
     RELOC_CONFIRM_MIN_S,
@@ -227,11 +228,13 @@ def test_一帧挪得比狗能跑的还远_算跳_σ涨_5秒里跳3次丢定位_
     t = 台()
     t.c.t += RELOC_SETTLE_S
     x = t.walk(10)
-    t.step(x + 2.0, 0.0)                                   # 0.1 s 挪 2 m
+    # 0.1 s 挪 0.9 m:过了「跳」的线、没过本地 FATAL 的线(Phase 3;原来 2 m,现在 2 m 本地锁存,见
+    # test_Phase3_*)
+    t.step(x + 0.9, 0.0)
     p = t.poses()[-1]
     assert p.jump and p.sigma_xy >= SIGMA_JUMPED_M
     for k in range(JUMP_LOST_N - 1):                       # 来回跳
-        t.step(x + (0.0 if k % 2 == 0 else 2.0), 0.0)
+        t.step(x + (0.0 if k % 2 == 0 else 0.9), 0.0)
     assert t.states()[-1] == ("lost", "匹配在来回跳")
     t.walk(30, x0=x)                                       # 3 s 没跳:还没到 5 s
     assert t.states()[-1][0] == "lost"
@@ -438,7 +441,7 @@ def test_来回跳_从最后一次跳起满_5_秒才恢复():
     t.c.t += RELOC_SETTLE_S
     x = t.walk(5)
     for _ in range(3):
-        t.step(x + 2.0, 0.0)                               # 跳过去
+        t.step(x + 0.9, 0.0)                               # 跳过去(Phase 3:原来 2 m,见上一条)
         t.step(x, 0.0)                                     # 跳回来(也算跳)
         x = t.walk(18, x0=x)
     assert t.states()[-1] == ("lost", "匹配在来回跳")
@@ -550,8 +553,8 @@ def test_跳过之后几秒里的帧都不当最后可信的位置_σ_也高于�
     t = 台()
     t.c.t += RELOC_SETTLE_S
     x = t.walk(10)
-    t.step(x + 5.0, 0.0)                                   # 跳 5 m
-    t.walk(5, x0=x + 5.0)                                  # 之后跟着那边走
+    t.step(x + 0.9, 0.0)                                   # 跳 0.9 m(Phase 3:原来 5 m,现在本地锁存)
+    t.walk(5, x0=x + 0.9)                                  # 之后跟着那边走
     assert t.poses()[-1].sigma_xy > SIGMA_LOST_M, "跳过之后代理先别信"
     t.core.backend_down("定位程序退出了")
     t.core.backend_started()
@@ -843,3 +846,97 @@ def test_Phase1_引擎吐了非有限数_这一帧不发_报严重异常给代�
     assert [m for m in out if isinstance(m, Pose)] == []
     [s] = [m for m in out if isinstance(m, State)]
     assert s.state == "lost" and s.fatal == "定位引擎输出非有限数"
+
+
+# ------------------------------------------------------------ Phase 3:定位器进程本地的 FATAL 隔离
+
+
+def _fatal(t):
+    return [m for m in t.out if isinstance(m, State) and m.fatal]
+
+
+def test_Phase3_一帧跳2米_定位器本地锁存_不再发位姿_报给代理():
+    t = 台()
+    t.c.t += RELOC_SETTLE_S
+    x = t.walk(10)
+    n = len(t.poses())
+    t.step(x + 2.0, 0.0)
+    [s] = _fatal(t)
+    assert s.state == "lost" and "定位器本地" in s.fatal and "门槛暂定" in s.fatal
+    t.walk(30, x0=x + 2.0)                               # 之后再怎么稳也不发
+    assert len(t.poses()) == n and len(_fatal(t)) == 1, "只报一次,锁到下一次重定位"
+    assert t.core.fatal
+
+
+#: 12-03 现场 15:14:04 起 Super-LIO 的输出(``nexwar_loc/lio_odom``,前 3 s;机器人静止)。同
+#: packages/robot-agent/tests/test_loc_fatal.py 的 ``现场_15_14_04``。
+现场_15_14_04 = [
+    (0.000, -0.567, 0.116, -2.236),
+    (0.100, -0.509, 0.116, -2.239),
+    (0.200, -0.402, 0.131, -2.247),
+    (0.300, -0.286, 0.132, -2.246),
+    (0.400, -0.147, 0.128, -2.239),
+    (0.500, 0.038, 0.138, -2.231),
+    (0.600, 0.241, 0.129, -2.228),
+    (0.700, 0.494, 0.120, -2.235),
+    (0.800, 0.793, 0.122, -2.240),
+    (0.900, 1.127, 0.141, -2.259),
+    (1.000, 1.512, 0.140, -2.276),
+    (1.100, 1.962, 0.185, -2.286),
+    (1.200, 2.459, 0.328, -2.302),
+    (1.300, 3.003, 0.469, -2.310),
+    (1.400, 3.568, 0.597, -2.320),
+    (1.500, 4.192, 0.727, -2.331),
+    (1.600, 4.868, 0.888, -2.335),
+    (1.700, 5.578, 1.049, -2.345),
+    (1.800, 6.320, 1.208, -2.356),
+    (1.900, 7.103, 1.376, -2.365),
+    (2.000, 7.938, 1.552, -2.383),
+    (2.100, 8.831, 1.735, -2.387),
+    (2.200, 9.741, 1.944, -2.384),
+    (2.300, 10.721, 2.106, -2.380),
+    (2.400, 11.720, 2.258, -2.413),
+    (2.500, 12.738, 2.484, -2.418),
+    (2.600, 13.781, 2.733, -2.414),
+    (2.700, 14.880, 3.021, -2.407),
+    (2.800, 16.031, 3.311, -2.390),
+    (2.900, 17.199, 3.618, -2.410),
+]
+
+
+def test_Phase3_现场那种_重定位后一路越走越快地发散_本地锁存():
+    """12-03 15:14:04:重启、给了位置之后机器人没动,位置一路加速跑出去。本地检查是速度上界(含余量
+    3 m/s):比这慢的发散不归它管(代理的里程交叉校验、Phase 4/5 管)。现场这一段在暂定的候选确认时间
+    (2 s)之内就锁住。"""
+    t = 台()
+    t0 = 现场_15_14_04[0][0]
+    at = None
+    for i, (ts, x, y, yaw) in enumerate(现场_15_14_04):
+        t.step(x, y, yaw, dt=0.0 if i == 0 else 0.1)
+        if _fatal(t):
+            at = ts - t0
+            break
+    assert at is not None and at <= 2.0, at
+    n = len(t.poses())
+    t.step(80.0, 30.0)
+    assert len(t.poses()) == n, "锁存之后不再发"
+
+
+def test_Phase3_正常走_最快速度也不误判():
+    t = 台()
+    t.c.t += RELOC_SETTLE_S
+    t.walk(100, v=FATAL_SPEED_MPS)
+    assert not _fatal(t) and not t.core.fatal
+
+
+def test_Phase3_新的一次重定位放开本地锁存_重定位那一帧不比():
+    t = 台()
+    t.c.t += RELOC_SETTLE_S
+    x = t.walk(10)
+    t.step(x + 3.0, 0.0)
+    assert t.core.fatal
+    assert t.core.relocalized(req=2, x=10.0, y=0.0, yaw=0.0, sigma=0.5, human=True)
+    assert not t.core.fatal
+    t.step(10.0, 0.0)                                      # 提交那一帧离上一帧 7 m:不比
+    t.walk(5, x0=10.0)
+    assert t.poses()[-1].x > 10.0 and len(_fatal(t)) == 1

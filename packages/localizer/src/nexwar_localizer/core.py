@@ -73,6 +73,16 @@ MAX_TURN_RPS = 2.0
 JUMP_MARGIN_M = 0.3
 JUMP_MARGIN_RAD = 0.3
 JUMP_WINDOW_S = 5.0
+#: 定位实施 Phase 3:**本进程的严重异常(FATAL)隔离**(设计 V0.2.1 §1 Pose Validator、§3)。
+#: 重定位提交那一帧之后,近 :data:`FATAL_WINDOW_S` 秒里任一帧到这一帧挪得比
+#: 「最快速度 × (1 + 余量) × 时间差 + 允许量」还远 = 不可解释的物理跳变:这一帧起**不再发位姿**,
+#: 发一条带 ``fatal`` 的状态(代理锁存),锁到下一次重定位。
+#: 跟代理那边(``BridgeLocalizer.PROVISIONAL``)是两份独立的检查;门槛**暂定**(未标定,只会多拒),
+#: 跟上面判「跳了」(不锁、σ 给大)的那条线不是一回事。
+FATAL_WINDOW_S = 2.0
+FATAL_SPEED_MPS = MAX_SPEED_MPS
+FATAL_MARGIN = 1.0
+FATAL_ALLOW_M = 0.8
 JUMP_LOST_N = 3
 JUMP_CLEAR_S = 5.0
 RELOC_SETTLE_S = 30.0
@@ -227,6 +237,9 @@ class LocalizerCore:
         self._retry_why = ""
         self._misses = 0
         self._reloc_failed = ""
+        #: Phase 3 本地 FATAL:锁着的原因(锁着不发位姿)、重定位提交以来近几秒的帧 (stamp, x, y)。
+        self.fatal = ""
+        self._fhist: deque[tuple[float, float, float]] = deque()
 
     # ------------------------------------------------------------ 进
 
@@ -298,6 +311,10 @@ class LocalizerCore:
         self._reloc_good = 0
         self._jumps.clear()
         self._jump_lost = False
+        if self.fatal:
+            log.warning("新的一次重定位:本地严重异常锁存放开(%s),新的一轮由代理核", self.fatal)
+        self.fatal = ""
+        self._fhist.clear()
         log.info("重定位到 (%.2f, %.2f, %.2f),σ %.2f(%s)", x, y, yaw, sigma,
                  "人给的" if human else "自动")
         return True
@@ -365,6 +382,16 @@ class LocalizerCore:
         self._stamp = e.stamp
         x, y, yaw = self._frames.to_map2d(e.p, e.q)
         if self._reloc_tag is not None and self._target is not None and self._missed(x, y, now):
+            return
+        if self.fatal:
+            return                                       # 本地锁着:不发(等下一次重定位)
+        why = self._fatal_jump(e.stamp, x, y, committing=self._reloc_tag is not None)
+        if why:
+            self.fatal = why
+            log.error("定位严重异常,本地隔离、不再发位姿:%s", why)
+            self._seq += 1
+            self._out.append(State(seq=self._seq, state="lost", reason=why, fatal=why))
+            self._state = ("lost", why)
             return
         tag, self._reloc_tag = self._reloc_tag, None
         jump = tag is not None
@@ -582,6 +609,24 @@ class LocalizerCore:
         self._reloc_tag = None
         self._misses = 0
         self._reloc_failed = ""
+
+    def _fatal_jump(self, stamp: float, x: float, y: float, *, committing: bool) -> str:
+        """Phase 3 本地 FATAL(见 :data:`FATAL_WINDOW_S`)。重定位提交那一帧不比、从它重新记。"""
+        h = self._fhist
+        if committing:
+            h.clear()
+            h.append((stamp, x, y))
+            return ""
+        while h and stamp - h[0][0] > FATAL_WINDOW_S:
+            h.popleft()
+        for t0, x0, y0 in h:
+            dt = stamp - t0
+            d = math.hypot(x - x0, y - y0)
+            lim = FATAL_SPEED_MPS * (1.0 + FATAL_MARGIN) * dt + FATAL_ALLOW_M
+            if d > lim:
+                return f"{dt:.2f} 秒内位置挪了 {d:.1f} m(上限 {lim:.1f} m,定位器本地,门槛暂定)"
+        h.append((stamp, x, y))
+        return ""
 
     def _jumped_lately(self, now: float) -> bool:
         return any(now - t <= JUMP_MEMORY_S for t in self._jumps)

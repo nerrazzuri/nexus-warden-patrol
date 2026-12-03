@@ -28,11 +28,14 @@ def _只有开头核的那一段(m, extra=0.0):
     assert u[0]["to_s"] <= PROVISIONAL_CANDIDATE.confirm_s + extra, u
 
 
-def _frames(n=300, *, jump_at=(), low_q=(), v=0.5):
-    """10 Hz、沿 x 走;``jump_at`` 里的帧往 y 偏 3 m(跳);``low_q`` 里的帧质量低。"""
+def _frames(n=300, *, jump_at=(), low_q=(), v=0.5, jump_m=3.0):
+    """10 Hz、沿 x 走;``jump_at`` 里的帧往 y 偏 ``jump_m``(跳);``low_q`` 里的帧质量低。
+
+    Phase 3 起一帧跳 3 m 在定位器本地就按严重异常锁存、不发;测「跳了但不锁」那一路用 0.9 m
+    (过「跳」的线、不过本地 FATAL 的线)。"""
     out = []
     for i in range(n):
-        y = 3.0 if i in jump_at else 0.0
+        y = jump_m if i in jump_at else 0.0
         out.append(replay.Frame(stamp=100.0 + 0.1 * i, p=(v * 0.1 * i, y, 0.0), q=_q(0.0),
                                 quality=0.3 if i in low_q else 0.97, proc_s=0.04))
     return out
@@ -63,19 +66,33 @@ def test_好好跟住的一段_代理大多时间信_误差为零():
 
 
 def test_来回跳的一段_定位器报丢_代理不信_时段与原因列出来():
-    fr = _frames(jump_at={100, 102, 104})
+    fr = _frames(jump_at={100, 102, 104}, jump_m=0.9)
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
     view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
     m = replay.metrics(fr, msgs, view, FLAT)
     assert m["jumps"] >= 3
     assert m["agent_trusted_share"] < 0.9
-    # 原来原因是「来回跳」、之后又信。Phase 1 起一帧跳 3 m = 不可解释的物理跳变 → 锁存到人处理
-    # (回放里没人):从第一跳起一直不信,更严
+    assert any(getattr(mm, "reason", "") == "匹配在来回跳" for _, mm in msgs), "定位器报了来回跳"
+    assert any(9.5 <= i["from_s"] <= 10.5 for i in m["agent_untrusted"])
+    # Phase 2:丢过 → 会话作废;这段回放没里程、没人给位置 → 核不回来,一直不信到结尾(原来不跳了就又信)
+    late = [i for i in m["agent_untrusted"] if i["from_s"] > 5.0]
+    assert late[-1]["to_s"] >= 29.8, m["agent_untrusted"]
+    md = replay.report_md("合成", m)
+    assert "代理判可信的时间占比" in md
+
+
+def test_Phase3_一帧跳3米_定位器本地锁存不发_代理一直不信到结尾():
+    """原来 3 m 的跳照发(带 jump、σ 大),代理看「来回跳」;Phase 1 代理锁存,Phase 3 定位器本地
+    就不发了。"""
+    fr = _frames(jump_at={100, 102, 104})
+    msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
+    view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
+    m = replay.metrics(fr, msgs, view, FLAT)
+    sent = [mm for _, mm in msgs if hasattr(mm, "stamp_ns")]
+    assert max(abs(p.y) for p in sent) < 0.01, "跳出去的那几帧一帧都没发"
     late = [i for i in m["agent_untrusted"] if i["from_s"] > 5.0]
     assert len(late) == 1 and "定位严重异常" in late[0]["why"], m["agent_untrusted"]
     assert 9.5 <= late[0]["from_s"] <= 10.5 and late[0]["to_s"] >= 29.8
-    md = replay.report_md("合成", m)
-    assert "代理判可信的时间占比" in md and "定位严重异常" in md
 
 
 def test_参考轨迹在别的系里_按时间对齐之后再算误差():
@@ -146,12 +163,13 @@ def test_标定子命令写出_frames_json(tmp_path):
 
 
 def test_可信时的误差只算代理信的那些帧():
-    fr = _frames(jump_at={100, 102, 104})
+    fr = _frames(jump_at={100, 102, 104}, jump_m=0.9)
     msgs = replay.simulate(fr, FLAT, (0.0, 0.0, 0.0))
     view = replay.agent_view(msgs, init=(0.0, 0.0, 0.0))
     ref = [(f.stamp, (f.p[0], 0.0, 0.0), f.q) for f in fr]     # 参考:没跳的那条
     m = replay.metrics(fr, msgs, view, FLAT, reference=ref)
-    assert m["error_m"]["all"]["max"] >= 2.9, "跳出去的那几帧差 3 m"
+    # Phase 3:原来跳 3 m,现在 3 m 本地锁存不发,改 0.9 m
+    assert m["error_m"]["all"]["max"] >= 0.85, "跳出去的那几帧差 0.9 m"
     assert m["error_m"]["trusted"]["max"] < 0.01, "代理没信那几帧"
 
 
