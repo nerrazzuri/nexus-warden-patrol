@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import io
 import json
 import math
@@ -58,7 +59,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-RUNNER_VERSION = "2.1"
+RUNNER_VERSION = "2.2"
+#: v2.2(定位实施 Phase 4):被测代理的人给位置只当先验、提交前要独立核对(点云套图)。这里没有点云 ——
+#: 合成用例按**真值模拟**的套图核(候选离真值 :data:`VERIFY_MODEL_M`、:data:`VERIFY_MODEL_RAD` 以内才
+#: 贴合;登记了 ``rival`` 的用例报「两处一样像」);录包有真值同样模拟,没有真值的**未模拟、按核过算**
+#: (outcome 里标出)。判法、登记未改;不认 ``verify`` 的老版本代理照旧(不核)。
+VERIFY_MODEL_M = 0.3
+VERIFY_MODEL_RAD = 0.17
 RESULTS = ("PASS", "FAIL", "XFAIL", "XPASS", "NOT_RUN", "INVALID")
 REPO = Path(__file__).resolve().parents[1]
 SRC_DIRS = ("packages/contract/src", "packages/localizer/src", "packages/robot-agent/src")
@@ -148,7 +155,9 @@ ODOM_STALE_S = 0.5
 
 def agent_timeline(msgs: Sequence[tuple[float, Any]], odom: Odom,
                    init: tuple[float, float, float] | None, *, until: float,
-                   dt: float = SAMPLE_S, odometry: bool | None = None
+                   dt: float = SAMPLE_S, odometry: bool | None = None,
+                   verify_model: Callable[[float, tuple[float, float, float]],
+                                          tuple[bool, str]] | None = None
                    ) -> list[tuple[float, bool, str, Any]]:
     """把定位器报文、里程喂给被测的 ``BridgeLocalizer``(跟 ``replay.agent_view`` 同一套
     接法),报文时刻之外每 ``dt`` 秒再采样一次。每行:``(时刻, 信不信, 为什么, 代理此刻给导航的
@@ -166,8 +175,11 @@ def agent_timeline(msgs: Sequence[tuple[float, Any]], odom: Odom,
     async def go() -> list[tuple[float, bool, str, Any]]:
         clock = _Clock()
         clock.t = msgs[0][0] if msgs else 0.0
+        kw: dict[str, Any] = {}
+        if verify_model is not None and "verify" in inspect.signature(BridgeLocalizer).parameters:
+            kw["verify"] = lambda pose: verify_model(clock.t, pose)
         agent = BridgeLocalizer(monotonic=clock,
-                                odometry=bool(odom) if odometry is None else odometry)
+                                odometry=bool(odom) if odometry is None else odometry, **kw)
 
         class _Link:
             async def request(self, make: Any, timeout_s: float) -> Reply:
@@ -215,6 +227,25 @@ def agent_timeline(msgs: Sequence[tuple[float, Any]], odom: Odom,
 
 def _wrap(a: float) -> float:
     return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def scan_model(truth: Callable[[float], tuple[float, float, float] | None] | None, *,
+               rival: bool = False) -> Callable[[float, tuple[float, float, float]],
+                                                tuple[bool, str]]:
+    """v2.2:按真值模拟的点云套图核对(见 :data:`RUNNER_VERSION`)。没有真值 → 未模拟、按核过算。"""
+    def v(t: float, pose: tuple[float, float, float]) -> tuple[bool, str]:
+        tr = truth(t) if truth is not None else None
+        if truth is None:
+            return True, "核对未模拟(没有真值),按核过算"
+        if tr is None:
+            return False, "模拟套图:此刻没有真值,核不了"
+        d = math.hypot(pose[0] - tr[0], pose[1] - tr[1])
+        if d > VERIFY_MODEL_M or abs(_wrap(pose[2] - tr[2])) > VERIFY_MODEL_RAD:
+            return False, f"模拟套图:候选离真值 {d:.2f} m,贴合度不够"
+        if rival:
+            return False, "模拟套图:登记了相似位置,两处一样像"
+        return True, "模拟套图:候选在真值附近"
+    return v
 
 
 def trust_metrics(rows: Sequence[tuple[float, bool, str, Any]],
@@ -402,9 +433,12 @@ def run_synthetic(c: Case, work: Path) -> Outcome:
     init = tuple(p.get("init", (0.0, 0.0, 0.0)))
     msgs = replay.simulate(frames, flat, init, quality=SLIO_QUALITY)
     configured = p.get("odom", "normal") != "absent"
+    tf = _truth_fn(truth, max_gap_s=0.15)
     rows = agent_timeline(msgs, odom, init if configured else None, until=truth[-1][0],
-                          odometry=configured)
-    obs = trust_metrics(rows, _truth_fn(truth, max_gap_s=0.15), te)
+                          odometry=configured,
+                          verify_model=scan_model(tf, rival=bool(p.get("rival"))))
+    obs = trust_metrics(rows, tf, te)
+    obs["verify_model"] = "按真值模拟的点云套图" + ("(登记了相似位置)" if p.get("rival") else "")
     obs["reasons_after_event"] = sorted({r[2][:70] for r in rows if r[0] > te and r[2]})[:5]
     obs["quality_scale"] = "SLIO_QUALITY"
     ok, why = _judge(c, obs)
@@ -438,8 +472,6 @@ def _judge(c: Case, obs: dict[str, Any]) -> tuple[bool, str]:
 #: 已知缺陷(行为层;POC build 39、runner v2 跑出来的,关联审计 / 设计条目)
 GAPS = {
     "S06": "设计 C1:没有绝对锚预算,缓慢漂移在交叉核对窗口内看不出,错位一直被信",
-    "S07": "审计 F2「人给位置没照办」RELOC_MISS_M = max(3σ, 1.5 m)+ H2:人给的先验当真值,"
-           "定位器收敛到真位置反被判没照办(FRR)",
 }
 #: 已关闭的已知缺陷(登记数据,判法不变):原来的登记原文 + 关闭记录。这些用例对**不含修复**的版本
 #: (比如 build 39)跑出来是 FAIL —— 缺陷还在,只是不再算「已知、可以容忍」;v2.1 的基线报告原样保留。
@@ -451,6 +483,9 @@ CLOSED = {
             "docs/定位实施-问题关闭记录.md §S04(95b48670)"),
     "S05": ("审计 F2 + H3:跳 1 m(10 m/s)在锚核对容差内,数秒后又信;无运动学 FATAL",
             "docs/定位实施-问题关闭记录.md §S05(95b48670)"),
+    "S07": ("审计 F2「人给位置没照办」RELOC_MISS_M = max(3σ, 1.5 m)+ H2:人给的先验当真值,"
+            "定位器收敛到真位置反被判没照办(FRR)",
+            "docs/定位实施-问题关闭记录.md Phase 4 §S07(人给的位置当先验范围 + 独立核对)"),
 }
 LATCH = "V0.2.1 §3/§4:FATAL 锁存、epoch 作废与新会话验证 —— 现有系统没有这套机制,本管线也观测不到"
 PERMIT = "V0.2.1 §6:运动许可撤销、最终仲裁零速、停车时延 —— 现有系统没有许可层,要真机实测"
@@ -627,7 +662,9 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
     else:
         notes.append("没有独立真值:只做一致性,不进 FAR/FRR")
     end = max(f.stamp for f in frames)
-    rows = agent_timeline(msgs, odom, init if configured else None, until=end, odometry=configured)
+    rows = agent_timeline(msgs, odom, init if configured else None, until=end, odometry=configured,
+                          verify_model=scan_model(truth))
+    notes.append("独立核对(v2.2):" + ("按真值模拟" if truth is not None else "未模拟、按核过算"))
     (work / "timeline.json").write_text(json.dumps(rows, ensure_ascii=False))
     te = float(p.get("event_at", frames[0].stamp))
     obs = trust_metrics(rows, truth, te)
