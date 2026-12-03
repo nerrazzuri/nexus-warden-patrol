@@ -409,7 +409,28 @@ def _copy_tree_into(src: Path, staging: Path, wheels: Path | None = None) -> str
         (staging / "wheels").mkdir()
         for w in whl:
             shutil.copy2(w, staging / "wheels" / w.name)
+    _no_experiment(staging)
     return tree_sha256(staging)
+
+
+#: 受控运动实验许可(定位架构 V0.2.1 §6.1;实施 Phase 5)是**独立构建**,代码在仓库顶层
+#: ``experimental/``(不在 :data:`_PACK_INCLUDE` 里)。打包时再查一遍:包里出现它的任何痕迹就拒。
+EXPERIMENT_MARKERS = ("nexwar_experiment", "motion-experiment")
+
+
+def _no_experiment(staging: Path) -> None:
+    for p in staging.rglob("*"):
+        rel = p.relative_to(staging).as_posix()
+        if any(m in rel for m in EXPERIMENT_MARKERS):
+            raise ReleaseError(f"生产包里不许有受控运动实验许可的代码:{rel}")
+        if p.is_file() and p.suffix in (".py", ".toml", ".cfg", ".txt", ".pth"):
+            try:
+                text = p.read_text("utf-8", errors="ignore")
+            except OSError:
+                continue
+            mod = EXPERIMENT_MARKERS[0]
+            if f"import {mod}" in text or f"from {mod}" in text:
+                raise ReleaseError(f"生产包里的 {rel} 引用了受控运动实验许可")
 
 
 def _write_manifest(where: Path, manifest: ReleaseManifest) -> None:
