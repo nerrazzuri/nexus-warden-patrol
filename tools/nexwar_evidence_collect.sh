@@ -1,0 +1,110 @@
+#!/bin/bash
+# 现场证据包:在被采集的机器上跑(tools/nexwar_evidence.py 经 ssh 或本机喂进来)。
+# 参数:角色名、开始、结束(这台机器自己的钟,Unix 秒)、要不要点云(0/1)、服务列表(空格分)。
+# 打一个 tar.gz 到标准输出。ROOT 环境变量给测试用(假的文件树),真跑时为空。
+set -u
+ROLE="$1"; SINCE="$2"; UNTIL="$3"; WANT_PCD="$4"; UNITS="$5"
+ROOT="${ROOT:-}"
+command -v ionice >/dev/null 2>&1 && ionice -c3 -p $$ >/dev/null 2>&1
+S=$(mktemp -d "${TMPDIR:-/tmp}/nexwar-evidence.XXXXXX") || exit 3
+trap 'rm -rf "$S"' EXIT
+L="logs/$ROLE"; C="config/$ROLE"; V="versions/$ROLE"; N="network/$ROLE"; M="maps/$ROLE"
+mkdir -p "$S/$L" "$S/$C" "$S/$V" "$S/$N" "$S/$M" "$S/raw_bags/$ROLE" "$S/clock"
+miss() { printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\n\t' '  ' | cut -c1-300)" >> "$S/missing.tsv"; }
+# run 输出文件 命令…:命令不在、退出非 0、或者什么都没输出却报了错 → 记缺
+run() {
+  out="$1"; shift
+  if ! command -v "$1" >/dev/null 2>&1; then miss "$out" "没有命令 $1"; return; fi
+  "$@" > "$S/$out" 2> "$S/$out.err"; rc=$?
+  if [ $rc -ne 0 ]; then miss "$out" "退出 $rc:$(head -c 300 "$S/$out.err")"
+  elif grep -q -i -E "not seeing messages|insufficient permissions|permission denied" "$S/$out.err"; then miss "$out" "权限不够:$(head -c 300 "$S/$out.err")"
+  elif [ ! -s "$S/$out" ] && [ -s "$S/$out.err" ]; then miss "$out" "没有输出:$(head -c 300 "$S/$out.err")"; fi
+  rm -f "$S/$out.err"
+}
+# 文件拷进来(不在就记缺)
+take() { src="$ROOT$1"; dst="$S/$2"; if [ -r "$src" ]; then mkdir -p "$(dirname "$dst")"; cp -p "$src" "$dst"; else miss "$2" "读不到 $1"; fi; }
+
+# ---- 钟
+date +%s.%N > "$S/clock/$ROLE.epoch"
+run "clock/$ROLE.chrony.txt" chronyc tracking
+run "clock/$ROLE.timedatectl.txt" timedatectl
+
+# ---- 日志(按这台机器自己的钟)
+for u in $UNITS; do
+  run "$L/$u.log" journalctl -u "$u.service" --since "@$SINCE" --until "@$UNTIL" --no-pager -o short-iso-precise
+done
+run "$L/kernel.log" journalctl -k --since "@$SINCE" --until "@$UNTIL" --no-pager -o short-iso-precise
+run "$L/boots.txt" journalctl --list-boots --no-pager
+
+# ---- 版本、服务状态、机器
+run "$V/uname.txt" uname -a
+run "$V/uptime.txt" uptime
+run "$V/df.txt" df -h
+run "$V/free.txt" free -m
+run "$V/units.txt" systemctl list-units --all --no-pager --plain "nexwar*"
+for u in $UNITS; do
+  run "$V/unit-$u.txt" systemctl show "$u.service" -p ActiveState -p SubState -p NRestarts -p ActiveEnterTimestamp -p ExecMainStartTimestamp -p ExecMainStatus -p FragmentPath
+done
+if [ -e "$ROOT/opt/nexwar/current" ]; then readlink -f "$ROOT/opt/nexwar/current" > "$S/$V/current.txt"; fi
+if [ -e "$ROOT/opt/nexwar/superlio/current" ]; then readlink -f "$ROOT/opt/nexwar/superlio/current" > "$S/$V/superlio.txt"; fi
+for f in "$ROOT"/opt/nexwar/current/VERSION* "$ROOT"/opt/nexwar/current/BUILD* "$ROOT"/opt/nexwar_site/VERSION*; do
+  [ -f "$f" ] && cp -p "$f" "$S/$V/$(basename "$f")"
+done
+if command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f '${Package}\t${Version}\n' 'ros-humble-*' 'mosquitto*' 'tailscale*' > "$S/$V/packages.tsv" 2>/dev/null || true; fi
+
+# ---- 配置(不拿 tls/、*.key、令牌、bind/;值在这里打码)
+for f in "$ROOT"/etc/nexwar/*.json "$ROOT"/etc/nexwar/*.yaml "$ROOT"/etc/nexwar/env "$ROOT"/etc/nexwar_ops.json; do
+  [ -f "$f" ] || continue
+  b=$(basename "$f")
+  case "$b" in *.key|*token*|*secret*|*.pem) continue;; esac
+  cp -p "$f" "$S/$C/$b"
+done
+for d in "$ROOT/tmp/nexwar_localizer" "$ROOT/run/nexwar_localizer"; do
+  for f in "$d"/*.yaml; do [ -f "$f" ] && mkdir -p "$S/$C/localizer" && cp -p "$f" "$S/$C/localizer/"; done
+done
+for f in "$ROOT"/var/lib/nexwar/agent/*.json; do [ -f "$f" ] && mkdir -p "$S/$C/agent-state" && cp -p "$f" "$S/$C/agent-state/"; done
+for f in "$ROOT"/var/lib/nexwar_site/site.json "$ROOT"/var/lib/nexwar_site/settings.json; do [ -f "$f" ] && cp -p "$f" "$S/$C/"; done
+
+# ---- 网络
+run "$N/ip-addr.txt" ip -s addr
+run "$N/ip-route.txt" ip route
+if [ -d /sys/class/net/wlan0 ]; then run "$N/wlan0.txt" iw dev wlan0 link; fi
+run "$N/tailscale-status.json" tailscale status --json
+run "$N/tailscale-netcheck.txt" tailscale netcheck
+if command -v nmcli >/dev/null 2>&1; then nmcli -t dev > "$S/$N/nmcli.txt" 2>/dev/null || true; fi
+
+# ---- 地图(机器人):小文件;要点云才带 pcd
+MAPS="$ROOT/var/lib/nexwar/agent/maps"
+if [ -d "$MAPS" ]; then
+  ( cd "$MAPS" && find . -type f \( -name '*.json' -o -name '*.yaml' -o -name '*.pgm' -o -name '*.pbm' -o -name '*.txt' \) -size -64M ) |
+  while read -r f; do mkdir -p "$S/$M/$(dirname "$f")"; cp -p "$MAPS/$f" "$S/$M/$f"; done
+  if [ "$WANT_PCD" = "1" ]; then
+    ( cd "$MAPS" && find . -type f -name '*.pcd' ) | while read -r f; do mkdir -p "$S/$M/$(dirname "$f")"; cp -p "$MAPS/$f" "$S/$M/$f"; done
+  fi
+fi
+SMAPS="$ROOT/var/lib/nexwar_site/maps"
+if [ -d "$SMAPS" ]; then
+  ( cd "$SMAPS" && find . -type f \( -name 'build.json' -o -name 'coverage.json' -o -name 'frames.json' -o -name 'manifest.json' -o -name 'geo.json' \) ) |
+  while read -r f; do mkdir -p "$S/$M/$(dirname "$f")"; cp -p "$SMAPS/$f" "$S/$M/$f"; done
+fi
+
+# ---- 录包清单(拷包另外做)
+for d in "$ROOT/var/lib/nexwar/agent/mapbags" "$ROOT/var/lib/nexwar/outbox/bags"; do
+  [ -d "$d" ] || continue
+  for b in "$d"/*; do
+    [ -e "$b" ] || continue
+    printf '%s\t%s\t%s\n' "${b#$ROOT}" "$(du -sb "$b" | cut -f1)" "$(stat -c %Y "$b")" >> "$S/raw_bags/$ROLE/bags.tsv"
+    [ -f "$b/metadata.yaml" ] && mkdir -p "$S/raw_bags/$ROLE/$(basename "$b")" && cp -p "$b/metadata.yaml" "$S/raw_bags/$ROLE/$(basename "$b")/"
+  done
+done
+
+# ---- 打码(机密不离开这台机器)。只认「整段」的键名(api_key、token、wifi_psk),不碰 keyframes 这种
+K='(pin|pass|passwd|password|key|token|secret|psk)'
+LOGV='s/(bearer[[:space:]]+|token[=:][[:space:]]*|password[=:][[:space:]]*|passwd[=:][[:space:]]*|psk[=:][[:space:]]*)[^[:space:]"]+/\1***/Ig'
+red() { find "$S" -type f \( "$@" \) -print0 | xargs -0 -r sed -i -E "${SEDARGS[@]}"; }
+SEDARGS=(-e "$LOGV" -e 's/\b([0-9a-fA-F]{8})[0-9a-fA-F]{16,}\b/\1…/g'); red -name '*.log' -o -name '*.txt'
+SEDARGS=(-e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"***\"/Ig" -e "$LOGV"); red -name '*.json'
+SEDARGS=(-e "s/^([[:space:]]*([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?:[[:space:]]+)[^[:space:]#].*/\1***/Ig" -e "$LOGV"); red -name '*.yaml' -o -name '*.yml'
+SEDARGS=(-e 's/^([^#=[:space:]]*(PIN|PASS|KEY|TOKEN|SECRET|PSK)[^=]*=).*/\1***/I'); red -name 'env'
+date +%s.%N > "$S/clock/$ROLE.done"
+tar -C "$S" -czf - .
