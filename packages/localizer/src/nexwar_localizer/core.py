@@ -83,6 +83,9 @@ FATAL_WINDOW_S = 2.0
 FATAL_SPEED_MPS = MAX_SPEED_MPS
 FATAL_MARGIN = 1.0
 FATAL_ALLOW_M = 0.8
+#: 定位实施(合并前):本地越出地图检查 —— 位置在图的范围(``floor.yaml`` + ``floor.pgm``)外再多这么多米
+#: 就是 FATAL(同代理那边 ``PROVISIONAL.map_margin_m``;**暂定**)。读不到范围就不判。
+FATAL_MAP_MARGIN_M = 5.0
 JUMP_LOST_N = 3
 JUMP_CLEAR_S = 5.0
 RELOC_SETTLE_S = 30.0
@@ -248,6 +251,8 @@ class LocalizerCore:
         #: Phase 3 本地 FATAL:锁着的原因(锁着不发位姿)、重定位提交以来近几秒的帧 (stamp, x, y)。
         self.fatal = ""
         self._fhist: deque[tuple[float, float, float]] = deque()
+        #: (图, 范围):本地越出地图检查(:meth:`set_bounds`)。
+        self._bounds: tuple[tuple[str, str], tuple[float, float, float, float]] | None = None
 
     # ------------------------------------------------------------ 进
 
@@ -403,7 +408,9 @@ class LocalizerCore:
             return
         if self.fatal:
             return                                       # 本地锁着:不发(等下一次重定位)
-        why = self._fatal_jump(e.stamp, x, y, committing=self._reloc_tag is not None, now=now)
+        why = self._off_map(x, y) or self._fatal_jump(e.stamp, x, y,
+                                                      committing=self._reloc_tag is not None,
+                                                      now=now)
         if why:
             self.fatal = why
             log.error("定位严重异常,本地隔离、不再发位姿:%s", why)
@@ -627,6 +634,23 @@ class LocalizerCore:
         self._reloc_tag = None
         self._misses = 0
         self._reloc_failed = ""
+
+    def set_bounds(self, map_ref: tuple[str, str],
+                   bounds: tuple[float, float, float, float] | None) -> None:
+        """这张图的范围(客户端换先验时读 ``floor.yaml``/``floor.pgm``);``None`` = 不知道、
+        不判越界。"""
+        self._bounds = (map_ref, bounds) if bounds is not None else None
+
+    def _off_map(self, x: float, y: float) -> str:
+        """本地越出地图检查(重定位提交那一帧、收敛期也判)。"""
+        b = self._bounds
+        if b is None or b[0] != self._map:
+            return ""
+        x0, y0, x1, y1 = b[1]
+        m = FATAL_MAP_MARGIN_M
+        if x0 - m <= x <= x1 + m and y0 - m <= y <= y1 + m:
+            return ""
+        return f"位置 ({x:.1f}, {y:.1f}) 越出地图范围(定位器本地,门槛暂定)"
 
     def _fatal_jump(self, stamp: float, x: float, y: float, *, committing: bool,
                     now: float) -> str:

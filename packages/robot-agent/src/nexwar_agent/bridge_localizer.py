@@ -237,18 +237,11 @@ def map_bounds(dir: str) -> tuple[float, float, float, float] | None:
     读不了回 None(越界就不判)。"""
     if not dir:
         return None
-    from nexwar_contract.planning.costmap import CostmapError, parse_pgm, parse_yaml
-    try:
-        d = Path(dir)
-        meta = parse_yaml((d / "floor.yaml").read_text(encoding="utf-8"))
-        img = parse_pgm((d / "floor.pgm").read_bytes())
-    except (OSError, CostmapError, ValueError) as exc:
-        log.warning("读不了图的范围(%s):越界检查不做", exc)
-        return None
-    h, w = img.shape
-    ox, oy = float(meta["origin"][0]), float(meta["origin"][1])
-    r = float(meta["resolution"])
-    return (ox, oy, ox + w * r, oy + h * r)
+    from nexwar_contract.planning.costmap import floor_bounds
+    b = floor_bounds(dir)
+    if b is None:
+        log.warning("读不了图的范围(%s):越界检查不做", dir)
+    return b
 
 
 class SessionCounter:

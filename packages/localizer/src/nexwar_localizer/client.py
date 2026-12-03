@@ -146,6 +146,11 @@ class BridgeClient:
                 why = await self._ask(self.backend.load_prior((msg.map_id, msg.map_version),
                                                               msg.dir))
                 self._send(Reply(req=msg.req, ok=not why, reason=why))
+                if not why:
+                    # 本地越出地图检查用的范围(读不了就不判;先回话,代理只等一会儿)
+                    from nexwar_contract.planning.costmap import floor_bounds
+                    b = await asyncio.to_thread(floor_bounds, msg.dir)
+                    self.core.set_bounds((msg.map_id, msg.map_version), b)
             elif isinstance(msg, Relocalize):
                 self._send(Reply(req=msg.req, **await self._reloc(msg)))
             elif isinstance(msg, Error):

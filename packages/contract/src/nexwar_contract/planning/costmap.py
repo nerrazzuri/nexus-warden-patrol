@@ -298,3 +298,22 @@ def from_map_dir(map_dir: Path, zones: tuple[Zone, ...] = (), **kw) -> Costmap:
     free, res, origin = load_floor(map_dir)
     blocked, pres = downsample(free, res)
     return build(blocked, pres, origin, zones, **kw)
+
+
+def floor_bounds(dir: str) -> tuple[float, float, float, float] | None:
+    """地图目录里 ``floor.yaml`` + ``floor.pgm`` 的范围 (xmin, ymin, xmax, ymax);没给目录、读不了回
+    ``None``(越界就不判)。代理和定位器进程(定位实施:本地越出地图检查)用同一份。"""
+    if not dir:
+        return None
+    from pathlib import Path
+    try:
+        d = Path(dir)
+        meta = parse_yaml((d / "floor.yaml").read_text(encoding="utf-8"))
+        img = parse_pgm((d / "floor.pgm").read_bytes())
+        h, w = img.shape
+        ox, oy = float(meta["origin"][0]), float(meta["origin"][1])
+        r = float(meta["resolution"])
+    except (OSError, CostmapError, ValueError, KeyError, TypeError, IndexError):
+        return None
+    return (ox, oy, ox + w * r, oy + h * r)
+

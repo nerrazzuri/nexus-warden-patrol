@@ -940,3 +940,40 @@ def test_Phase3_新的一次重定位放开本地锁存_重定位那一帧不比
     t.step(10.0, 0.0)                                      # 提交那一帧离上一帧 7 m:不比
     t.walk(5, x0=10.0)
     assert t.poses()[-1].x > 10.0 and len(_fatal(t)) == 1
+
+
+# ------------------------------------------------------------ 合并前:本地越出地图检查
+
+
+def test_越出地图_定位器本地锁存_不再发_没有范围不判():
+    t = 台()
+    t.core.set_bounds(M, (-5.0, -5.0, 10.0, 10.0))
+    x = t.walk(10)
+    n = len(t.poses())
+    t.step(x, 0.0)
+    assert not _fatal(t)
+    # 慢慢走出去(每帧都在能力范围内):到了范围 + 5 m 外才锁
+    for i in range(1, 400):
+        t.step(x + 0.05 * i, 0.0)
+        if _fatal(t):
+            break
+    [s] = _fatal(t)
+    assert "越出地图范围" in s.fatal and "定位器本地" in s.fatal
+    assert x + 0.05 * i > 15.0
+    m = len(t.poses())
+    t.step(x + 0.05 * i, 0.0)
+    assert len(t.poses()) == m > n, "锁着不发"
+    t2 = 台()
+    t2.core.set_bounds(("别的图", "1"), (-5.0, -5.0, 10.0, 10.0))     # 不是这张图的范围:不判
+    t2.c.t += RELOC_SETTLE_S
+    for i in range(1, 400):
+        t2.step(0.05 * i, 0.0)
+    assert not _fatal(t2)
+
+
+def test_换先验时读图的范围_读不了就不判(tmp_path):
+    from nexwar_contract.planning.costmap import floor_bounds
+    assert floor_bounds("") is None and floor_bounds(str(tmp_path)) is None
+    (tmp_path / "floor.yaml").write_text("resolution: 0.5\norigin: [-1.0, -2.0, 0.0]\n")
+    (tmp_path / "floor.pgm").write_bytes(b"P5\n4 2\n255\n" + bytes(8))
+    assert floor_bounds(str(tmp_path)) == (-1.0, -2.0, 1.0, -1.0)
