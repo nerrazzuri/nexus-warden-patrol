@@ -1,0 +1,4 @@
+{
+  "about": "真实录包用例清单(定位回放基线 CI-2,tools/loc_baseline.py)。录包、地图不进 git,放录包库(NEXWAR_BAG_STORE,默认 ~/nexwar-bags),路径相对录包库;每项必须给 sha256。用途:calibration / validation / held_out,按场地与会话隔离。没有独立真值的片段 truth = unknown,不进 FAR/FRR。",
+  "cases": []
+}
