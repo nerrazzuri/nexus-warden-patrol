@@ -515,6 +515,10 @@ async def test_定位器说丢了_断了_都不可信_连回来重新换先验�
     loc.on_state(State(seq=99, state="lost", reason="匹配不上"))
     assert "匹配不上" in loc.why_not(True)
     loc.on_state(State(seq=100, state="tracking"))
+    # Phase 2(V0.2.1 §4.5「原因消失:不凭连续输出自动恢复」):原来这里一说 tracking 就照旧信;现在
+    # 丢过 = 会话作废,之后的帧当候选从头稳、核过才信
+    assert not loc.ok(True)
+    _稳(loc, 1.0, 1.0)
     assert loc.ok(True)
     loc.on_disconnect()
     assert "未连接" in loc.why_not(True)
@@ -573,7 +577,12 @@ async def test_重定位_不在线_没回_拒了(how, want):
     else:
         link.answer["relocalize"] = (False, "初值离地图太远")
     assert (await loc.relocalize(M, (1.0, 2.0, 0.3))).startswith(want)
-    assert loc.ok(True), "失败:不留着「在重定位」"
+    assert "重定位" not in loc.why_not(True), "失败:不留着「在重定位」"
+    # Phase 2(V0.2.1 §4.5 T16):重新设位置先作废当前会话 —— 没成也不悄悄接着信旧的;锚退回原来
+    # 那个,之后的帧按它核过、提交新会话才信
+    assert not loc.ok(True)
+    _稳(loc, 0.0, 0.0)
+    assert loc.ok(True), loc.why_not(True)
 
 
 async def test_重定位_发初值_收下之后下一帧按跳变稳下来():
@@ -1267,7 +1276,10 @@ async def test_S1_换图把记下的锚删掉_写不进盘不出错(tmp_path):
     assert not keep.exists(), "别的图:记下的那份作废"
     loc2, _ = _代理(c, tmp_path / "没有此目录" / "loc_anchor.json")
     await _接上(loc2, (0.0, 0.0, 0.0))
-    _稳(loc2, 1.0, 1.0)                                   # 写不进去只记日志
+    for _ in range(SETTLE_FIXES + 1):                     # 锚写不进去只记日志、不出错
+        loc2.on_pose(_位姿(1.0, 1.0))
+    # Phase 2(V0.2.1 §4.3):会话编号也写不进盘 → 不开新会话(fail-closed)
+    assert not loc2.ok(True) and "会话编号写不进盘" in loc2.why_not(True)
 
 
 async def test_S1_可信的帧攒着写_挪够了或隔够久才写(tmp_path, monkeypatch):
@@ -1278,7 +1290,8 @@ async def test_S1_可信的帧攒着写_挪够了或隔够久才写(tmp_path, mo
     await _接上(loc, (0.0, 0.0, 0.0))
     writes = []
     real = BL.os.replace
-    monkeypatch.setattr(BL.os, "replace", lambda a, b: (writes.append(c.t), real(a, b)))
+    monkeypatch.setattr(BL.os, "replace",                # 只数锚那个文件(会话编号另记)
+                        lambda a, b: (writes.append(c.t) if b == keep else None, real(a, b)))
     _稳(loc, 0.0, 5.0)
     assert len(writes) == 1
     await _走一段(c, loc, 0.0, 0.0, 30)                  # 1 m/s 走 3 s:一秒最多一回

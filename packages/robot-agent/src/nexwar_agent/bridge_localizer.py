@@ -62,6 +62,11 @@
 「清掉」);换图也作废旧的。门槛是**暂定、未标定**的(:data:`PROVISIONAL`),只会让系统更保守
 (多拒,不会多信);生产许可按标定状态另拦(Phase 3)。
 
+**定位会话**(V0.2.1 §4,Phase 2):可信只属于一个**已提交的会话**(编号单调、记盘、永不重用;写不进盘
+就不开新会话)。代理起来、定位器断开重连、定位器报初始化或丢了(引擎重启)、人或自动重新设位置、换图、
+严重异常锁存 —— 当前会话一律作废,之后的帧当**候选**从头稳、按锚核,核过才提交新会话;作废到提交之间
+一律不可信(普通导航不许走)。已作废的重定位请求迟到的那一帧(带旧请求号)直接丢掉,不进任何状态。
+
 **锚记在盘上**(给了 ``keep``):代理重启以后锚还在 —— 重启前最后可信的位置(或人刚给的)连同那一刻的
 里程(运控自己的里程,代理重启不归零)。只拿来**核**,从不当成可信的位置用;同一次开机(``boot_id``)、
 同一张图才读回,换图就删。这样「代理重启、这期间定位器跳到了别处」也抓得住,而定位器一直在跟的照样不用人。
@@ -212,6 +217,38 @@ def map_bounds(dir: str) -> tuple[float, float, float, float] | None:
     ox, oy = float(meta["origin"][0]), float(meta["origin"][1])
     r = float(meta["resolution"])
     return (ox, oy, ox + w * r, oy + h * r)
+
+
+class SessionCounter:
+    """定位会话编号(V0.2.1 §4.3):单调、永不重用;给了 ``path`` 就记盘(先写盘、再用)。盘上的读不懂、
+    写不进 → :meth:`allocate` 抛 ``OSError``,调用方不开新会话(fail-closed)。
+    没文件 = 头一回,从 1 起。"""
+
+    def __init__(self, path: Path | None) -> None:
+        self.path = path
+        self._last = 0
+        self._broken = ""
+        if path is not None and path.exists():
+            try:
+                d = json.loads(path.read_text(encoding="utf-8"))
+                last = d["last"]
+                if isinstance(last, bool) or not isinstance(last, int) or last < 0:
+                    raise ValueError(f"last={last!r}")
+                self._last = last
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                self._broken = f"会话编号文件读不懂({exc})"
+                log.error("%s:不开新会话,要人处理 %s", self._broken, path)
+
+    def allocate(self) -> int:
+        if self._broken:
+            raise OSError(self._broken)
+        n = self._last + 1
+        if self.path is not None:
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(json.dumps({"version": 1, "last": n}) + "\n", encoding="utf-8")
+            os.replace(tmp, self.path)
+        self._last = n
+        return n
 
 
 class LocalizerUnavailable(RuntimeError):
@@ -377,6 +414,16 @@ class BridgeLocalizer:
         self._fatal_file = (self._keep.with_name(self._keep.name + ".fatal")
                             if self._keep is not None else None)
         self._fatal_kept: tuple[tuple[str, str], str] | None = self._load_fatal()
+        #: 已提交的定位会话编号(``None`` = 没有:只有候选在核,一律不可信)与作废的原因。
+        self._session: int | None = None
+        self._void_why = "代理刚起来,定位会话还未核过"
+        self._sessions = SessionCounter(self._keep.with_name(self._keep.name + ".session")
+                                        if self._keep is not None else None)
+        #: 发出去的最后一个重定位请求号:带不大于它、又不是在等的那次的 ``reloc_id`` 的帧
+        #: = 迟到的旧报文
+        self._reloc_last = 0
+        #: 丢掉的迟到旧报文数(诊断)
+        self.stale_dropped = 0
 
     # ------------------------------------------------------------ 本机桥喂进来的
 
@@ -386,6 +433,7 @@ class BridgeLocalizer:
         self._send_prior()
 
     def on_disconnect(self) -> None:
+        self._void("定位器断开过(重启或掉线),定位会话作废:要重新核")
         self._connected = False
         self._prior_ok = None
         self._prior_rejected = False
@@ -394,6 +442,9 @@ class BridgeLocalizer:
 
     def on_state(self, s: State) -> None:
         self._state, self._state_reason = s.state, s.reason
+        if s.state in ("initializing", "lost"):
+            what = "在初始化" if s.state == "initializing" else "说丢了"
+            self._void(f"定位器{what}过({s.reason or '未说原因'}),定位会话作废:要重新核")
         if s.fatal:
             self.on_fatal(f"定位器报:{s.fatal}")
 
@@ -423,11 +474,17 @@ class BridgeLocalizer:
                 return                               # 重发的、乱序的
             log.warning("定位器的时间戳往回跳了 %.1f s:当它的钟被拨过,从头算", self._stamp - stamp)
             self._lags.clear()
+        commit = (self._reloc is not None and p.reloc_id is not None
+                  and p.reloc_id >= self._reloc[0])
+        if p.reloc_id is not None and not commit and p.reloc_id <= self._reloc_last:
+            # 已经不等的那次重定位(没成、被新的请求换掉)迟到的那一帧:旧报文,不进任何状态(T03)
+            self.stale_dropped += 1
+            log.warning("丢掉迟到的旧重定位帧(请求号 %d,现在最后一次是 %d)", p.reloc_id,
+                        self._reloc_last)
+            return
         self._stamp = stamp
         self._wrong_map = False
         self._icp = p.icp_quality                        # 工单 11:原始 ICP 质量照实往上报
-        commit = (self._reloc is not None and p.reloc_id is not None
-                  and p.reloc_id >= self._reloc[0])
         if commit:
             ra = self._reloc_area
             self._conv = ((ra[1], ra[2], stamp) if ra is not None and p.reloc_id is not None
@@ -464,6 +521,9 @@ class BridgeLocalizer:
         bad = self._mismatch(new)
         if bad:
             self._jumped(new, f"定位器与里程不匹配({bad}),等它稳下来")
+            return
+        if self._session is None and self._settle == 0:
+            self._jumped(new, self._void_why, seen=False)   # 会话作废了:这一帧起当候选重新核
             return
         self._win.append(new)
         if self._settle > 0:
@@ -528,6 +588,7 @@ class BridgeLocalizer:
             self.find_note = ""
             self.unconfirmed, self.rival = "", None
             self._fatal, self._candidate = "", None      # 换图:旧的那一轮作废
+            self._void("换了图,定位会话作废")
             fk, self._fatal_kept = self._fatal_kept, None
             if fk is not None and map_ref is not None and fk[0] == map_ref:
                 self._fatal = f"代理重启前{fk[1]}"
@@ -659,6 +720,8 @@ class BridgeLocalizer:
             return self._off_why
         if self._settle > 0:
             return self._settle_why
+        if self._session is None:
+            return self._void_why
         now = self._now()
         age = now - f.born
         if age > FRESH_S and not (odom_ok and age <= DR_MAX_S and self._pushable()):
@@ -700,6 +763,8 @@ class BridgeLocalizer:
         out = {"source": self.source, "anchored": self.anchored,
                "sigma_m": round(self.sigma_xy, 2), "reason": self.why_not(odom_ok),
                "localizer": "bridge"}
+        if self._session is not None:
+            out["session"] = self._session               # V0.2.1 §4(老站点不认,不碍事)
         if self._icp is not None:
             out["icp_quality"] = round(self._icp, 2)     # 工单 11(老定位器不报就不带)
         degraded = self.degraded(odom_ok)
@@ -733,10 +798,13 @@ class BridgeLocalizer:
         mine: list[int] = []
         before = (self._anchor, self._anchor_m, self._anchor_what, self._anchor_hold,
                   self._anchor_yaw)
+        # T16:要重新设位置 = 当前位置不可信了 —— 发不发得出去都先作废当前会话(先撤销,再开候选)
+        self._void("重新设位置,当前定位会话作废:等新位置核过")
 
         def make(req: int) -> Relocalize:
             mine.append(req)
             self._reloc = (req, human)
+            self._reloc_last = max(self._reloc_last, req)
             self.pose_gen += 1                           # 外审 R4:后台还没算完的核对作废
             now = self._now()
             self._anchor = _Fix(pose=(float(pose[0]), float(pose[1]), float(pose[2])),
@@ -1049,6 +1117,20 @@ class BridgeLocalizer:
                    odom=odom, epoch=0, path=0.0, dr0=0.0)
         return (m[0], m[1]), fix, line, yaw_line, what
 
+    # ------------------------------------------------------------ 定位会话(epoch)
+
+    @property
+    def session(self) -> int | None:
+        """已提交的定位会话编号;``None`` = 没有(只有候选在核,一律不可信)。"""
+        return self._session
+
+    def _void(self, why: str) -> None:
+        """当前会话作废(不锁存):之后的帧当候选从头核。"""
+        if self._session is not None:
+            log.warning("定位会话 %d 作废:%s", self._session, why)
+        self._session = None
+        self._void_why = why
+
     # ------------------------------------------------------------ 严重异常(FATAL)
 
     def _fatal_check(self, p: Pose, stamp: float, now: float, commit: bool) -> str:
@@ -1087,6 +1169,7 @@ class BridgeLocalizer:
         if not self._fatal or self._candidate is not None:
             log.error("定位严重异常,锁存:%s", why)
         self._fatal, self._candidate = why, None
+        self._void(f"定位严重异常:{why}")
         self._conv = None
         self._fix = None
         self._settle = 0
@@ -1197,6 +1280,14 @@ class BridgeLocalizer:
         self._win.append(new)
 
     def _settled(self, new: _Fix) -> None:
+        if self._session is None and self._reloc is None:
+            try:
+                self._session = self._sessions.allocate()
+            except OSError as exc:
+                self._void_why = f"定位会话编号写不进盘,不开新会话:{exc}"
+                log.error("%s", self._void_why)
+                return
+            log.info("定位会话 %d 提交(%s)", self._session, self._settle_why)
         ref, human = self._ref, self._settle_human
         self._settle_human = False
         self._unverified = False                     # 按锚核过了(或一直连续、没有锚):从头记
