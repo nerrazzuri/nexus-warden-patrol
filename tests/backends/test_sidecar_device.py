@@ -223,18 +223,44 @@ def test_旁路进程每处拿到控制权都走SetHeld_持有一变就广播hel
     assert not re.search(r"g_held\s*=\s*true", src)
 
 
-def test_W34_旁路进程丢了控制权自己定期重抢_不只等SDK通知():
-    """2026-10-08 C40221:厂家遥控器退出以后 SDK 不发 OnControlAvailable,以前旁路一直 held=0。
-    现在心跳里没握着就每 6 秒 TakeControl 一次,成了走 SetHeld(广播 hello),没成同一原因只记一次。"""
+def test_用户1205_旁路丢了控制权_状态不明不自己反复抢_厂家明确释放才自动拿():
+    """用户 12-05「Sidecar 每 6 秒申请」决定:遥控器退出 SDK 不发通知(W34)、control_source 空闲时停在
+    旧值,分不清空闲和别人拿着 → 心跳里的定时再试先过 ``retake_policy.hpp``(默认关,等人工 hold);
+    OnControlAvailable(厂家说对方释放了)也先过同一份规矩(维护锁在就不拿)。台架开了定时再试时,
+    还是回执说成了才算(W35)、同一原因只记一次。规矩本身由 ``motion/test_retake_policy.cpp`` 测。"""
     from pathlib import Path
     src = (Path(__file__).resolve().parents[2] / "motion" / "patrol_agent.cpp").read_text("utf-8")
     beat = src[src.index("// 心跳：定期续一次 TakeControl"):]
     beat = beat[:beat.index("}).detach();")]
-    assert "if (!g_held.load() && beat % 2 == 0) {" in beat
-    retake = beat[beat.index("if (!g_held.load() && beat % 2 == 0) {"):]
+    assert "RetakeWhyNot(RetakeTrigger::kPeriodic, RetakeNow())" in beat
+    assert "if (!g_held.load() && beat % 2 == 0 && why_not.empty()) {" in beat
+    retake = beat[beat.index("if (!g_held.load() && beat % 2 == 0 && why_not.empty()) {"):]
     assert "why = TakeConfirmed(*g_client, 5000);" in retake, "W35:回执说成了才算"
     assert retake.index("if (why.empty()) {") < retake.index("SetHeld(true);")
     assert "why != last_why" in retake, "同一个失败原因别刷屏"
+    avail = src[src.index("void OnControlAvailable("):]
+    avail = avail[:avail.index("\n  }\n")]
+    first = avail.index("RetakeWhyNot(RetakeTrigger::kVendorReleased")
+    assert first < avail.index("TakeConfirmed(")
+    motion = Path(__file__).resolve().parents[2] / "motion"
+    policy = (motion / "retake_policy.hpp").read_text("utf-8")
+    assert 'if (!in.periodic_enabled) return "控制权状态未知' in policy
+
+
+def test_用户1205_控制权重新申请规矩_CPP行为测试编译并通过(tmp_path):
+    import shutil
+    import subprocess
+    from pathlib import Path
+    cxx = shutil.which("g++")
+    if cxx is None:
+        pytest.skip("没有 g++")
+    exe = tmp_path / "test_retake_policy"
+    subprocess.run([cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-o", str(exe),
+                    str(Path(__file__).resolve().parents[2] / "motion" / "test_retake_policy.cpp")],
+                   check=True, capture_output=True, timeout=180)
+    got = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert "全过" in got.stdout
 
 
 async def test_控制权丢了之后动作指令立刻被挡住():

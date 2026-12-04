@@ -87,6 +87,11 @@ HAL_RETRY_S = 5.0
 #: 重连上了、控制权没拿回来(外审 r4 #6:一次临时失败):每 :data:`HAL_RETRY_S` 秒再拿,最多这么多次 ——
 #: 有限次,不跟人(遥控器)长时间抢;拿不回来记日志,任务起飞前检查照样不放行。
 HAL_RECLAIM_TRIES = 6
+#: 控制权**状态不明**时要不要自己反复去拿(用户 12-05「Sidecar 每 6 秒申请」决定):默认**不拿**,等人工
+#: 确认接管(Orin 上旁路的 ``hold``;旁路那头厂家明确释放时会自己拿,见 ``motion/retake_policy.hpp``)。
+#: 起来时、跟旁路重新连上时各试**一次**(那是开机拿控制权,不是抢);``NEXWAR_CTRL_RETAKE=periodic``
+#: 才恢复每 :data:`HAL_RETRY_S` 秒再拿(台架 / 仿真用)。拿回来都不恢复任何任务。
+AUTO_RETAKE = os.environ.get("NEXWAR_CTRL_RETAKE", "") == "periodic"
 #: 换图:下载好之后最多等多久让狗空下来(秒)。
 SWITCH_WAIT_S = 600.0
 #: 起来时载入正在用的那张图最多等多久(秒);过了照旧用 ``--map``。
@@ -3159,13 +3164,15 @@ class AgentRuntime:
         """起来时拿运动控制权。**拿不到不致命**(11-27 C40221:手持遥控器拿着时 SDK 回
         「another master exists」,原来代理退出、systemd 拉起来又退,站点一直看着离线):照常上线、
         发遥测,状态里的「控制权」是 false,站点和代理都不派、不收会让狗动的任务;
-        :meth:`_watch_link` 每 :data:`HAL_RETRY_S` 秒再拿,拿到为止(真狗上是旁路进程自己重抢,
-        这里只是核对)。不会去抢人手上的控制权:厂商 SDK 不许。"""
+        :meth:`_watch_link` 每 :data:`HAL_RETRY_S` 秒看一次控制权回来没有(用户 12-05:默认**不**自己
+        反复去拿,等人工确认接管或厂家明确释放;:data:`AUTO_RETAKE` 才再拿)。
+        不会去抢人手上的控制权。"""
         try:
             await self.hal.acquire_control()
-        except Exception as exc:  # noqa: BLE001 - 哪种失败都一样:先上线,过一阵再拿
-            log.warning("起来时没拿到运动控制权(%s):照常上线,不收会让机器人动的任务;"
-                        "每 %g 秒再拿", exc, HAL_RETRY_S)
+        except Exception as exc:  # noqa: BLE001 - 哪种失败都一样:先上线,等控制权回来
+            log.warning("起来时没拿到运动控制权(%s):照常上线,不收会让机器人动的任务;%s", exc,
+                        f"每 {HAL_RETRY_S:g} 秒再拿" if AUTO_RETAKE
+                        else "不自己反复拿:等人工确认接管(Orin 上旁路 hold)或厂家释放")
             self._control_held = False
             self._await_control = True
             self._reclaim_at = self._mono() + HAL_RETRY_S
@@ -3851,6 +3858,8 @@ class AgentRuntime:
                     self._await_control = False
                     log.warning("运动控制权回来了:开始收会让机器人动的任务")
                     return
+                if not AUTO_RETAKE:
+                    return                              # 状态不明:不自己去拿,等人工确认接管
                 self._link_job = asyncio.get_running_loop().create_task(self._reclaim())
                 return
             if self._reclaim_left > 0 and now >= self._reclaim_at:
@@ -3882,7 +3891,8 @@ class AgentRuntime:
                 await self._bridges_up()
             except Exception:                  # HAL.connect 刚成过,桥不该炸:记下、照常拿控制权
                 log.exception("连上运控以后补连桥没成")
-        self._reclaim_left, self._reclaim_at = HAL_RECLAIM_TRIES, self._mono() + HAL_RETRY_S
+        self._reclaim_left = HAL_RECLAIM_TRIES if AUTO_RETAKE else 0   # 默认只试这一次
+        self._reclaim_at = self._mono() + HAL_RETRY_S
         await self._reclaim()
 
     async def _reclaim(self) -> None:
@@ -3897,7 +3907,8 @@ class AgentRuntime:
                 return
             left = self._reclaim_left
             log.warning("重连后拿控制权没成:%s(%s)", exc,
-                        f"{HAL_RETRY_S:g} 秒后再拿,还剩 {left} 次" if left else "不再拿了")
+                        f"{HAL_RETRY_S:g} 秒后再拿,还剩 {left} 次" if left
+                        else "不再自己拿:等人工确认接管(Orin 上旁路 hold)")
             return
         self._reclaim_left = 0
         if self._await_control:

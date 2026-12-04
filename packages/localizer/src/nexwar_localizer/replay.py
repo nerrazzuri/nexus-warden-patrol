@@ -102,15 +102,23 @@ def _ypr_deg(q: Sequence[float]) -> tuple[float, float, float]:
 
 
 def run_superlio(bag: Path, prior_dir: Path, init: tuple[float, float, float], out: Path, *,
-                 cfg: Path, root: Path, rate: float = 1.0) -> Path:
+                 cfg: Path, root: Path, rate: float = 1.0,
+                 init_delta: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> Path:
     """Super-LIO 重定位模式在录包上跑一遍(1 倍速:它缺 CPU 会跑飞,别跟别的重活一起跑)。回它的位姿
-    小包目录。"""
+    小包目录。
+
+    ``init_delta`` = (高度 m, 横滚°, 俯仰°):**只给离线实验**(用户 12-05 E03 / E04 单因素:初始高度、
+    姿态敏感性),加在机器人上那套初值(高度 = 建图平均、横滚俯仰 0)上;机器人上的 ``slioback`` 不用它。
+    注意 Super-LIO 起来时横滚俯仰按 IMU 量的重力对齐,这里给的横滚俯仰是**再乘在上面**的偏差。"""
     from nexwar_localizer import slioloc as L
     from nexwar_localizer import superlio as S
     frames = Frames.load(prior_dir / FRAMES_FILE)
     p, R = L.imu_pose(frames, S.extrinsic(cfg), *init)
+    x, y, z, roll, pitch, yaw = L.init_param(p, R)
+    dz, droll, dpitch = init_delta
     text = L.reloc_config(cfg.read_text(encoding="utf-8"), map_dir=prior_dir,
-                          src_dir=L.source_dir(root), init=L.init_param(p, R))
+                          src_dir=L.source_dir(root),
+                          init=(x, y, z + dz, roll + droll, pitch + dpitch, yaw))
     out.mkdir(parents=True, exist_ok=True)
     (out / "reloc.yaml").write_text(text, encoding="utf-8")
     return S.run_offline(bag, out, cfg=out / "reloc.yaml", root=root, rate=rate,

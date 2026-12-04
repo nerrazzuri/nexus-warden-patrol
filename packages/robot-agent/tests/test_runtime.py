@@ -889,16 +889,71 @@ async def test_现场1127_拿着遥控器起代理_照常上线_不收要动的�
         await asyncio.sleep(0)
     assert not (await r.health()).control
     遥控器[0] = False                                   # 人松手
+    for _ in range(int(2 * HAL_RETRY_S / 0.5) + 4):
+        c.advance(0.5)
+        await rt.step(0.5)
+        await asyncio.sleep(0)
+    # 用户 12-05:遥控器松手厂家不发通知,控制权状态不明 → 代理不自己反复去拿,等人工确认
+    assert not (await r.health()).control, "状态不明:不自己去拿"
+    await broker.drain()
+    assert not Status.from_wire(ears.by_topic["status"][-1]).ready.control
+    await real()                                        # 人工确认接管(现场:Orin 上旁路 hold)
     for _ in range(int(HAL_RETRY_S / 0.5) + 4):
         c.advance(0.5)
         await rt.step(0.5)
         await asyncio.sleep(0)
-    assert (await r.health()).control, "松手后一个周期内拿到"
+    assert (await r.health()).control
     await broker.drain()
     assert Status.from_wire(ears.by_topic["status"][-1]).ready.control
     await site.publish(T.cmd, _goto(c, "g2"))
     await broker.drain()
     assert ears.by_topic["cmd/ack"][-1]["result"] == "accepted"
+
+
+async def test_用户1205_台架开了定时再拿_遥控器松手后一个周期内自己拿到(台子, monkeypatch):
+    """``NEXWAR_CTRL_RETAKE=periodic``(只给台架 / 仿真):恢复旧的每周期再拿。"""
+    import nexwar_agent.runtime as RT
+    from nexwar_agent.runtime import HAL_RETRY_S
+    from nexwar_patrol.backends.base import DeviceBackendError
+    monkeypatch.setattr(RT, "AUTO_RETAKE", True)
+    broker, c, r, ears, rt, site = 台子
+    real = r.acquire_control
+    遥控器 = [True]
+
+    async def 抢(*a, **k):
+        if 遥控器[0]:
+            raise DeviceBackendError("hold 被旁路进程拒绝: another master exists.")
+        await real()
+    monkeypatch.setattr(r, "acquire_control", 抢)
+    await rt.start()
+    遥控器[0] = False
+    for _ in range(int(HAL_RETRY_S / 0.5) + 4):
+        c.advance(0.5)
+        await rt.step(0.5)
+        await asyncio.sleep(0)
+    assert (await r.health()).control
+
+
+async def test_用户1205_重连后拿控制权没成_默认不再反复拿(台子, monkeypatch):
+    """跟旁路重新连上时试一次(那是开机拿控制权);没成就等人工,不每周期再去拿。"""
+    from nexwar_agent.runtime import HAL_RETRY_S
+    from nexwar_patrol.backends.base import DeviceBackendError
+    _b, c, r, _e, rt, _s = 台子
+    await rt.start()
+    await rt.step(0.1)
+    n = [0]
+
+    async def 拒(*a, **k):
+        n[0] += 1
+        raise DeviceBackendError("hold 被旁路进程拒绝: another master exists.")
+    await r.close()
+    monkeypatch.setattr(r, "acquire_control", 拒)
+    for _ in range(int(4 * HAL_RETRY_S / 0.5) + 4):
+        c.advance(0.5)
+        await rt.step(0.5)
+        await asyncio.sleep(0)
+    assert (await r.health()).link_ok
+    assert n[0] == 1, n
 
 
 async def test_现场1104_跟运控断了_过几秒自己重连_拿回控制权(台子):

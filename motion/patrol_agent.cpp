@@ -72,6 +72,7 @@
 #include "robot_sdk/sdk_client.hpp"
 #include "data_watch.hpp"
 #include "take_ack.hpp"
+#include "retake_policy.hpp"
 #include "vel_gate.hpp"
 
 using namespace robot_sdk;
@@ -285,6 +286,15 @@ static int g_estop_sw = 0, g_estop_hw = 0;
 static int g_head = 0;  // SDK HeadDirection:0 未知、1 狗头为前、2 狗尾为前
 static int g_speed = 0;  // SDK SpeedLevel:0 未知、1 低速、2 中速、3 高速
 static std::atomic<bool> g_held{false};
+// 控制权重新申请的规矩(retake_policy.hpp,用户 12-05):最近一帧 control_source 与时刻;维护锁文件。
+static std::atomic<int> g_ctrl_src{-1};
+static std::atomic<int64_t> g_ctrl_src_ms{0};
+static const char* const kMaintLock = "/run/nexwar/control-maintenance.lock";
+static bool PeriodicRetakeEnabled() {
+  const char* v = std::getenv("NEXWAR_CTRL_RETAKE");
+  return v != nullptr && std::string(v) == "periodic";
+}
+static RetakeInputs RetakeNow();
 static std::string g_robot_addr;
 static SDKClient* g_client = nullptr;
 static std::mutex g_sdk_mtx;   // 所有 SDK 调用串行化
@@ -330,6 +340,18 @@ static std::string HelloFrame() {
         << ",\"teleop_max_gear\":" << g_teleop_max_gear
         << ",\"robot\":\"" << JsonEscape(g_robot_addr) << "\"}";
   return hello.str();
+}
+
+/// 现在的控制权输入(给 retake_policy.hpp)。
+static RetakeInputs RetakeNow() {
+  RetakeInputs in;
+  in.held = g_held.load();
+  in.maintenance_lock = access(kMaintLock, F_OK) == 0;
+  in.periodic_enabled = PeriodicRetakeEnabled();
+  in.last_ctrl_source = g_ctrl_src.load();
+  const int64_t at = g_ctrl_src_ms.load();
+  in.ctrl_source_age_s = at > 0 ? static_cast<double>(NowMs() - at) / 1000.0 : 1e9;
+  return in;
 }
 
 // 改持有状态;从没有到有(或反过来)就广播一帧 hello。丢控制权那一路另有 control_lost。
@@ -381,6 +403,8 @@ class DataCb : public IDataCallback {
       g_estop_sw = static_cast<int>(d.software_emergency_status);
       g_estop_hw = static_cast<int>(d.hardware_emergency_status);
     }
+    g_ctrl_src = static_cast<int>(d.control_source);
+    g_ctrl_src_ms = NowMs();
     // 急停、趴下、锁死、姿态未知:立刻作废已有的速度目标(恢复了也不复活)。
     g_gate.OnState(static_cast<int>(d.motion_status),
                    static_cast<int>(d.software_emergency_status),
@@ -478,7 +502,13 @@ class DataCb : public IDataCallback {
   }
 
   void OnControlAvailable(const ControlAvailableInfo&) override {
-    std::cout << "[i] SDK 报告控制权可用，尝试重新 TakeControl\n";
+    // 厂家明确说对方释放了:唯一可靠的「空闲」信号,自动拿(维护锁在就不拿)。拿回来不恢复任何任务。
+    const auto why_not = RetakeWhyNot(RetakeTrigger::kVendorReleased, RetakeNow());
+    if (!why_not.empty()) {
+      std::cout << "[i] SDK 报告控制权可用,不自动拿:" << why_not << "\n";
+      return;
+    }
+    std::cout << "[i] SDK 报告控制权可用(对方释放),尝试重新 TakeControl\n";
     std::lock_guard<std::mutex> lk(g_sdk_mtx);
     if (g_client && TakeConfirmed(*g_client, 5000).empty()) {
       SetHeld(true);
@@ -1312,15 +1342,22 @@ int main(int argc, char** argv) {
 
   std::thread([]() {
     // 心跳：定期续一次 TakeControl，并把状态刷进日志。
-    // **丢了控制权就每 6 秒自己重抢一次**(W34,2026-10-08 C40221 实测):厂家遥控器退出以后 SDK
-    // **不发** OnControlAvailable(App 退出会发),以前只等那条通知,旁路一直 held=0、收工连趴下都
-    // 发不了。遥控器、App 还拿着的时候 SDK 回「another master exists」,不会抢走人手上的:过 6 秒再试。
+    // 丢了控制权以后**默认不再每 6 秒自己重抢**(用户 12-05 决定,retake_policy.hpp):遥控器退出 SDK
+    // 不发通知(W34)、control_source 空闲时停在旧值,分不清空闲和别人拿着 → 等人工确认接管(hold 命令)。
+    // NEXWAR_CTRL_RETAKE=periodic 才恢复旧的 6 秒再试(台架 / 仿真用),那时已知别人拿着也不试。
     int beat = 0;
     std::string last_why;
     while (g_running.load()) {
       std::this_thread::sleep_for(std::chrono::seconds(3));
       ++beat;
-      if (!g_held.load() && beat % 2 == 0) {
+      const auto why_not = g_held.load() || beat % 2
+                               ? std::string("已经握着")
+                               : RetakeWhyNot(RetakeTrigger::kPeriodic, RetakeNow());
+      if (!g_held.load() && beat % 2 == 0 && !why_not.empty() && why_not != last_why) {
+        last_why = why_not;                           // 同一个原因只记一次
+        std::cout << "[CTRL] 控制权不在 Orin,不自动拿:" << why_not << "\n";
+      }
+      if (!g_held.load() && beat % 2 == 0 && why_not.empty()) {
         std::string why;
         {
           std::lock_guard<std::mutex> lk(g_sdk_mtx);

@@ -296,3 +296,28 @@ def test_现场1105_编进去的源码目录没了_当场说清楚_不走到ICP�
     _假库(now, "/opt/d1max/superlio/x/ws/src/Super-LIO/src/super_lio/")
     with pytest.raises(L.SlioLocError, match="/opt/d1max/superlio/x.*nexwar_superlio_build"):
         L.source_dir(now)
+
+
+def test_离线回放的初值偏差_只加在高度横滚俯仰上_默认不加(tmp_path, monkeypatch):
+    """用户 12-05 E03 / E04:单因素看初始高度、姿态的敏感性。只给离线回放;默认 0 = 机器人上那套。"""
+    from nexwar_localizer import replay
+    from nexwar_localizer import superlio as S
+    monkeypatch.setattr(replay.Frames, "load", staticmethod(lambda p: FR))
+    monkeypatch.setattr(S, "extrinsic", lambda cfg: EXT)
+    monkeypatch.setattr(L, "source_dir", lambda root: tmp_path / "src/Super-LIO/src/super_lio")
+    monkeypatch.setattr(S, "run_offline", lambda *a, **k: None)
+    cfg = tmp_path / "base.yaml"
+    cfg.write_text("/**:\n  ros__parameters:\n    lio.map.save_map: true\n", encoding="utf-8")
+
+    def 初值(out, **kw):
+        replay.run_superlio(tmp_path / "bag", tmp_path / "prior", (1.0, 2.0, 0.3), out,
+                            cfg=cfg, root=tmp_path, **kw)
+        line = next(s for s in (out / "reloc.yaml").read_text().splitlines()
+                    if "init_pose" in s)
+        return [float(v) for v in line.split("[", 1)[1].rstrip("]").split(",")]
+    base = 初值(tmp_path / "a")
+    assert base == pytest.approx(list(L.init_param(*L.imu_pose(FR, EXT, 1.0, 2.0, 0.3))))
+    got = 初值(tmp_path / "b", init_delta=(0.3, -2.0, 3.0))
+    assert got[:2] == pytest.approx(base[:2]) and got[5] == pytest.approx(base[5])
+    assert got[2] == pytest.approx(base[2] + 0.3)
+    assert got[3:5] == pytest.approx([-2.0, 3.0])
