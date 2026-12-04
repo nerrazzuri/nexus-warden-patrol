@@ -1468,24 +1468,33 @@ class AgentRuntime:
             self._verify_job = asyncio.get_running_loop().create_task(self._verify(a, want))
             return
         bp = getattr(a, "budget_pose", None)
-        pose = bp() if callable(bp) else None
-        if pose is not None:
-            self._verify_job = asyncio.get_running_loop().create_task(self._renew(a, pose))
+        if callable(bp) and bp() is not None:
+            self._verify_job = asyncio.get_running_loop().create_task(self._renew(a))
 
-    async def _renew(self, a: Any, pose: tuple[float, float, float]) -> None:
+    async def _renew(self, a: Any) -> None:
         """Phase 5 绝对锚预算用完:机器人停下以后拿点云独立核一次当前位置,核过预算重算;没核过照旧
-        不信(引擎按丢定位等,等不回来叫人),隔一会儿再核。"""
+        不信(引擎按丢定位等,等不回来叫人),隔一会儿再核。
+
+        评审 P5-I2:要核的那一帧在**确认停稳之后**才取(停稳前的那一帧可能是车还在动时的);核对结论
+        只对那一帧、那个会话、那张图、那个位姿世代有效 —— 核的时候换了图、会话、定位器给的位置变了,
+        :meth:`~nexwar_agent.bridge_localizer.BridgeLocalizer.renew_absolute` 都不认。"""
         from nexwar_agent.prior_verify import VERIFY_RETRY_S
         try:
             if not await self.hal.stopped():
                 self._verify_next = self._mono() + 0.5
                 return
-            v = await self.verifier.verify(pose)
+            ticket = a.budget_pose()
+            if ticket is None:
+                return
+            v = await self.verifier.verify(ticket.pose)
         except Exception:
             log.exception("绝对锚预算:重新核对出错")
             self._verify_next = self._mono() + VERIFY_RETRY_S
             return
-        if v.ok and a.renew_absolute(f"停下点云核对:{v.why}"[:120]):
+        vmap = v.detail.get("map") if isinstance(v.detail, dict) else None
+        if v.ok and vmap is not None and tuple(vmap) != tuple(ticket.map_ref or ()):
+            log.warning("重新核对套的不是这张图(%s 对 %s):不算", vmap, ticket.map_ref)
+        elif v.ok and a.renew_absolute(ticket, f"停下点云核对:{v.why}"[:120]):
             return
         log.warning("绝对锚预算用完,重新核对没过:%s", v.why)
         self._verify_next = self._mono() + VERIFY_RETRY_S

@@ -340,6 +340,11 @@ class GlobalLoc:
     def ready(self) -> bool:
         return self._key is not None and self._dir is not None
 
+    @property
+    def map_key(self) -> tuple[str, str] | None:
+        """现在套的是哪张图(核对结论绑定它)。"""
+        return self._key
+
     async def _matcher(self) -> Matcher:
         if self._key is None or self._dir is None:
             raise GlobalLocError("没有加载地图")

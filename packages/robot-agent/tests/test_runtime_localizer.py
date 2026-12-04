@@ -582,3 +582,48 @@ async def test_绝对锚预算_核不过就停着(运行时核对, 台):
     assert "绝对锚预算用完" in a.why_not(True)
     assert t.dog.x < 11.0 and await t.dog.stopped(), "预算用完、核不过:停着,不接着走"
     assert not _事件(t.ears, "task_done")
+
+
+# ------------------------------------------------------------ Phase 6(评审 P5-I2):核对结论的绑定
+
+
+async def test_P5_I2_核对结论套的不是这张图_不算_照旧停着(运行时核对, 台):
+    from nexwar_agent.prior_verify import Verification
+    t = 台
+    await t.连()
+    asked = []
+
+    async def 别的图(pose):
+        asked.append(pose)
+        return Verification(True, "测试:套的是别的图", detail={"map": ["别的图", "1"]})
+    t.rt.verifier.verify = 别的图
+    await t.rt._on_cmd(_goto(15.0, 0.0, "g1", t.c))
+    a = t.rt.parts.nav.anchor
+    for _ in range(400):
+        await t.拍(1)
+    assert asked, "停下来核过"
+    assert "预算用完" in a.why_not(True)
+    assert t.dog.x < 11.0 and not _事件(t.ears, "task_done")
+
+
+async def test_P5_I2_核的时候定位会话作废了_结论不拿来刷新新锚(运行时核对, 台):
+    from nexwar_agent.prior_verify import Verification
+    t = 台
+    await t.连()
+    a = t.rt.parts.nav.anchor
+    asked = []
+
+    async def 核的时候作废(pose):
+        asked.append(pose)
+        a._void("测试:核的时候定位器重定位了")            # 后台核对还在算,会话已经换了
+        return Verification(True, "测试:核过(核的是旧会话那一帧)")
+    t.rt.verifier.verify = 核的时候作废
+    await t.rt._on_cmd(_goto(15.0, 0.0, "g1", t.c))
+    for _ in range(300):
+        await t.拍(1)
+        if asked:
+            break
+    assert asked
+    assert a.session is None and not a.ok(True), "旧结论不刷新"
+    from nexwar_agent.bridge_localizer import ABS_BUDGET_M
+    assert a.budget_state()["pos"] > ABS_BUDGET_M, "预算没被重算(旧结论没用上)"

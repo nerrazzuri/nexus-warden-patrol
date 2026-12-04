@@ -193,7 +193,8 @@ async def test_推算有时间上限_里程不新鲜不推算():
     loc.on_pose(_位姿(1.0, 1.0))
     loc.update((0.0, 0.0, 0.0), False)                   # 里程断了
     c.t += FRESH_S - 0.1
-    assert loc.ok(False), "0.5 s 内那一帧照用"
+    # Phase 6(评审 P5-I3):这一帧配不上里程 → 绝对锚预算算不了 → 不当正常(原来 0.5 s 内照用)
+    assert "配不上里程" in loc.why_not(False)
     assert loc.estimate((5.0, 5.0, 0.0)).x == 1.0, "里程不新鲜:不拿它推"
     c.t += 0.2
     assert "未发送位姿" in loc.why_not(False)
@@ -828,8 +829,9 @@ async def test_走得远_里程自己也会偏_线按走过的路放宽(monkeypa
         loc.on_pose(_位姿(20.0, 5.0))
     # Phase 5:锚核对按走过的路放宽、接上了 —— 但这 20 m 没有绝对证据,绝对锚预算用完,先不信
     assert "绝对锚预算用完" in loc.why_not(True)
-    assert loc.budget_pose() == (20.0, 5.0, 0.0)
-    assert loc.renew_absolute("停下点云核对:测试")         # 运行时停下来核过
+    t = loc.budget_pose()
+    assert t.pose == (20.0, 5.0, 0.0) and t.session == loc.session
+    assert loc.renew_absolute(t, "停下点云核对:测试")      # 运行时停下来核过(绑定那一帧)
     assert loc.ok(True), loc.why_not(True)
 
 
@@ -1122,7 +1124,12 @@ async def test_S1_离线回放没有里程_不核锚_跟原来一样():
     await loc.prior_task
     loc.on_pose(_位姿(0.0, 0.0))
     loc.on_pose(_位姿(6.0, 0.0, jump=True))
-    _稳(loc, 6.0, 0.0)
+    for _ in range(SETTLE_FIXES + 1):
+        loc.on_pose(_位姿(6.0, 0.0))
+    # 锚照旧不核(没有里程核不了),稳下来就提交会话;但 Phase 6(评审 P5-I3):没有里程,绝对锚预算
+    # 算不了 → 不信(原来稳下来就信)
+    assert loc.session is not None
+    assert "没有接里程" in loc.why_not(True)
 
 
 async def test_S1_没有锚_换了图从头算():
@@ -1300,6 +1307,8 @@ async def test_S1_可信的帧攒着写_挪够了或隔够久才写(tmp_path, mo
     import nexwar_agent.bridge_localizer as BL
     keep = tmp_path / "loc_anchor.json"
     c = 钟()
+    # 只数攒着写:走 3 m 别让预算到点核对(核过会多写一回)
+    monkeypatch.setattr(BL, "ABS_BUDGET_M", 100.0)
     loc, _ = _代理(c, keep)
     await _接上(loc, (0.0, 0.0, 0.0))
     writes = []
@@ -1416,6 +1425,7 @@ async def test_W70_定位器还在跟踪_只是分低_丢定位重置先不重�
     await loc.reset()
     assert not [m for m in link.sent if isinstance(m, Relocalize)], "先不请"
     c.t += 1.0
+    loc.update((0.0, 0.0, 0.0), True)                    # 里程一直在来(这一秒里)
     _稳(loc, 1.0, 1.0)                                   # 宽限内分回来了
     await asyncio.sleep(0.05)
     c.t += 5.0
@@ -1494,7 +1504,136 @@ async def test_绝对锚预算_没有核对手段_用完就一直不信():
             loc.update((0.05 * i, 0.0, 0.0), True)
             loc.on_pose(_位姿(0.05 * i, 0.0))
         assert "绝对锚预算用完" in loc.why_not(True)
-        assert loc.budget_pose() is not None
-        assert loc.renew_absolute("停下点云核对:测试") and loc.ok(True)
+        t = loc.budget_pose()
+        assert t is not None
+        assert loc.renew_absolute(t, "停下点云核对:测试") and loc.ok(True)
     finally:
         B.OFFLINE_VERIFY = B_off
+
+
+# ------------------------------------------------------------ Phase 6(评审 P5-I2、P5-I3、P5-I6)
+
+
+async def _用完(c, loc, n=80, dx=0.05):
+    """站稳之后直着走,直到绝对锚预算用完(没有离线核对)。"""
+    for i in range(1, n + 1):
+        c.t += 0.1
+        loc.update((dx * i, 0.0, 0.0), True)
+        loc.on_pose(_位姿(dx * i, 0.0))
+        if loc.budget_why():
+            return dx * i
+    raise AssertionError("预算没用完")
+
+
+async def test_P5_I3_预算起始值是证据本身的误差_不是零(monkeypatch):
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)
+    c, link, loc = await _就绪()
+    _稳(loc, 0.0, 0.0)
+    b = loc.budget_state()
+    e = B.evidence_err("首次连上")
+    assert b["pos"] == e.position_m > 0 and b["yaw"] == e.yaw_rad > 0
+    x = await _用完(c, loc)
+    # 位置:证据误差 + 朝向误差 × 直线距离 + 里程漂移(走的路),到 0.3 m 用完 —— 比只算里程的 10 m 短
+    assert x < B.ABS_BUDGET_M / B.ODOM_DRIFT_FRAC
+    assert "位置可能偏" in loc.why_not(True)
+
+
+async def test_P5_I3_朝向预算单独算_定位器朝向慢慢转偏_位置没偏也不信(monkeypatch):
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)
+    monkeypatch.setattr(B, "ABS_BUDGET_M", 100.0)          # 只看朝向这一份
+    c, link, loc = await _就绪()
+    _稳(loc, 0.0, 0.0)
+    for i in range(1, 60):                                # 原地:里程不转,定位器每帧多转 0.003 rad
+        c.t += 0.1
+        loc.update((0.0, 0.0, 0.0), True)
+        loc.on_pose(_位姿(0.0, 0.0, 0.003 * i))
+        if "朝向预算用完" in loc.why_not(True):
+            break
+    assert "朝向预算用完" in loc.why_not(True), loc.why_not(True)
+    assert 0.003 * i < 0.1, "证据误差(起始值)也算在里面"
+
+
+async def test_P5_I2_核对结论绑定那一帧_核的时候定位器给的位置变了_不算(monkeypatch):
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)
+    c, link, loc = await _就绪()
+    _稳(loc, 0.0, 0.0)
+    x = await _用完(c, loc)
+    t = loc.budget_pose()
+    assert t is not None and t.pose == (x, 0.0, 0.0)
+    for _ in range(3):                                    # 机器人停着,定位器的输出挪了 0.3 m
+        c.t += 0.1
+        loc.update((x, 0.0, 0.0), True)
+        loc.on_pose(_位姿(x + 0.3, 0.0))
+    assert not loc.renew_absolute(t, "停下点云核对:核的是 A")
+    assert loc.budget_why(), "B 没被当成新锚"
+
+
+async def test_P5_I2_核对结论绑定会话和图_换过就不算(monkeypatch):
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)
+    c, link, loc = await _就绪()
+    _稳(loc, 0.0, 0.0)
+    x = await _用完(c, loc)
+    t = loc.budget_pose()
+    stale = B.RenewTicket(t.session + 1, t.map_ref, t.gen, t.fix)
+    assert not loc.renew_absolute(stale, "别的会话的结论")
+    stale = B.RenewTicket(t.session, ("别的图", "1"), t.gen, t.fix)
+    assert not loc.renew_absolute(stale, "别的图的结论")
+    stale = B.RenewTicket(t.session, t.map_ref, t.gen - 1, t.fix)
+    assert not loc.renew_absolute(stale, "旧世代的结论")
+    assert loc.budget_why()
+    assert loc.renew_absolute(t, "停下点云核对:对的那一帧") and loc.ok(True)
+    # 新锚是核的那一帧:之后定位器再慢慢挪(机器人没动),照样算进预算
+    base = loc.budget_state()["pos"]
+    for i in range(1, 11):
+        c.t += 0.1
+        loc.update((x, 0.0, 0.0), True)
+        loc.on_pose(_位姿(x + 0.02 * i, 0.0))
+    assert loc.budget_state()["pos"] >= base + 0.19
+
+
+async def test_P5_I6_降级预算_推算的时间累计_来回变好变差不补满(monkeypatch):
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)
+    monkeypatch.setattr(B, "DEGRADED_MAX_S", 3.0)
+    c, link, loc = await _就绪()
+    _稳(loc, 0.0, 0.0)
+    for _round in range(4):                                # 每轮:σ 过「变差」线 1 s,再好 1 s
+        for _ in range(10):
+            c.t += 0.1
+            loc.update((0.0, 0.0, 0.0), True)
+            loc.on_pose(_位姿(0.0, 0.0, sigma=B.SIGMA_DEGRADED_M + 0.05))
+        for _ in range(10):
+            c.t += 0.1
+            loc.update((0.0, 0.0, 0.0), True)
+            loc.on_pose(_位姿(0.0, 0.0))
+    assert "降级预算用完" in loc.why_not(True), loc.why_not(True)
+    t = loc.budget_pose()
+    assert loc.renew_absolute(t, "停下点云核对") and loc.ok(True), "只有新的绝对证据才开新预算"
+    assert loc.budget_state()["deg_s"] == 0.0
+
+
+async def test_P5_I6_预算跟锚一起记盘_代理重启接着用_不补满(tmp_path, monkeypatch):
+    import json
+
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)
+    keep = tmp_path / "loc_anchor.json"
+    c = 钟()
+    loc, link = _代理(c, keep)
+    await _接上(loc, (0.0, 0.0, 0.0))
+    _稳(loc, 10.0, 5.0)
+    await _走一段(c, loc, 10.0, 0.0, 15)                 # 走 1.5 m
+    c.t += 1.5
+    loc.update((1.5, 0.0, 0.0), True)
+    loc.on_pose(_位姿(11.5, 5.0))                         # 隔够 1 s:写盘
+    kept = json.loads(keep.read_text())["budget"]
+    assert kept["pos"] > B.evidence_err("首次连上").position_m
+    c.t += 5.0                                            # 代理重启
+    loc2, _ = _代理(c, keep)
+    await _接上(loc2, (1.5, 0.0, 0.0))
+    _稳(loc2, 11.5, 5.0)
+    assert loc2.budget_state()["pos"] >= kept["pos"], "重启不补满"

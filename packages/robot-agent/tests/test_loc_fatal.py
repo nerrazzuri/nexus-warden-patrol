@@ -79,8 +79,9 @@ class 台:
         self.odom = (0.0, 0.0, 0.0)
 
     def _new(self, boot):
+        # 没里程那一份:分层测锁存 / 会话,预算(没里程一律不信)另测(test_bridge_localizer)
         loc = BridgeLocalizer(monotonic=self.c, keep=self.keep, boot_id=boot,
-                              odometry=self.odometry)
+                              odometry=self.odometry, budget=self.odometry)
         loc.link = self.link
         return loc
 

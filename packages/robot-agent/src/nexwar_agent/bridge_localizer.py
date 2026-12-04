@@ -214,9 +214,73 @@ class CandidateRules:
 #: 可能偏了多少:定位器的位移跟里程的位移差了多少 + 里程自己可能漂的
 #: (走过的路 × :data:`ODOM_DRIFT_FRAC`);超过 :data:`ABS_BUDGET_M` 就不信,等重新核对。定位器自己
 #: 缓慢漂移(分数一直高、跟里程的短窗口比看不出)只有这样按上次绝对证据累计才看得出。
-#: **都是暂定**,未标定;核对本身的误差没算进去(登记)。
+#: **都是暂定**,未标定(诊断值,不是标定过的误差界)。
+#:
+#: Phase 6(评审 P5-I3):位置、朝向**分开**传播;绝对证据本身的误差当起始值(不清零):
+#:
+#: - 位置:锚的误差 + 锚的朝向误差 × 离锚的直线距离 + 定位器跟里程差的 + 走过的路 × 3%;
+#: - 朝向:锚的朝向误差 + 定位器跟里程转角差的 + 转过的角 × :data:`ODOM_YAW_DRIFT_PER_RAD` +
+#:   走过的路 × :data:`ODOM_YAW_DRIFT_PER_M`。
+#:
+#: 任一超上限就不信。没有里程、这一帧配不上里程、没有有效的锚 —— 都不当「预算正常」(不信)。
 ODOM_DRIFT_FRAC = 0.03
+ODOM_YAW_DRIFT_PER_RAD = 0.02
+ODOM_YAW_DRIFT_PER_M = 0.002
 ABS_BUDGET_M = 0.3
+ABS_BUDGET_RAD = 0.1
+
+
+@dataclass(frozen=True)
+class EvidenceError:
+    """一种绝对位置证据本身可能差多少(预算的起始值)。``calibrated`` 为假 = 暂定。"""
+    position_m: float
+    yaw_rad: float
+    calibrated: bool = False
+
+
+#: 各种绝对证据的误差(**暂定**,H1 / 标定定):点云套图核对(在线停下核、提交前核)、离线核对、
+#: 机器给的位置(RTK、全图找到)。没列的按最大的那一份。
+PROVISIONAL_EVIDENCE_ERR: dict[str, EvidenceError] = {
+    "verified": EvidenceError(0.10, 0.03),
+    "renew": EvidenceError(0.10, 0.03),
+    "offline": EvidenceError(0.10, 0.03),
+    "prior": EvidenceError(0.10, 0.05),
+    "search": EvidenceError(0.15, 0.05),
+}
+
+
+def evidence_err(kind: str) -> EvidenceError:
+    e = PROVISIONAL_EVIDENCE_ERR.get(kind)
+    if e is not None:
+        return e
+    return EvidenceError(max(v.position_m for v in PROVISIONAL_EVIDENCE_ERR.values()),
+                         max(v.yaw_rad for v in PROVISIONAL_EVIDENCE_ERR.values()))
+
+
+#: Phase 6(设计 §6.3,评审 P5-I6)**降级预算**:可信期里定位变差(在拿里程推算、σ 过线)累计的时长、
+#: 路程(按里程走过的路,不是净位移)。任一超上限 = 预算用完,跟绝对锚预算一样停下重新核对。
+#: 属于「这一段可信期」(上次绝对证据起),在可信与变差之间来回、分数回升、代理重启、任务重发都不补满;
+#: 跟锚一起记盘。**暂定**。变差时速度另按许可的 ``degraded_mps`` 压。
+DEGRADED_MAX_S = 20.0
+DEGRADED_MAX_M = 3.0
+#: 运行时停下核对的结果:核完那一刻定位器给的位置跟请核的那一帧差过这么多(机器人停着)就不算
+#: (定位输出在核的时候变了;评审 P5-I2)。
+RENEW_STILL_M = 0.05
+RENEW_STILL_RAD = 0.02
+
+
+@dataclass(frozen=True)
+class RenewTicket:
+    """请运行时重新核对的那一帧(评审 P5-I2):核对结论只对这一帧、这个会话、这张图、这个位姿世代
+    有效;迟到的、中间变过的都不能拿来刷新锚。"""
+    session: int
+    map_ref: tuple[str, str] | None
+    gen: int
+    fix: Any
+
+    @property
+    def pose(self) -> tuple[float, float, float]:
+        return self.fix.pose
 
 #: Phase 4:离线的候选独立核对(见 :class:`BridgeLocalizer` 的 ``verify``)。**生产是 None**,生产代码里
 #: 没有地方设它;只有测试替身会换(``tests/conftest.py``)。
@@ -341,8 +405,8 @@ class BridgeLocalizer:
                  boot_id: str | None = None, odometry: bool = True,
                  kinematics: Kinematics = PROVISIONAL,
                  candidate: CandidateRules | None = None,
-                 verify: Callable[[tuple[float, float, float]], tuple[bool, str]] | None = None
-                 ) -> None:
+                 verify: Callable[[tuple[float, float, float]], tuple[bool, str]] | None = None,
+                 budget: bool = True) -> None:
         """``verify``(Phase 4):**离线**的候选独立核对(回放工具、基线运行器按它们的模型核;测试替身),
         同步回 (核过没有, 说明)。不给 = 用 :data:`OFFLINE_VERIFY`(生产是 ``None``:由运行时在后台拿
         点云套图核,见 :mod:`nexwar_agent.prior_verify`)。
@@ -350,9 +414,14 @@ class BridgeLocalizer:
         同一个钟(``time.monotonic``:开机以来,代理重启不归零)—— 记下的锚按它算放了多久。``boot_id``:
         这一次开机的号(默认读 :data:`BOOT_ID_FILE`;读不到就不记)。``odometry`` 为假 = 根本没有里程
         (**只有离线回放**这么用,``replay.agent_view`` 没给里程时):核不了锚,稳下来就认(跟 W35 之前
-        一样);真狗、仿真都有里程,不许这么用。"""
+        一样);真狗、仿真都有里程,不许这么用。Phase 6(评审 P5-I3):没有里程时绝对锚预算算不了,
+        **一律不信**(离线回放不接里程那一路因此全程不可信)。
+        ``budget`` 为假 = 不查绝对锚 / 降级预算:**只有分层的单元测试**关掉(测锁存、会话那一层时,
+        不让「没接里程」挡在前面;同 :attr:`CandidateRules.absolute`)。生产代码里没有地方关它
+        (测试守着)。"""
         self._now = monotonic
         self._odometry = odometry
+        self._budget_on = budget
         self._verify_sync = verify
         #: 本机桥(``request(make, timeout_s) -> Reply``,没连上抛 :class:`LocalizerUnavailable`)。
         self.link: Any = None
@@ -403,7 +472,8 @@ class BridgeLocalizer:
             self._keep = None                        # 分不出重开过机没有:不记
         self._kept_fix: _Fix | None = None
         self._kept_at = -math.inf
-        self._kept: tuple[tuple[str, str], _Fix, float, float, str] | None = self._load_keep()
+        self._kept: tuple[tuple[str, str], _Fix, float, float, str,
+                          dict[str, float] | None] | None = self._load_keep()
         self._wrong_map = False
         self._icp: float | None = None
         #: 外审 R4:位置代次 —— 每发一次重定位请求、换一次图加一。后台点云核对开始时记下,算完要动手
@@ -475,12 +545,22 @@ class BridgeLocalizer:
         self._verified: tuple[int, tuple[float, float, float]] | None = None
         self.verify_want: tuple[int, tuple[float, float, float]] | None = None
         self.verify_note = ""
-        #: Phase 5 绝对锚预算:上次绝对证据那一帧和说明。``None`` = 还没有。
-        self._abs: tuple[_Fix, str] | None = None
+        #: Phase 5 绝对锚预算:上次绝对证据那一帧、说明、它本身的误差(位置, 朝向)。
+        #: ``None`` = 还没有。
+        self._abs: tuple[_Fix, str, tuple[float, float]] | None = None
         #: 自那以后估过的最大偏差(**只增不减**:请定位器回到最后可信的位置重定位、它又跟里程对上了,
-        #: 不确定度也不会因此变小 —— 只有新的绝对证据才重算)。
+        #: 不确定度也不会因此变小 —— 只有新的绝对证据才重算)。位置(米)、朝向(弧度)分开。
         self._abs_used = 0.0
+        self._abs_yaw_used = 0.0
         self._abs_note = ""
+        #: 这一帧配不上里程(预算算不了;下一帧配上就照算)
+        self._abs_unpaired = False
+        #: 降级预算:这一段可信期里变差累计的时长、路程,上一帧(时刻、路程)
+        self._deg_s = 0.0
+        self._deg_m = 0.0
+        self._deg_prev: tuple[float, float] | None = None
+        #: 代理重启前记下的预算(读回的锚带着;接续提交时接着用)
+        self._kept_budget: dict[str, float] | None = None
         #: 发出去的最后一个重定位请求号:带不大于它、又不是在等的那次的 ``reloc_id`` 的帧
         #: = 迟到的旧报文
         self._reloc_last = 0
@@ -620,13 +700,14 @@ class BridgeLocalizer:
     def _offline_renew(self, new: _Fix) -> None:
         """绝对锚预算用完、有离线核对(回放、基线、单测按给的模型核)→ 核这一帧;生产没有,由运行时
         停下来点云核(:meth:`renew_absolute`)。"""
-        if not self.budget_why():
+        t = self.budget_pose()
+        if t is None:
             return
         fn = self._verify_sync if self._verify_sync is not None else OFFLINE_VERIFY
         if fn is not None:
             ok, why = fn(new.pose)
             if ok:
-                self.renew_absolute(f"离线核对:{why}")
+                self.renew_absolute(t, f"离线核对:{why}")
 
     # ------------------------------------------------------------ 代理这边
 
@@ -689,7 +770,9 @@ class BridgeLocalizer:
             kept, self._kept = self._kept, None
             if kept is not None and map_ref is not None and kept[0] == map_ref:
                 # 代理重启前记下的锚(同一次开机、同一张图):只拿来核(对账 S1)
-                _, fix, self._anchor_m, self._anchor_yaw, what = kept   # 外审 R2:朝向线也照旧
+                # 外审 R2:朝向线也照旧
+                _, fix, self._anchor_m, self._anchor_yaw, what, budget = kept
+                self._kept_budget = budget               # 评审 P5-I6:预算跟锚一起读回
                 self._anchor = replace(fix, epoch=self._epoch, path=self._path)
                 self._anchor_what = f"代理重启前{what}"
                 self._kept_fix, self._kept_at = self._anchor, self._now()
@@ -813,9 +896,6 @@ class BridgeLocalizer:
             return self._settle_why
         if self._session is None:
             return self._void_why
-        why = self.budget_why()
-        if why:
-            return why
         now = self._now()
         age = now - f.born
         if age > FRESH_S and not (odom_ok and age <= DR_MAX_S and self._pushable()):
@@ -824,54 +904,121 @@ class BridgeLocalizer:
             return f"定位器给的位置是 {age:.1f} 秒前的(晚到或它自己在推算)"
         if self.sigma_xy > SIGMA_LOST_M:
             return f"定位偏差可能到 {self.sigma_xy:.1f} m"
-        return ""
+        return self.budget_why()
 
     def ok(self, odom_ok: bool) -> bool:
         return not self.why_not(odom_ok)
 
     def _budget_note(self, f: _Fix) -> None:
-        """每一帧:按上次绝对证据估此刻可能偏多少,记最大的(只增不减)。"""
+        """每一帧:按上次绝对证据估此刻可能偏多少(位置、朝向分开),记最大的(只增不减);降级预算
+        累计变差的时长、路程。"""
         a = self._abs
-        if not self._odometry or a is None or f.odom is None:
+        self._abs_unpaired = False
+        if a is None:
             return
-        g = a[0]
+        if f.odom is None:
+            self._abs_unpaired = True                    # 这一帧算不了:不当正常
+            return
+        g, (e_pos, e_yaw) = a[0], a[2]
         if g.odom is None or f.epoch != g.epoch:
-            self._abs_used = math.inf
+            self._abs_used = self._abs_yaw_used = math.inf
             self._abs_note = "里程断过,上次绝对核对推不过来了"
             return
         walked = max(0.0, f.path - g.path)
+        turned = max(0.0, f.turned - g.turned)
         rl = compose(inverse(g.pose), f.pose)
         ro = compose(inverse(g.odom), f.odom)
         gap = math.hypot(rl[0] - ro[0], rl[1] - ro[1])
-        used = gap + ODOM_DRIFT_FRAC * walked
-        if used > self._abs_used:
-            self._abs_used = used
-            self._abs_note = (f"上次绝对核对({a[1]})之后走了 {walked:.1f} m,定位器跟里程差 "
-                              f"{gap:.2f} m、里程可能漂 {ODOM_DRIFT_FRAC * walked:.2f} m")
+        gap_yaw = abs(_wrap(rl[2] - ro[2]))
+        disp = math.hypot(ro[0], ro[1])
+        used = e_pos + e_yaw * disp + gap + ODOM_DRIFT_FRAC * walked
+        used_yaw = (e_yaw + gap_yaw + ODOM_YAW_DRIFT_PER_RAD * turned
+                    + ODOM_YAW_DRIFT_PER_M * walked)
+        if used > self._abs_used or used_yaw > self._abs_yaw_used:
+            self._abs_used = max(self._abs_used, used)
+            self._abs_yaw_used = max(self._abs_yaw_used, used_yaw)
+            self._abs_note = (f"上次绝对核对({a[1]})之后走了 {walked:.1f} m、转了 "
+                              f"{math.degrees(turned):.0f}°,定位器跟里程差 {gap:.2f} m / "
+                              f"{math.degrees(gap_yaw):.1f}°")
+        # 降级预算(设计 §6.3):这一帧在推算、或 σ 过线 → 累计
+        prev, self._deg_prev = self._deg_prev, (f.at, f.path)
+        if prev is not None and (f.at - f.born > DEGRADED_DR_S
+                                 or f.sigma_xy > SIGMA_DEGRADED_M):
+            self._deg_s += min(1.0, max(0.0, f.at - prev[0]))
+            self._deg_m += max(0.0, f.path - prev[1])
+
+    def _abs_reset(self, f: _Fix, why: str, kind: str, *,
+                   base: dict[str, float] | None = None) -> None:
+        """新的绝对证据(``kind`` 见 :data:`PROVISIONAL_EVIDENCE_ERR`):预算从这一帧重算,起始值是证据
+        本身的误差(``base`` = 代理重启前接着用的那份)。"""
+        e = evidence_err(kind)
+        self._abs = (f, why[:60], (e.position_m, e.yaw_rad))
+        self._abs_used, self._abs_yaw_used = e.position_m, e.yaw_rad
+        self._deg_s = self._deg_m = 0.0
+        self._deg_prev = None
+        self._abs_unpaired = False
+        if base is not None:
+            self._abs = (f, why[:60], (base["pos"], base["yaw"]))
+            self._abs_used, self._abs_yaw_used = base["pos"], base["yaw"]
+            self._deg_s, self._deg_m = base["deg_s"], base["deg_m"]
+
+    def budget_state(self) -> dict[str, float]:
+        """此刻的预算消耗(记盘、诊断用)。"""
+        return {"pos": self._abs_used, "yaw": self._abs_yaw_used, "deg_s": self._deg_s,
+                "deg_m": self._deg_m}
 
     def budget_why(self) -> str:
-        """绝对锚预算用完了的说明;没用完、或没法算(没有里程:离线回放不接里程那一路)回空串。"""
-        if not self._odometry or self._abs is None or self._abs_used <= ABS_BUDGET_M:
+        """预算不正常的说明(用完了、算不了、没有锚);正常回空串。没有会话时不归这里管。"""
+        if self._session is None or not self._budget_on:
             return ""
-        return (f"绝对锚预算用完:{self._abs_note},可能偏 {self._abs_used:.2f} m"
-                f"(上限 {ABS_BUDGET_M:g} m,暂定):停下重新核对")
+        if not self._odometry:
+            return "没有接里程:绝对锚预算算不了(不信)"
+        if self._abs is None:
+            return "没有有效的绝对锚(预算无从算起):停下重新核对"
+        if self._abs_unpaired:
+            return "这一帧配不上里程:绝对锚预算算不了"
+        if self._abs_used > ABS_BUDGET_M:
+            return (f"绝对锚预算用完:{self._abs_note},位置可能偏 {self._abs_used:.2f} m"
+                    f"(上限 {ABS_BUDGET_M:g} m,暂定):停下重新核对")
+        if self._abs_yaw_used > ABS_BUDGET_RAD:
+            return (f"绝对锚朝向预算用完:{self._abs_note},朝向可能偏 "
+                    f"{math.degrees(self._abs_yaw_used):.1f}°"
+                    f"(上限 {math.degrees(ABS_BUDGET_RAD):.1f}°,暂定):停下重新核对")
+        if self._deg_s > DEGRADED_MAX_S or self._deg_m > DEGRADED_MAX_M:
+            return (f"降级预算用完:这一段可信期里定位变差累计 {self._deg_s:.0f} s、"
+                    f"{self._deg_m:.1f} m(上限 {DEGRADED_MAX_S:g} s、{DEGRADED_MAX_M:g} m,暂定):"
+                    "停下重新核对")
+        return ""
 
-    def budget_pose(self) -> tuple[float, float, float] | None:
-        """预算用完、等运行时重新核对的那个位置(定位器此刻给的);没在等回 ``None``。"""
+    def budget_pose(self) -> RenewTicket | None:
+        """预算不正常、等运行时重新核对的那一帧(核对结论只对它有效);没在等回 ``None``。配不上
+        里程的那一帧不请(下一帧配上再说)。"""
         f = self._fix
-        if f is None or self._session is None or not self.budget_why():
+        if (f is None or self._session is None or not self.budget_why() or f.odom is None
+                or not self._odometry):
             return None
-        return f.pose
+        return RenewTicket(self._session, self._map, self.pose_gen, f)
 
-    def renew_absolute(self, why: str) -> bool:
-        """有了新的绝对位置证据(运行时停下来点云核过当前位置):预算从这一刻重算。"""
-        f = self._fix
-        if f is None or f.odom is None or self._session is None:
+    def renew_absolute(self, ticket: RenewTicket, why: str) -> bool:
+        """运行时停下来点云核过 ``ticket`` 那一帧(评审 P5-I2):会话、图、位姿世代都没变,定位器
+        此刻给的位置跟那一帧差不出 :data:`RENEW_STILL_M` / :data:`RENEW_STILL_RAD`,才拿**那一帧**
+        当新锚(之后定位器再挪,照样算进预算)。否则不算,回假。"""
+        f, t = self._fix, ticket
+        if (f is None or self._session is None or t.session != self._session
+                or t.map_ref != self._map or t.gen != self.pose_gen or self._fatal
+                or t.fix.odom is None or f.odom is None or f.epoch != t.fix.epoch):
+            log.warning("重新核对的结论作废(会话、图或位姿世代变了):%s", why)
+            return False
+        if (math.hypot(f.pose[0] - t.fix.pose[0], f.pose[1] - t.fix.pose[1]) > RENEW_STILL_M
+                or abs(_wrap(f.pose[2] - t.fix.pose[2])) > RENEW_STILL_RAD):
+            log.warning("重新核对的结论作废(核的时候定位器给的位置变了):%s", why)
             return False
         was = self.budget_why()
-        self._abs, self._abs_used = (f, why[:60]), 0.0
+        self._abs_reset(t.fix, why, "renew")
+        self._budget_note(f)
         if was:
             log.warning("绝对锚预算重算:%s", why)
+        self._save_keep()
         return True
 
     def degraded(self, odom_ok: bool) -> str:
@@ -1223,6 +1370,9 @@ class BridgeLocalizer:
                     "pose": list(a.pose), "odom": list(a.odom), "sigma_xy": a.sigma_xy,
                     "source": a.source, "at": a.at, "anchor_m": self._anchor_m,
                     "anchor_yaw": self._anchor_yaw, "what": what}
+            b = self.budget_state()
+            if self._abs is not None and all(math.isfinite(v) for v in b.values()):
+                body["budget"] = b                       # 评审 P5-I6:预算消耗跟锚一起记盘
             tmp = self._keep.with_name(self._keep.name + ".tmp")
             tmp.write_text(json.dumps(body, ensure_ascii=False) + "\n", encoding="utf-8")
             os.replace(tmp, self._keep)                  # 不 fsync:断电就是重开机,本来就不用
@@ -1230,7 +1380,8 @@ class BridgeLocalizer:
         except OSError as exc:
             log.warning("锚写不进 %s:%s(代理重启后没有锚可核)", self._keep, exc)
 
-    def _load_keep(self) -> tuple[tuple[str, str], _Fix, float, float, str] | None:
+    def _load_keep(self) -> tuple[tuple[str, str], _Fix, float, float, str,
+                                  dict[str, float] | None] | None:
         """读回代理重启前记下的锚:(哪张图, 锚, 位置那条线, 朝向那条线, 叫法)。没有、别的开机、坏了
         都是 None。"""
         if self._keep is None or not self._keep.exists():
@@ -1257,12 +1408,18 @@ class BridgeLocalizer:
                 # 外审 R2:老格式没记朝向线 —— 位置线是「最后可信的位置」那条就按它的朝向线,不放宽
                 yaw_line = (ANCHOR_TRUSTED_YAW_RAD if line <= ANCHOR_TRUSTED_M + 1e-9
                             else ANCHOR_YAW_RAD)
+            budget: dict[str, float] | None = None
+            if "budget" in d:
+                raw = d["budget"]
+                budget = {k: _finite(raw[k]) for k in ("pos", "yaw", "deg_s", "deg_m")}
+                if any(v < 0 for v in budget.values()):
+                    raise ValueError("budget")
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             log.warning("盘上的锚读不懂,不用:%s", exc)
             return None
         fix = _Fix(pose=pose, sigma_xy=sigma, sigma_yaw=0.0, source=source, at=at, born=at,
                    odom=odom, epoch=0, path=0.0, dr0=0.0)
-        return (m[0], m[1]), fix, line, yaw_line, what
+        return (m[0], m[1]), fix, line, yaw_line, what, budget
 
     # ------------------------------------------------------------ 定位会话(epoch)
 
@@ -1569,9 +1726,15 @@ class BridgeLocalizer:
         ref, human = self._ref, self._settle_human
         ev = self._evidence(new) if self._anchor is not None else "首次连上"
         if ev != "continuation" and new.odom is not None:
-            # Phase 5:这次提交有绝对证据(核过、机器给的、首次连上就信):预算从这里算;只是接着上一个
-            # 会话的(里程推过来的)不重算
-            self._abs, self._abs_used = (new, ev or "提交"), 0.0
+            # Phase 5:这次提交有绝对证据(核过、机器给的、首次连上就信):预算从这里算(起始值是证据本身
+            # 的误差);只是接着上一个会话的(里程推过来的)不重算
+            self._abs_reset(new, ev or "提交", ev)
+        elif ev == "continuation" and self._abs is None and self._kept_budget is not None \
+                and self._anchor is not None and self._anchor.odom is not None:
+            # 代理重启前的锚接续(评审 P5-I6):预算接着用记盘的那份(不补满),从那个锚往后算
+            self._abs_reset(self._anchor, "代理重启前的锚", "", base=self._kept_budget)
+            self._kept_budget = None
+            self._budget_note(new)
         self._settle_human = False
         self._need_verify = False                    # 提交了:以后跟着可信的帧走
         self._verified, self.verify_want, self.verify_note = None, None, ""
