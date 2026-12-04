@@ -17,6 +17,18 @@
 - 生产代码（`packages/`、`src/`）不 import 它；测试 `tests/test_experiment_build.py` 守着。
 - 生产代码里没有任何配置开关能换成它。用它要单独的启动器调用 `install()`。
 
-## 现在的状态
+## 现在的状态（Phase 6，12-04）
 
-只有骨架和测试。**启动器没写**：真要做现场实验时，按规矩先问用户、写测试单，再写启动器。
+- 许可骨架、测试，以及**启动器** `nexwar_experiment/launcher.py`（评审批准编写；**只认仿真**）：
+  - 测试单（JSON）校验：编号、阶梯级别（只有 `sim-L5`）、`target: sim`、现场负责人（角色/工号）、上限不过硬上限、监督时长 ≤ 900 s；
+  - 代理参数要明写 `--hal sim`，装出来的 HAL 也要是仿真机器人，否则退出码 2、什么都不起；
+  - 没有任何「真机」开关、环境变量或配置；真机启动要用户另行批准，改判据并过评审；
+  - 结束（到时长/距离、监督过期、急停、Ctrl-C）写 `runs/experiments/<编号>/record.json`。
+- `install()` 换许可时把生产那一份的空间证据（P5-I1）、导航回执（P5-I5）接过来。
+
+用法：
+
+```
+PYTHONPATH=<各包 src>:experimental/motion-experiment \
+  python -m nexwar_experiment.launcher --card card.json -- --transport memory:// --hal sim …
+```

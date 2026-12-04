@@ -62,7 +62,9 @@ def _台(**kw):
                             distance_m=lambda: st["d"])
     arb.switch(1)
     a = 假定位(**kw)
-    iss = ExperimentIssuer(a, arb, c)
+    st["space"] = True
+    iss = ExperimentIssuer(a, arb, c, space=lambda: safety_margin.Space(
+        1.0, 2.0, 2.0, c.t, 0.25, "测试") if st["space"] else None)
     return c, st, arb, iss
 
 
@@ -166,3 +168,109 @@ def test_打包时夹带实验许可_拒(tmp_path):
     (src / "packages" / "nexwar_experiment" / "__init__.py").write_text("")
     with pytest.raises(release.ReleaseError, match="不许有受控运动实验许可"):
         release._copy_tree_into(src, tmp_path / "s3")
+
+
+def test_P5_I1_实验许可也要有新鲜的近场空间证据():
+    c, st, arb, iss = _台()
+    assert iss.tick(True) == ""
+    st["space"] = False
+    assert "空间证据" in iss.tick(True) and arb.permit is None
+
+
+
+# ------------------------------------------------------------ Phase 6:实验启动器(只认仿真)
+
+def _card(**kw):
+    d = {"version": 1, "id": "exp-1", "ladder": "sim-L5", "supervisor": "现场负责人(工号)",
+         "purpose": "仿真演练", "target": "sim", "supervision_s": 60.0,
+         "limits": {"max_speed_mps": 0.3, "max_yaw_rate_rps": 0.4, "max_distance_m": 5.0,
+                    "max_duration_s": 30.0}}
+    d.update(kw)
+    return d
+
+
+@pytest.mark.parametrize("kw,frag", [
+    ({"target": "real"}, "真机启动未批准"),
+    ({"ladder": "L5"}, "真机级别未批准"),
+    ({"version": 2}, "version"),
+    ({"id": "../x"}, "id"),
+    ({"supervisor": " "}, "supervisor"),
+    ({"supervision_s": 0}, "supervision_s"),
+    ({"supervision_s": 10_000}, "supervision_s"),
+    ({"limits": {"max_speed_mps": 0.3}}, "limits 缺"),
+    ({"limits": {"max_speed_mps": 9.0, "max_yaw_rate_rps": 0.4, "max_distance_m": 5.0,
+                 "max_duration_s": 30.0}}, "硬上限"),
+])
+def test_启动器_坏测试单或要真机_不起(kw, frag):
+    from nexwar_experiment.launcher import Refused, TestCard
+    with pytest.raises(Refused, match=frag):
+        TestCard.parse(_card(**kw))
+
+
+def test_启动器_只认仿真_参数和装出来的HAL都要是仿真(tmp_path):
+    import json as _json
+
+    from nexwar_experiment import launcher as L
+    card = tmp_path / "c.json"
+    card.write_text(_json.dumps(_card()))
+    rc = L.main(["--card", str(card), "--", "--transport", "memory://", "--hal", "d1max"],
+                root=tmp_path)
+    assert rc == L.EXIT_REFUSED
+    assert not (tmp_path / "runs").exists(), "拒了就什么都没起、没记录"
+    with pytest.raises(L.Refused, match="不是仿真机器人"):
+        L.require_sim(type("A", (), {"hal": "sim"})(), object())
+    card.write_text(_json.dumps(_card(target="real")))
+    assert L.main(["--card", str(card), "--", "--transport", "memory://", "--hal", "sim"],
+                  root=tmp_path) == L.EXIT_REFUSED
+
+
+def test_启动器_没有真机开关():
+    src = (EXP / "nexwar_experiment" / "launcher.py").read_text(encoding="utf-8")
+    assert not re.search(r"os\.environ|getenv|--real|--force|allow_real", src), \
+        "启动器不许有放开真机的开关"
+
+
+def test_启动器_仿真里装上实验许可_空间证据和导航回执照接():
+    from nexwar_experiment import launcher as L
+
+    from nexwar_adapter_sim.robot import SimRobot
+
+    def ack(s, m):
+        return ""
+
+    class 运行时:
+        def __init__(self):
+            self.arbiter = mp.MotionArbiter(lambda: 0.0)
+            self.permits = mp.PermitIssuer(lambda: None, self.arbiter, lambda: 0.0,
+                                           space=lambda: "空间", degraded_mps=0.2)
+            self.permits.nav_ack = ack
+
+        def _anchor_now(self):
+            return None
+
+    rt, dog = 运行时(), SimRobot(now_ms=lambda: 0)
+    rt.arbiter.switch(1)
+    with pytest.raises(RuntimeError, match="起来之前装"):
+        L.arm(rt, dog, L.TestCard.parse(_card()), lambda: 0.0)
+    rt = 运行时()
+    odo = L.arm(rt, dog, L.TestCard.parse(_card()), lambda: 0.0)
+    assert isinstance(rt.arbiter, ExperimentArbiter) and isinstance(rt.permits, ExperimentIssuer)
+    assert rt.permits.space() == "空间" and rt.permits.degraded_mps == 0.2
+    assert rt.permits.nav_ack is ack
+    assert rt.arbiter.experiment_why() == ""
+    dog._estop = True
+    assert "急停" in rt.arbiter.experiment_why()
+    dog._estop = False
+    dog.x = math.nan
+    assert odo() == math.inf
+    assert "累计走了" in rt.arbiter.experiment_why()
+
+
+def test_启动器_记录写到实验目录(tmp_path):
+    from nexwar_experiment import launcher as L
+    card = L.TestCard.parse(_card())
+    p = L.write_record(tmp_path, card, {"ended_because": "到时长", "distance_m": 1.0})
+    import json as _json
+    body = _json.loads(p.read_text(encoding="utf-8"))
+    assert p.parent == tmp_path / "runs" / "experiments" / "exp-1"
+    assert body["card"]["limits"]["max_speed_mps"] == 0.3 and body["ended_because"] == "到时长"

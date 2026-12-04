@@ -123,10 +123,15 @@ class ExperimentIssuer(PermitIssuer):
             return "定位误差界不知道(没有有限的 σ):实验许可也不签"
         return ""
 
-    def _caps_for(self, b: ErrorBound) -> Caps:
+    def _caps_for(self, b: ErrorBound, space: Any = None) -> Caps:
         why = self.arbiter.experiment_why()  # type: ignore[attr-defined]
         if why:
             return Caps(why=why)
+        # 评审 P5-I1:实验也要有新鲜的近场空间证据(参数没标定,停车距离算不准;至少看得见四周)
+        if space is None:
+            return Caps(why="没有近场空间证据(两侧、前后空距):实验许可也不签")
+        if self._mono() - space.at > 0.5:
+            return Caps(why="近场空间证据过期:实验许可也不签")
         return Caps(speed_mps=self.limits.max_speed_mps,
                     yaw_rate_rps=self.limits.max_yaw_rate_rps)
 
@@ -140,6 +145,9 @@ def install(rt: Any, limits: ExperimentLimits, supervision: Supervision, *,
     arb = ExperimentArbiter(monotonic, limits, supervision, estop_ok=estop_ok,
                             stop_guard_ok=stop_guard_ok, distance_m=distance_m)
     arb.teleop_check = rt.arbiter.teleop_check
+    old = rt.permits
     rt.arbiter = arb
+    # 评审 P5-I1、P5-I5:空间证据、导航回执照生产那一份接过来(漏了 = 实验许可永远没有空间证据)
     rt.permits = ExperimentIssuer(rt._anchor_now, arb, monotonic,
-                                  degraded_mps=rt.permits.degraded_mps)
+                                  degraded_mps=old.degraded_mps, space=old.space)
+    rt.permits.nav_ack = old.nav_ack
