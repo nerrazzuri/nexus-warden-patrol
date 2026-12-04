@@ -878,3 +878,16 @@ def test_后雷达关键帧按10厘米降采样_前雷达还是5厘米(tmp_path)
     assert S.REAR_KF_VOXEL_M == 0.10 and S.KF_VOXEL_M == 0.05
     # 2 m × 2 m:10 cm 一格约 400 个点(5 cm 时约 1600)
     assert 300 <= len(got) <= 500, len(got)
+
+
+def test_用户1205_手动离线回放_换隔离域并用大共享内存段_给了域的不动(tmp_path):
+    """E00:本机 UDP 下 2.2 MB 点云只收到三到五成;离线回放改走 64 MB 共享内存段(实测 846/846)。"""
+    e = S.offline_env({"PATH": "/usr/bin"}, tmp_path)
+    assert e["ROS_DOMAIN_ID"] == S.OFFLINE_ENV["ROS_DOMAIN_ID"]
+    xml = Path(e["FASTRTPS_DEFAULT_PROFILES_FILE"])
+    assert xml.parent == tmp_path and "<segment_size>67108864</segment_size>" in xml.read_text()
+    assert "<address>127.0.0.1</address>" in xml.read_text()
+    mine = S.offline_env({"FASTRTPS_DEFAULT_PROFILES_FILE": "/x.xml"}, tmp_path)
+    assert mine["FASTRTPS_DEFAULT_PROFILES_FILE"] == "/x.xml"
+    orch = {"ROS_DOMAIN_ID": "77"}
+    assert S.offline_env(dict(orch), tmp_path) == orch, "建图编排给了域:不动"

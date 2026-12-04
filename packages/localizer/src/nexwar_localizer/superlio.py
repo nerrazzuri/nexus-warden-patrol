@@ -82,6 +82,42 @@ MIN_KF_POINTS = 500
 #: 离线回放默认的隔离域(调用方环境里没设 ROS_DOMAIN_ID 时用)。
 OFFLINE_ENV = {"ROS_DOMAIN_ID": "93", "RMW_IMPLEMENTATION": "rmw_fastrtps_cpp",
                "ROS_LOCALHOST_ONLY": "1"}
+#: 手动离线回放的 FastDDS 传输(用户 12-05 后端对照 E00):``ROS_LOCALHOST_ONLY`` 下只走本机 UDP,
+#: 一帧 Airy 点云 2.2 MB 撑爆内核接收缓冲(rmem_max 208 KB),Super-LIO 的 best-effort 订阅只收到
+#: 846 帧里的 261–408 帧,回放结果全不可信。数据改走共享内存(段 64 MB,装得下一帧),UDP 只认
+#: 127.0.0.1;台式机实测 846/846。只给没传域的手动离线回放;机器人上、建图编排都不碰。
+OFFLINE_FASTDDS_XML = """<?xml version="1.0" encoding="UTF-8" ?>
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor><transport_id>nexwar_offline_shm</transport_id><type>SHM</type>
+      <segment_size>67108864</segment_size><maxMessageSize>4194304</maxMessageSize>
+    </transport_descriptor>
+    <transport_descriptor><transport_id>nexwar_offline_udp_lo</transport_id><type>UDPv4</type>
+      <interfaceWhiteList><address>127.0.0.1</address></interfaceWhiteList>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="nexwar_offline" is_default_profile="true"><rtps>
+    <userTransports><transport_id>nexwar_offline_shm</transport_id>
+      <transport_id>nexwar_offline_udp_lo</transport_id></userTransports>
+    <useBuiltinTransports>false</useBuiltinTransports>
+  </rtps></participant>
+</profiles>
+"""
+
+
+def offline_env(e: dict[str, str], work: Path) -> dict[str, str]:
+    """离线回放的环境:环境里没有 ROS_DOMAIN_ID(手动跑)才换隔离域 :data:`OFFLINE_ENV`,并且(没指定
+    传输配置时)写一份 :data:`OFFLINE_FASTDDS_XML` 到 ``work`` 用上。给了域的(建图编排)原样不动。"""
+    if "ROS_DOMAIN_ID" in e:
+        return e
+    e.update(OFFLINE_ENV)
+    if not e.get("FASTRTPS_DEFAULT_PROFILES_FILE"):
+        xml = Path(work) / "fastdds_offline.xml"
+        xml.write_text(OFFLINE_FASTDDS_XML, encoding="utf-8")
+        e["FASTRTPS_DEFAULT_PROFILES_FILE"] = str(xml)
+    return e
+
+
 #: 位姿要盖住几成的扫描、两头最多差几秒(Super-LIO 中途退了、录位姿断了,不出残缺的图;外审 W67-1)。
 MIN_POSE_COVERAGE = 0.8
 MAX_EDGE_GAP_S = 5.0
@@ -1029,9 +1065,7 @@ def run_offline(bag: Path, work: Path, *, cfg: Path, root: Path = ROOT, rate: fl
     out = work / "lio_bag"
     shutil.rmtree(out, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
-    e = dict(os.environ)
-    if "ROS_DOMAIN_ID" not in e:           # 手动跑、没给域:用隔离域,别把点云放进机器人那个域
-        e.update(OFFLINE_ENV)
+    e = offline_env(dict(os.environ), work)
     e.update(env or {})
     q = shlex.quote
     src = (f"set +u; . /opt/ros/humble/setup.bash; . {q(str(root))}/install/setup.bash; "
