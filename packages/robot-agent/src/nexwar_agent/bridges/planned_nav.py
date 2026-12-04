@@ -296,6 +296,15 @@ class PlannedNavBackend(HalNavBackend):
             log.warning("定位会话 %d 提交:旧路径作废,按新位置重新规划", n)
             self._start_replan(why="loc_session", free=True)
 
+    def loc_ack_why(self, session: int, map_ref: tuple[str, str]) -> str:
+        why = super().loc_ack_why(session, map_ref)
+        if why:
+            return why
+        if (self._replan is not None and not self._replan.done()
+                and self._status in (NavStatus.INITIALIZING, NavStatus.ACTIVE)):
+            return "按新会话的位置重新规划中"
+        return ""
+
     def _invalidate(self) -> None:
         self._epoch += 1
         self._cms = {}

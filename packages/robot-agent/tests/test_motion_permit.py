@@ -156,13 +156,22 @@ def test_P3_I2_跟人_不带会话_会话不对_观测旧了没报_都拒():
 
 def test_P3_I1_许可上限必须是有限正数_转向超了拒_速度不是有限数拒():
     c, a, arb, iss = _台()
-    for bad in (math.inf, math.nan, 0.0, -1.0):
+    for bad in (math.inf, math.nan, -1.0):
         with pytest.raises(ValueError):
             Permit(kind="navigate", session=1, map_ref=M, seq=1, deadline=c.t + 0.4,
                    max_speed_mps=bad, max_yaw_rate_rps=1.0)
         with pytest.raises(ValueError):
             Permit(kind="navigate", session=1, map_ref=M, seq=1, deadline=c.t + 0.4,
                    max_speed_mps=1.0, max_yaw_rate_rps=bad)
+        with pytest.raises(ValueError):
+            Permit(kind="navigate", session=1, map_ref=M, seq=1, deadline=c.t + 0.4,
+                   max_speed_mps=1.0, max_yaw_rate_rps=1.0, max_reverse_mps=bad)
+    # Phase 6(P5-I1):某个方向没空可以是 0(那个方向不许动),全是 0 不签
+    Permit(kind="navigate", session=1, map_ref=M, seq=1, deadline=c.t + 0.4,
+           max_speed_mps=0.0, max_yaw_rate_rps=1.0)
+    with pytest.raises(ValueError):
+        Permit(kind="navigate", session=1, map_ref=M, seq=1, deadline=c.t + 0.4,
+               max_speed_mps=0.0, max_yaw_rate_rps=0.0, max_reverse_mps=0.0)
     iss.tick(True)
     p = arb.permit
     assert p is not None and math.isfinite(p.max_speed_mps) and math.isfinite(p.max_yaw_rate_rps)
@@ -452,6 +461,8 @@ class 慢狗(SimRobot):
         return await super().stop()
 
     async def stopped(self):
+        if getattr(self, "假停", False):
+            return True                                  # 运控说「停着」(在途命令还没落地)
         return False if self.不停 else await super().stopped()
 
 
@@ -552,3 +563,49 @@ async def test_T_RESUME_HOLD_端到端_任务中定位严重异常_恢复提交�
             break
     assert committed_at is not None, "恢复提交没发生"
     assert signed_at is not None and signed_at - committed_at >= mp.T_RESUME_HOLD_S - 0.11
+
+
+async def test_P5_I5_叫停还没下发时运控说停着_不算确认_下发后连续停够才算(tmp_path):
+    t = await 台子().起(tmp_path, dog=慢狗)
+    try:
+        await t.连()
+        await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
+        await t.拍(10)
+        s = t.rt.arbiter.session
+        t.dog.gate = asyncio.Event()
+        late = asyncio.get_running_loop().create_task(t.rt.hal.set_velocity(VelocityCommand(
+            seq=10 ** 6, ttl_ms=300, frame="base", vx=0.5, vy=0.0, wz=0.0, origin="nav",
+            session=s)))
+        for _ in range(3):
+            await asyncio.sleep(0)                       # 在途命令卡在半路
+        t.rt._loc_revoke("测试:严重异常")
+        t.dog.假停 = True                                 # 运控此刻说「停着」
+        for _ in range(5):
+            t.c.mono += 0.1
+            await t.rt._stop_confirm()
+        assert t.rt.arbiter.stop_pending, "叫停还没下发:说停着也不算"
+        t.dog.gate.set()
+        await late
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert t.rt.arbiter.stop_sent_gen == t.rt.arbiter.stop_gen
+        await t.rt._stop_confirm()
+        assert t.rt.arbiter.stop_pending, "下发以后头一次说停:还要连续停够"
+        t.c.mono += 0.25
+        await t.rt._stop_confirm()
+        assert not t.rt.arbiter.stop_pending
+    finally:
+        t.dog.假停 = False
+        await t.收()
+
+
+def test_P5_I5_没有导航回执_不签_回执到了才签():
+    c, a, arb, iss = _台()
+    st = {"why": "按新会话的位置重新规划中"}
+    iss.nav_ack = lambda s, m: st["why"]
+    why = iss.tick(True)
+    assert "等导航回执" in why and arb.permit is None
+    assert "等导航回执" in iss.hold_why(), "暂时不签:导航原地等,不算失败"
+    st["why"] = ""
+    assert iss.tick(True) == "" and arb.permit is not None
+

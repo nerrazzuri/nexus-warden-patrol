@@ -266,7 +266,8 @@ class AgentRuntime:
         #: ``motion_bounds``:误差界来源,不给就是生产那一份(未标定 → 不签生产许可,T22)。
         self.arbiter = MotionArbiter(monotonic or time.monotonic)
         self.permits = PermitIssuer(self._anchor_now, self.arbiter, monotonic or time.monotonic,
-                                    bounds=motion_bounds, degraded_mps=LOC_DEGRADED_MPS)
+                                    bounds=motion_bounds, degraded_mps=LOC_DEGRADED_MPS,
+                                    space=self._space_evidence)
         self.arbiter.teleop_check = self._teleop_lease_why
         #: P3-I3:「仲裁 + 下发」与「撤销后叫停」排在同一把锁上 —— 已过仲裁、在途的那条命令落地之后
         #: 才发停车,停车永远是最后一条;锁住的这段里新命令照样过仲裁(撤销后一律拒)
@@ -408,6 +409,8 @@ class AgentRuntime:
                 snapshot_dir=persons_snapshots or store_dir / "person-snapshots",
                 save_snapshot=self._save_person_snapshot)
             self.person_view.ignore = self._person_ignored     # W41:人员检测忽略区
+            # 评审 P5-I5:每帧人员观测记下收到那一刻的定位会话
+            self.person_view.session_now = lambda: getattr(self._anchor_now(), "session", None)
             # W74 五期:证据加密配好了(主程序设 evidence_sealed)才留人脸补拍
             self.person_view.faces_ok = lambda: self.evidence_sealed is True
             self._pers_srv = PersonBridgeServer(persons_socket or store_dir / "persons.sock",
@@ -1415,10 +1418,11 @@ class AgentRuntime:
         return ""
 
     def _relative_stamp(self) -> tuple[int | None, int | None]:
-        """P3-I2:跟人、保持距离发速度时带的(当前定位会话号, 按的观测有多旧 ms)。"""
-        a = self._anchor_now()
+        """P3-I2:跟人、保持距离发速度时带的(会话号, 按的观测有多旧 ms)。评审 P5-I5:会话号是**收到
+        那一帧观测时**的定位会话(不是发命令这一刻补的标签)—— 会话换过之后,旧会话里看到的人不能
+        按新会话的许可去追。"""
         age = self.person_view.target_age_s()
-        return (getattr(a, "session", None),
+        return (self.person_view.target_session(),
                 None if age is None else max(0, int(round(age * 1000))))
 
     def _hook_anchor(self, a: Any) -> None:
@@ -1426,12 +1430,29 @@ class AgentRuntime:
         的里程锚定一装上就锚好了)当场补做提交事务。起飞前检查问得到「签不签得出许可」。"""
         if self.parts is not None:
             nav = self.parts.nav
-            nav.permit_why = lambda: self.permits.why_not(bool(getattr(nav, "odom_ok", True)))
+            # 起飞前检查:签不出许可不起飞;定位变差(降级)时也不接新任务(设计 §6.2)
+            nav.permit_why = lambda: self.permits.new_task_why(bool(getattr(nav, "odom_ok", True)))
             nav.permit_hold = self.permits.hold_why
+            ack = getattr(nav, "loc_ack_why", None)
+            self.permits.nav_ack = ack if callable(ack) else None
         a.on_void = self._loc_revoke
         a.on_commit = self._loc_commit
         if getattr(a, "session", None) is not None and self.arbiter.session != a.session:
             self._loc_commit(a.session)
+
+    def _space_evidence(self) -> Any:
+        """运动许可的空间证据(评审 P5-I1):近场障碍栅格量的两侧、前后空距。没装近场感知、帧不新鲜
+        → None(生产拒签)。"""
+        v = getattr(self, "obs_view", None)
+        if v is None:
+            return None
+        from nexwar_agent.safety_margin import Space
+        from nexwar_contract.footprint import BODY_LEN, BODY_WID
+        got = v.space(BODY_LEN / 2, BODY_WID / 2)
+        if got is None:
+            return None
+        return Space(side_m=got[0], front_m=got[1], back_m=got[2], at=got[3],
+                     body_half_m=BODY_WID / 2, source="近场栅格")
 
     def _loc_commit(self, n: int) -> None:
         """提交事务(§4.2a):许可此刻是空的(作废时撤销过)→ 导航丢掉旧路径、旧指令、重新规划 →
@@ -1455,7 +1476,7 @@ class AgentRuntime:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        loop.create_task(self._revoke_stop(why))
+        loop.create_task(self._revoke_stop(why, self.arbiter.stop_gen))
 
     def _verify_tick(self) -> None:
         """Phase 4:定位源的候选在等独立核对(人给的位置只当先验)→ 后台核一次;没核过隔
@@ -1519,14 +1540,17 @@ class AgentRuntime:
             self._motion_lock = asyncio.Lock()
         return self._motion_lock
 
-    async def _revoke_stop(self, why: str) -> None:
+    async def _revoke_stop(self, why: str, gen: int) -> None:
         """P3-I3:等在途的那条命令落地(同一把锁)再叫停 —— 停车排在它后面;确认停下在每拍
-        :meth:`_stop_confirm` 里等。"""
+        :meth:`_stop_confirm` 里等。P5-I5:叫停下发了才记「第 ``gen`` 次的叫停已下发」,之后运控说的
+        「停了」才算数。"""
         async with self._mlock():
             try:
                 await self.hal.stop()
             except Exception:
                 log.exception("运动许可撤销后叫停失败(%s)", why)
+                return
+            self.arbiter.stop_sent(gen)
 
     async def _stop_confirm(self) -> None:
         """撤销后等运控确认停下(``stopped()``);过 :data:`STOP_CONFIRM_S` 还没停:再叫一次、
@@ -1535,8 +1559,7 @@ class AgentRuntime:
         if not a.stop_pending:
             return
         try:
-            if await self.hal.stopped():
-                a.stop_confirmed()
+            if a.stop_observed(await self.hal.stopped()):
                 return
         except Exception:
             log.exception("问运控停了没有出错")
@@ -1545,7 +1568,7 @@ class AgentRuntime:
             log.error("撤销许可 %.1f 秒后运控还没确认停下(%s):再叫停", STOP_CONFIRM_S,
                       a.stop_pending)
             a.stop_since = a._mono()
-            await self._revoke_stop(a.stop_pending)
+            await self._revoke_stop(a.stop_pending, a.stop_gen)
 
     def _cap_now(self) -> float:
         """此刻有效的全狗限速(过期了就是不限)。"""
@@ -2002,7 +2025,8 @@ class AgentRuntime:
             # 配了定位器(W09a):请它按人给的位置(初值)重定位;稳下来的时候修正量经 on_corrected
             # 交给引擎。自动找到的(W41)给大一点的偏差,定位器在附近再找。
             from nexwar_agent.globalloc import GLOBAL_SIGMA_M
-            why = await (loc.relocalize(m, pose, GLOBAL_SIGMA_M, human=not auto)
+            why = await (loc.relocalize(m, pose, GLOBAL_SIGMA_M, human=not auto,
+                                        evidence="search")
                          if found is not None else loc.relocalize(m, pose))
             if why:
                 return why
@@ -2389,7 +2413,8 @@ class AgentRuntime:
             self.events.emit("loc_conflict_resolved", data)
         elif trust == "anchor":
             self.events.emit("loc_conflict_resolved", data)
-            why = await anchor.relocalize(m, (gx, gy, gyaw), GLOBAL_SIGMA_M, human=False)
+            why = await anchor.relocalize(m, (gx, gy, gyaw), GLOBAL_SIGMA_M, human=False,
+                                          evidence="search")
             if why:
                 log.warning("按人给的那处请定位器重定位没成:%s", why)
 
@@ -2460,7 +2485,7 @@ class AgentRuntime:
             self._scan_relocs += 1
             self.events.emit("loc_wrong_solution", data | {"reloc": v.reloc.to_wire()})
             why = await anchor.relocalize(m, (v.reloc.x, v.reloc.y, v.reloc.yaw), GLOBAL_SIGMA_M,
-                                          human=False)
+                                          human=False, evidence="search")
             if not why:
                 return
             log.warning("按点云套图请定位器重定位没成:%s", why)
@@ -3424,7 +3449,8 @@ class AgentRuntime:
             m, pose = self.loaded_map, v.reloc
 
             async def _reloc() -> None:
-                why = await anchor.relocalize(m, pose, RELOC_SIGMA_M, human=False)
+                why = await anchor.relocalize(m, pose, RELOC_SIGMA_M, human=False,
+                                              evidence="rtk")
                 if why:
                     log.warning("按 RTK 请定位器重定位没成:%s", why)
             self._rtk_reloc = asyncio.get_running_loop().create_task(_reloc())

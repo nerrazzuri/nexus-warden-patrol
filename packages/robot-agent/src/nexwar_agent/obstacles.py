@@ -365,6 +365,43 @@ class ObstacleView:
             return math.inf
         return float((np.broadcast_to(x, band.shape)[band] - half_len).min())
 
+    def space(self, half_len: float, half_wid: float
+              ) -> tuple[float, float, float, float] | None:
+        """定位实施 Phase 6(评审 P5-I1)运动许可的空间证据:最新一帧(新鲜的才算)里,机身两侧
+        (机身长度那一段)到最近的「挡」或可疑格多远(两边取小的)、车头往前 / 车尾往后(机身宽度那一条)
+        多远,都从机身边沿量;没有挡的按栅格边沿算(量不到更远)。再扣掉这一帧采集以后机器人已经挪过的
+        距离(里程)。→ (两侧, 前, 后, 采集时刻);没有新鲜的帧回 None(许可那边拒签)。
+        「看不见」(未知格)**按挡算**,跟守卫用哪套盲带规矩(``band_policy``,真机缺省 legacy =
+        盲带当没人)无关:空间证据只认看得见的空。"""
+        if not self.fresh():
+            return None
+        f = self.frames[0]
+        n = f.size
+        c = (np.arange(n) - n / 2 + 0.5) * f.res
+        occ = f.occ.reshape(n, n).astype(bool)
+        if f.suspect is not None:
+            occ = occ | f.suspect.reshape(n, n).astype(bool)
+        if f.known is None:
+            return (0.0, 0.0, 0.0, f.at)                     # 不知道哪儿看得见:一处空都不认
+        occ = occ | ~f.known.reshape(n, n).astype(bool)
+        x = np.broadcast_to(c[:, None], occ.shape)          # 行 → 前后
+        y = np.broadcast_to(c[None, :], occ.shape)          # 列 → 左右
+        edge = n * f.res / 2
+        along = np.abs(x) <= half_len
+        across = np.abs(y) <= half_wid
+        side_band = occ & along & (np.abs(y) > half_wid)
+        side = float((np.abs(y)[side_band] - half_wid).min()) if side_band.any() \
+            else edge - half_wid
+        fb = occ & across & (x > half_len)
+        front = float((x[fb] - half_len).min()) if fb.any() else edge - half_len
+        bb = occ & across & (x < -half_len)
+        back = float((-x[bb] - half_len).min()) if bb.any() else edge - half_len
+        moved = 0.0
+        if self.odom:
+            p = self.odom[-1][1]
+            moved = math.hypot(p[0] - f.pose[0], p[1] - f.pose[1])
+        return (max(0.0, side - moved), max(0.0, front - moved), max(0.0, back - moved), f.at)
+
     def lookup(self, pts: list[tuple[float, float]], pose_now: tuple[float, float, float],
                *, max_age: float | None = None,
                free_s: float | None = None) -> tuple[list[int], list[int]]:

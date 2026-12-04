@@ -1054,6 +1054,23 @@ class Nav2NavBackend(PlannedNavBackend):
             self._loc_switch = int(getattr(self.link, "_rx", 0))
             self._switch_plan = None
 
+    def loc_ack_why(self, session: int, map_ref: tuple[str, str]) -> str:
+        """P5-I5:Nav2 这头的回执 —— 切换之后,在走的目标要等 Nav2 按新的 map→odom 出了本目标的新路线
+        (控制器的速度才认);没在走目标的,切过去就算。TF 本身不带会话号:这里以「切换以后的新路线」
+        作 TF 已用上新坐标的证据(登记:TF 按会话打标签要定位器那边一起改)。"""
+        why = super().loc_ack_why(session, map_ref)
+        if why:
+            return why
+        if (self.link is not None and self._nav2_goal is not None and self._loc_switch is not None
+                and self._status in (NavStatus.INITIALIZING, NavStatus.ACTIVE)):
+            last = getattr(self.link, "plan_last_rx", None)
+            p = getattr(self.link, "plan", None)
+            if self._switch_plan is None and not (
+                    last is not None and last > self._loc_switch and p is not None
+                    and p[0] == self._nav2_goal):
+                return "等 Nav2 按新会话出路线"
+        return ""
+
     async def step(self, dt_s: float) -> None:
         await super().step(dt_s)
         self._feed()

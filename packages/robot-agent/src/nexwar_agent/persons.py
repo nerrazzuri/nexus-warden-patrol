@@ -49,6 +49,8 @@ STALE_S = 3.0
 @dataclass
 class _Cam:
     last: float = -1e18
+    #: 收到最新这一帧那一刻的定位会话号(评审 P5-I5:跟人的观测绑定采集时的会话)
+    session: int | None = None
     ok: bool = False
     win: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     count: int = 0
@@ -69,6 +71,8 @@ class PersonView:
                  save_snapshot: Callable[[Path, str], str] | None = None) -> None:
         self._emit = emit
         self._now = monotonic
+        #: 评审 P5-I5:现在的定位会话号(运行时接上);每帧观测记下收到那一刻的
+        self.session_now: Callable[[], int | None] | None = None
         self.snapshot_dir = snapshot_dir
         #: 把截图存成一趟归档(代理接上):``(截图路径, 相机) → 那一趟的名字``(空 = 没存成)。
         self.save_snapshot = save_snapshot
@@ -147,6 +151,14 @@ class PersonView:
         r, b = min(got)
         return (b, r)
 
+    def target_session(self) -> int | None:
+        """:meth:`target_age_s` 那一帧(最新的)收到时的定位会话号;没有回 ``None``。"""
+        if self.present is not True:
+            return None
+        cams = [c for k, c in self._cams.items()
+                if self._healthy(k) and c.sees() and c.nearest is not None]
+        return max(cams, key=lambda c: c.last).session if cams else None
+
     def target_age_s(self) -> float | None:
         """此刻确认看到人、测到距离的相机里最新那一帧有多旧(秒);没有回 ``None``(定位实施 P3-I2:
         跟人、保持距离的速度命令带上它,最终仲裁不按旧观测动)。"""
@@ -203,6 +215,8 @@ class PersonView:
             self._take_snapshot(m)
         c = self._cams.setdefault(m.camera, _Cam())
         c.last, c.ok = self._now(), m.check == "ok"
+        sn = getattr(self, "session_now", None)
+        c.session = sn() if callable(sn) else None
         self._last_check, self.reason = m.check, m.reason
         if not c.ok:
             c.win.clear()

@@ -145,6 +145,15 @@ class HalNavBackend(NavBackend):
         都不要了,按新会话重新规划。之后发的速度带新会话号(:meth:`_send`)。抛错 = 这一步没做完。"""
         self.loc_session = n
 
+    def loc_ack_why(self, session: int, map_ref: tuple[str, str]) -> str:
+        """Phase 6(评审 P5-I5)导航回执:切到了 ``session``、用的是这张图,才回空串。子类再加「按新坐标
+        的路线出来了」。"""
+        if getattr(self, "loc_session", None) != session:
+            return f"导航还没切到定位会话 {session}"
+        if map_ref and map_ref[0] and self._map_id and map_ref[0] != self._map_id:
+            return f"导航用的图是 {self._map_id},定位在 {map_ref[0]}"
+        return ""
+
     def use_anchor(self, anchor: OdomAnchor) -> None:
         """地图位姿从哪来(W00c6e):里程锚定。仿真按原样(里程就是地图位姿);真狗没锚过就不可信。"""
         self.anchor = anchor

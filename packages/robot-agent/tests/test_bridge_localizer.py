@@ -20,6 +20,7 @@ from nexwar_agent.bridge_localizer import (
     AUTO_RELOC_SIGMA_M,
     DR_MAX_M,
     FRESH_S,
+    PROVISIONAL_CANDIDATE,
     SETTLE_FIXES,
     SIGMA_LOST_M,
     CandidateRules,
@@ -1637,3 +1638,77 @@ async def test_P5_I6_预算跟锚一起记盘_代理重启接着用_不补满(tm
     await _接上(loc2, (1.5, 0.0, 0.0))
     _稳(loc2, 11.5, 5.0)
     assert loc2.budget_state()["pos"] >= kept["pos"], "重启不补满"
+
+
+async def _就绪生产规矩():
+    """同 ``_就绪``,但按生产的候选规矩(要绝对位置证据)。"""
+    c, link = 钟(), 假桥()
+    _钟[0] = c
+    loc = BridgeLocalizer(monotonic=c, candidate=PROVISIONAL_CANDIDATE)
+    loc.link = link
+    loc.on_map(M, "/maps/estate-1/7")
+    loc.update((0.0, 0.0, 0.0), True)
+    loc.on_connect()
+    await loc.prior_task
+    from nexwar_agent import bridge_localizer as B
+    keep, B.OFFLINE_VERIFY = B.OFFLINE_VERIFY, (lambda pose: (True, "测试:先有一个核过的锚"))
+    try:
+        assert await loc.relocalize(M, (0.0, 0.0, 0.0)) == ""
+        r = [m for m in link.sent if isinstance(m, Relocalize)][-1]
+        loc.on_pose(_位姿(0.0, 0.0, jump=True, reloc_id=r.req))
+        for _ in range(80):
+            c.t += 0.2
+            loc.update((0.0, 0.0, 0.0), True)
+            loc.on_pose(_位姿(0.0, 0.0))
+            if loc.ok(True):
+                break
+    finally:
+        B.OFFLINE_VERIFY = keep
+    assert loc.ok(True), loc.why_not(True)
+    return c, link, loc
+
+
+async def _机器给(c, link, loc, pose, **kw):
+    assert await loc.relocalize(M, pose, human=False, **kw) == ""
+    r = [m for m in link.sent if isinstance(m, Relocalize)][-1]
+    loc.on_pose(_位姿(*pose, jump=True, reloc_id=r.req))
+    for _ in range(60):
+        c.t += 0.2
+        loc.update((0.0, 0.0, 0.0), True)
+        loc.on_pose(_位姿(*pose))
+        if loc.ok(True):
+            break
+
+
+@pytest.mark.parametrize("ev", ["", "bogus", "prior"])
+async def test_P5_I4_机器给的位置没写证据种类_只当先验_要独立核对(monkeypatch, ev):
+    """丢定位后里程接不上、按最后可信位置的重置,以前当「机器给的证据」直接提交、预算重置。"""
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)
+    c, link, loc = await _就绪生产规矩()
+    await _机器给(c, link, loc, (2.0, 0.0, 0.0), evidence=ev)
+    assert not loc.ok(True)
+    assert "候选等独立核对" in loc.why_not(True) and loc.verify_want is not None
+
+
+@pytest.mark.parametrize("ev", ["rtk", "search"])
+async def test_P5_I4_RTK与全图找位置按各自证据类型提交_预算起始值按类(monkeypatch, ev):
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)
+    c, link, loc = await _就绪生产规矩()
+    await _机器给(c, link, loc, (2.0, 0.0, 0.0), evidence=ev)
+    assert loc.ok(True), loc.why_not(True)
+    b, e = loc.budget_state(), B.evidence_err(ev)
+    assert b["pos"] == pytest.approx(e.position_m) and b["yaw"] == pytest.approx(e.yaw_rad)
+    assert B.evidence_err("search").position_m > B.evidence_err("rtk").position_m, \
+        "跟 3D 共用雷达的全图找位置不比独立的 RTK 更准"
+
+
+async def test_P5_I4_丢定位后里程接不上的自动重置_不当证据(monkeypatch):
+    from nexwar_agent import bridge_localizer as B
+    monkeypatch.setattr(B, "OFFLINE_VERIFY", None)
+    c, link, loc = await _就绪生产规矩()
+    loc._epoch += 1                                    # 里程断过(换了一段)
+    await loc._reset_now(M, "测试:丢了")
+    r = [m for m in link.sent if isinstance(m, Relocalize)][-1]
+    assert not r.human and loc._need_verify, "最后可信位置推不过来:只是先验"

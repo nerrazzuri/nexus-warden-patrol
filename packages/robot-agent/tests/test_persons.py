@@ -498,3 +498,22 @@ def test_真机1125_截图目录里超过一天没传走的旧截图_删掉_新�
     assert v.sweep_snapshots(wall=lambda: 100_000.0 + 60) == 1
     assert not old.exists() and new.exists()
     assert PersonView(emit=lambda k, x: None).sweep_snapshots() == 0, "没配截图目录:不动"
+
+
+def test_P5_I5_观测绑定收到那一刻的定位会话_会话换了旧观测带旧会话号():
+    """跟人的速度命令按观测走:会话号要是看到这个人时的,不是发命令这一刻补的 —— 会话换过之后,
+    旧会话里看到的人带旧号,最终仲裁按会话不符拒。"""
+    c, ev, v = _台()
+    st = {"s": 1}
+    v.session_now = lambda: st["s"]
+    for _ in range(3):
+        c.t += 0.1
+        v.on_persons(_帧(3.0))
+        v.tick()
+    assert v.present is True and v.target_session() == 1
+    st["s"] = 2                                            # 会话换了,还没有新观测
+    assert v.target_session() == 1
+    c.t += 0.1
+    v.on_persons(_帧(3.0))
+    v.tick()
+    assert v.target_session() == 2

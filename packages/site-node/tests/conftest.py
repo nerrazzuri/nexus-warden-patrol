@@ -227,9 +227,12 @@ def 测试用余量():
     from nexwar_agent.safety_margin import PARAMS, MarginModel, Param
     v = {"swept_half_width_m": 0.3, "heading_lever_m": 0.5, "map_error_m": 0.0,
          "perception_error_m": 0.0, "stop_latency_s": 0.2, "brake_decel_mps2": 2.0,
-         "max_speed_mps": 3.0, "max_yaw_rate_rps": 3.0}
+         "max_speed_mps": 3.0, "max_yaw_rate_rps": 3.0, "front_margin_m": 0.0,
+         "yaw_decel_rps2": 3.0}
     assert set(v) == set(PARAMS)
-    return MarginModel({k: Param(x, True, "测试替身") for k, x in v.items()})
+    # require_space=False:测许可之上行为的用例大多没装近场感知(没有空间证据);生产那一份必须有
+    # (评审 P5-I1,测余量本身的用例按生产要求测)
+    return MarginModel({k: Param(x, True, "测试替身") for k, x in v.items()}, require_space=False)
 
 
 @pytest.fixture(autouse=True)

@@ -242,11 +242,19 @@ class EvidenceError:
 #: 机器给的位置(RTK、全图找到)。没列的按最大的那一份。
 PROVISIONAL_EVIDENCE_ERR: dict[str, EvidenceError] = {
     "verified": EvidenceError(0.10, 0.03),
+    "rtk": EvidenceError(0.10, 0.05),
     "renew": EvidenceError(0.10, 0.03),
     "offline": EvidenceError(0.10, 0.03),
     "prior": EvidenceError(0.10, 0.05),
     "search": EvidenceError(0.15, 0.05),
 }
+
+
+#: 机器给的位置能直接当绝对证据的种类(评审 P5-I4,按证据类型审):``rtk`` = RTK 固定解(独立传感器;
+#: 适用域由 ``rtk_check`` 管:只有固定解才给位置);``search`` = 全图找位置、点云套图(**跟 3D 共用雷达,
+#: 不是独立传感器证据**;角色等 H1 A01/A02 实测再定,这里只按类记误差)。别的(丢定位后按最后可信位置
+#: 重置但里程接不上、没写种类的)**不是证据**,跟人给的一样要独立核对才提交。
+MACHINE_EVIDENCE = ("rtk", "search")
 
 
 def evidence_err(kind: str) -> EvidenceError:
@@ -389,6 +397,9 @@ class _Fix:
     path: float                                      # 配上那一刻里程累计走过的路
     dr0: float                                       # 真匹配上之后到配上那一刻走过的路(它推算的)
     turned: float = 0.0                              # 配上那一刻里程累计转过的角度
+    #: 机器给的位置是哪类证据(评审 P5-I4:``rtk`` 独立传感器、``search`` 跟 3D 同一个雷达);
+    #: 空 = 不是证据(要独立核对)
+    kind: str = ""
 
     @property
     def T(self) -> tuple[float, float, float] | None:
@@ -1071,7 +1082,7 @@ class BridgeLocalizer:
 
     async def relocalize(self, map_ref: tuple[str, str], pose: tuple[float, float, float],
                          sigma_xy: float = RELOC_SIGMA_M, *, human: bool = True,
-                         trusted: bool = False) -> str:
+                         trusted: bool = False, evidence: str = "") -> str:
         """请定位器按给的位姿(初值)重定位。收下回空串;否则回拒绝原因。收敛看之后的帧(带这次的
         ``reloc_id`` 那一帧按跳变稳下来)。
 
@@ -1082,6 +1093,9 @@ class BridgeLocalizer:
         重新核;下一帧可信的还会把刚换的锚盖成那个错解。没成(拒了、没回、没连上)就退回原来的锚;
         等回复的时候换了图,新图上不留这个锚。"""
         mine: list[int] = []
+        kind = evidence if (not human and not trusted and evidence in MACHINE_EVIDENCE) else ""
+        # 评审 P5-I4:人给的、没写证据种类的机器位置(包括里程接不上时按最后可信位置的重置)都只是先验
+        unverified = not trusted and (human or not kind)
         before = (self._anchor, self._anchor_m, self._anchor_what, self._anchor_hold,
                   self._anchor_yaw)
         # T16:要重新设位置 = 当前位置不可信了 —— 发不发得出去都先作废当前会话(先撤销,再开候选)
@@ -1096,7 +1110,8 @@ class BridgeLocalizer:
             self._anchor = _Fix(pose=(float(pose[0]), float(pose[1]), float(pose[2])),
                                 sigma_xy=sigma_xy, sigma_yaw=0.0,
                                 source=TRUSTED if trusted else GIVEN, at=now, born=now,
-                                odom=self._odom, epoch=self._epoch, path=self._path, dr0=0.0)
+                                odom=self._odom, epoch=self._epoch, path=self._path, dr0=0.0,
+                                kind=kind)
             if trusted:
                 # 工单 27:从最后可信的位置按里程推过来的,位置、朝向都准:按紧的线核
                 self._anchor_m, self._anchor_yaw = ANCHOR_TRUSTED_M, ANCHOR_TRUSTED_YAW_RAD
@@ -1109,7 +1124,7 @@ class BridgeLocalizer:
                 self._anchor_what = "人给的位置" if human else "重定位给的位置"
             self._anchor_hold = req
             self._reloc_area = (req, self._anchor.pose, self._anchor_m)
-            self._need_verify = human and not trusted
+            self._need_verify = unverified
             self._verified, self.verify_want, self.verify_note = None, None, ""
             self._off_why = ""
             self.scan_disagree = ""                  # 新请了一次:点云套图的结论等它稳下来再核
@@ -1457,7 +1472,9 @@ class BridgeLocalizer:
             if self._need_verify:
                 self.verify_want = (self.pose_gen, new.pose)
                 note = f":{self.verify_note}" if self.verify_note else ""
-                return (f"人给的位置只当先验(在 {self._anchor_m:.0f} m 范围里找),"
+                who = "人给的位置" if self._settle_human or self._anchor_m >= HUMAN_PRIOR_M \
+                    else "给的位置(不是绝对证据)"
+                return (f"{who}只当先验(在 {self._anchor_m:.0f} m 范围里找),"
                         f"候选等独立核对{note}")
             return ("代理手里没有能核绝对位置的锚(刚起来、或没可信过;只有里程一致不算):"
                     "请重新设位置")
@@ -1483,7 +1500,8 @@ class BridgeLocalizer:
                 return "verified"
             return ""
         if a.source == GIVEN:
-            return "prior"                           # 机器给的:RTK(A 类)、全图找到(搜索)
+            # 机器给的:按证据种类(RTK 独立;全图找到、套图跟 3D 共用雷达);没种类的走上面的核对
+            return a.kind if a.kind in MACHINE_EVIDENCE else ""
         if a.source == FOUND:
             return "search"
         if not self._odometry or a.odom is None or new.odom is None or a.epoch != new.epoch:
