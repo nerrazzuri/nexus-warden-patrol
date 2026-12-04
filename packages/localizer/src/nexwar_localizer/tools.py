@@ -142,6 +142,8 @@ def parser() -> argparse.ArgumentParser:
             r.add_argument("--init-delta", type=lambda s: _floats(s, 3), default=(0.0, 0.0, 0.0),
                            help="只给离线实验:初值再加 高度 m,横滚°,俯仰°"
                                 "(Super-LIO;--init-delta=0.3,0,0)")
+            r.add_argument("--rate", type=float, default=1.0,
+                           help="只给离线实验:Super-LIO 回放倍速(默认 1,跟机器人上实时一样)")
             r.add_argument("--reference", type=Path, default=None, help="参考轨迹(TUM)")
             r.add_argument("--odom-tum", type=Path, default=None,
                            help="里程(TUM,时刻跟 MOLA 位姿同一个钟):代理做交叉校验;"
@@ -447,7 +449,7 @@ def _replay_superlio(a: argparse.Namespace) -> list[replay.Frame]:
     root = a.superlio_root or S.ROOT
     if not a.reuse:
         replay.run_superlio(a.bag, a.prior, a.init, a.out, cfg=cfg, root=root,
-                            init_delta=a.init_delta)
+                            init_delta=a.init_delta, rate=a.rate)
     poses = S.read_odom(a.out / "lio_bag", "/lio/odom")
     fit = L.MapFit(L.read_pcd(a.prior / L.MAP_FILE))
     return replay.slio_frames(poses, replay.bag_clouds_every(a.bag), fit, S.extrinsic(cfg))
