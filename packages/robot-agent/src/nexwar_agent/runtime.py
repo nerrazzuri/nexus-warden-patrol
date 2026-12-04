@@ -275,6 +275,10 @@ class AgentRuntime:
         self.control_watch = ControlWatch(monotonic or time.monotonic,
                                     emit=lambda kind, data: self.events.emit(kind, data))
         self.permits.control_why = self.control_watch.why
+        # Phase 6 Shadow 统计:许可签 / 不签(按原因)、核对次数与耗时;只计数,不参与判断
+        from nexwar_agent.loc_stats import LocStats
+        self.loc_stats = LocStats(monotonic or time.monotonic,
+                                  emit=lambda kind, data: self.events.emit(kind, data))
         #: P3-I3:「仲裁 + 下发」与「撤销后叫停」排在同一把锁上 —— 已过仲裁、在途的那条命令落地之后
         #: 才发停车,停车永远是最后一条;锁住的这段里新命令照样过仲裁(撤销后一律拒)
         self._motion_lock: asyncio.Lock | None = None
@@ -1506,6 +1510,7 @@ class AgentRuntime:
         只对那一帧、那个会话、那张图、那个位姿世代有效 —— 核的时候换了图、会话、定位器给的位置变了,
         :meth:`~nexwar_agent.bridge_localizer.BridgeLocalizer.renew_absolute` 都不认。"""
         from nexwar_agent.prior_verify import VERIFY_RETRY_S
+        t0 = self._mono()
         try:
             if not await self.hal.stopped():
                 self._verify_next = self._mono() + 0.5
@@ -1516,28 +1521,37 @@ class AgentRuntime:
             v = await self.verifier.verify(ticket.pose)
         except Exception:
             log.exception("绝对锚预算:重新核对出错")
+            self.loc_stats.check("renew", "error", self._mono() - t0)
             self._verify_next = self._mono() + VERIFY_RETRY_S
             return
         vmap = v.detail.get("map") if isinstance(v.detail, dict) else None
         if v.ok and vmap is not None and tuple(vmap) != tuple(ticket.map_ref or ()):
             log.warning("重新核对套的不是这张图(%s 对 %s):不算", vmap, ticket.map_ref)
+            self.loc_stats.check("renew", "wrong_map", self._mono() - t0)
         elif v.ok and a.renew_absolute(ticket, f"停下点云核对:{v.why}"[:120]):
+            self.loc_stats.check("renew", "ok", self._mono() - t0)
             return
+        else:
+            self.loc_stats.check("renew", "stale" if v.ok else "rejected", self._mono() - t0)
         log.warning("绝对锚预算用完,重新核对没过:%s", v.why)
         self._verify_next = self._mono() + VERIFY_RETRY_S
 
     async def _verify(self, a: Any, want: tuple[int, tuple[float, float, float]]) -> None:
         from nexwar_agent.prior_verify import VERIFY_RETRY_S
         gen, pose = want
+        t0 = self._mono()
         try:
             v = await self.verifier.verify(pose)
         except Exception as exc:                          # 核对坏了 = 没核过(不放行)
             log.exception("候选位置独立核对出错")
+            self.loc_stats.check("verify", "error", self._mono() - t0)
             a.verify_failed(gen, f"核对出错:{exc}"[:160])
             self._verify_next = self._mono() + VERIFY_RETRY_S
             return
         if v.ok and a.confirm_verified(gen, pose, v.why):
+            self.loc_stats.check("verify", "ok", self._mono() - t0)
             return
+        self.loc_stats.check("verify", "stale" if v.ok else "rejected", self._mono() - t0)
         a.verify_failed(gen, v.why if not v.ok else "核的时候定位器已经离开那里:再核")
         self._verify_next = self._mono() + VERIFY_RETRY_S
 
@@ -3779,7 +3793,8 @@ class AgentRuntime:
             await self._stop_confirm()
             self._verify_tick()
             await self._watch_control()
-            self.permits.tick(bool(getattr(self.parts.nav, "odom_ok", True)))
+            permit_why = self.permits.tick(bool(getattr(self.parts.nav, "odom_ok", True)))
+            self.loc_stats.permit(permit_why)
             await self.parts.step(dt_s)          # 两个桥:导航状态机 + 设备事件
             await self._enforce_head()
         try:

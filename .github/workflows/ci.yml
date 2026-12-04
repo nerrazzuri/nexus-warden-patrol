@@ -42,7 +42,7 @@ jobs:
         with:
           python-version: "3.10"
       - run: python -m pip install "ruff==0.16.5"
-      - run: ruff check packages src tests experimental tools/w09f_live_preview_check.py tools/w10_plan_bench.py tools/w11_obstacle_replay.py tools/w09i_sim_bag.py tools/w09i_merge_figure.py tools/site_demo.py tools/a5_link_bench.py tools/a5_power.py tools/gen_mobile_design.py tools/make_release.py tools/make_keys.py tools/soak.py tools/third_party.py tools/nexwar_evidence.py tools/loc_baseline.py tools/loc_score.py tools/loc_forensics.py tools/field_run_check.py tools/field_control_watch.py
+      - run: ruff check packages src tests experimental conftest.py tools/w09f_live_preview_check.py tools/w10_plan_bench.py tools/w11_obstacle_replay.py tools/w09i_sim_bag.py tools/w09i_merge_figure.py tools/site_demo.py tools/a5_link_bench.py tools/a5_power.py tools/gen_mobile_design.py tools/make_release.py tools/make_keys.py tools/soak.py tools/third_party.py tools/nexwar_evidence.py tools/loc_baseline.py tools/loc_score.py tools/loc_forensics.py tools/field_run_check.py tools/field_control_watch.py tools/bag_slice.py tools/import_provenance.py
 
   python:
     name: py-${{ matrix.group }}

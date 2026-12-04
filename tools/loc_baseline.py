@@ -630,7 +630,8 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
 
     init = tuple(float(v) for v in p["init"])
     argv = ["replay", "--bag", str(got["bag"]), "--prior", str(got["prior"]),
-            "--init", ",".join(str(v) for v in init), "--out", str(work),
+            "--init=" + ",".join(str(v) for v in init),   # 负数开头,不写成 = 会被当成选项
+            "--out", str(work),
             "--superlio-root", str(root), "--superlio-config", str(cfg),
             "--lidar-topic", p.get("lidar_topic", "/front_lidar")]
     ns = tools.parser().parse_args(argv)
@@ -641,10 +642,10 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
     msgs = replay.simulate(frames, fcfg, init, quality=SLIO_QUALITY)
     odom: Odom = []
     if "odom_tum" in got:
-        bad = _invalid_spans(p.get("odom_invalid", []))
+        bad = _invalid_spans(p.get("odom_invalid") or [])
         odom = [(t, (pp[0], pp[1], _yaw(q)), not bad(t))
                 for t, pp, q in replay.read_tum(got["odom_tum"])]
-        if "odom_invalid" not in p:
+        if p.get("odom_invalid") is None:                     # 没键、填 null 都是没登记
             exact = False
             notes.append("现场里程有效标记 / 断流 / 重置没登记(odom_invalid 未填):"
                          "全按有效,**近似复现**")
@@ -905,6 +906,12 @@ def environment() -> dict[str, Any]:
     return env
 
 
+def _ros_only(var: str) -> list[str]:
+    """环境变量里只属于 ROS 发行版(``/opt/ros/…``)的那几段:实验 B 读写录包要 ``rosbag2_py``;
+    工作区覆盖层(可能带别处的 nexwar 代码)一概不带,加载核对照样查。"""
+    return [p for p in os.environ.get(var, "").split(os.pathsep) if p.startswith("/opt/ros/")]
+
+
 def run(argv: Sequence[str]) -> int:
     a = argparse.ArgumentParser(prog="loc_baseline run")
     a.add_argument("--rev", required=True, help="被测提交(POC 部署版本或开发分支)")
@@ -925,9 +932,13 @@ def run(argv: Sequence[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="locbl-") as tmp:
         root = Path(tmp) / "code"
         ver = export_rev(o.rev, root)
-        env = {**os.environ, "PYTHONPATH": os.pathsep.join(str(root / d) for d in SRC_DIRS),
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+                   [*(str(root / d) for d in SRC_DIRS), *_ros_only("PYTHONPATH")]),
                "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(Path(tmp) / "pyc")}
         env.pop("AMENT_PREFIX_PATH", None)
+        # 录包读写(rosbag2_py)要 ROS 自己的,别的覆盖层不要
+        if _ros_only("AMENT_PREFIX_PATH"):
+            env["AMENT_PREFIX_PATH"] = os.pathsep.join(_ros_only("AMENT_PREFIX_PATH"))
         t0 = time.time()
         r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "_child",
                             "--root", str(root), "--real", str(o.real), "--store", str(o.store),
