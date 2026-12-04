@@ -249,11 +249,13 @@ def test_启动器_仿真里装上实验许可_空间证据和导航回执照接
             return None
 
     rt, dog = 运行时(), SimRobot(now_ms=lambda: 0)
-    rt.arbiter.switch(1)
+    rt.arbiter.moving = True
     with pytest.raises(RuntimeError, match="起来之前装"):
         L.arm(rt, dog, L.TestCard.parse(_card()), lambda: 0.0)
     rt = 运行时()
+    rt.arbiter.switch(3)                                  # 仿真里程定位源构造时就切了会话:照接
     odo = L.arm(rt, dog, L.TestCard.parse(_card()), lambda: 0.0)
+    assert rt.arbiter.session == 3
     assert isinstance(rt.arbiter, ExperimentArbiter) and isinstance(rt.permits, ExperimentIssuer)
     assert rt.permits.space() == "空间" and rt.permits.degraded_mps == 0.2
     assert rt.permits.nav_ack is ack

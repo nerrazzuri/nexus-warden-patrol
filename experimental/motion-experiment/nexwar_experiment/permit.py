@@ -139,12 +139,17 @@ class ExperimentIssuer(PermitIssuer):
 def install(rt: Any, limits: ExperimentLimits, supervision: Supervision, *,
             estop_ok: Callable[[], str], stop_guard_ok: Callable[[], str],
             distance_m: Callable[[], float], monotonic: Callable[[], float]) -> None:
-    """把一个**还没开始跑**的代理运行时换成实验许可(只给实验启动器用)。"""
-    if rt.arbiter.session is not None or rt.arbiter.permit is not None:
-        raise RuntimeError("运行时已经有会话或许可了:实验许可要在起来之前装")
+    """把一个**还没开始跑**的代理运行时换成实验许可(只给实验启动器用)。已经切进来的会话号照接
+    (仿真的里程定位源构造时就切了;启动器冒烟测出来的),许可、在动、撤销没确认的一律不装。"""
+    old_arb = rt.arbiter
+    if old_arb.permit is not None or old_arb.moving or old_arb.stop_pending:
+        raise RuntimeError("运行时已经有许可了(或在动、撤销后没确认停):实验许可要在起来之前装")
     arb = ExperimentArbiter(monotonic, limits, supervision, estop_ok=estop_ok,
                             stop_guard_ok=stop_guard_ok, distance_m=distance_m)
-    arb.teleop_check = rt.arbiter.teleop_check
+    arb._floor = old_arb._floor
+    if old_arb.session is not None:
+        arb.switch(old_arb.session)
+    arb.teleop_check = old_arb.teleop_check
     old = rt.permits
     rt.arbiter = arb
     # 评审 P5-I1、P5-I5:空间证据、导航回执照生产那一份接过来(漏了 = 实验许可永远没有空间证据)

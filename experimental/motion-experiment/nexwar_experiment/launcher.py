@@ -181,9 +181,14 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
         print(f"实验启动器:不起 —— {e}", file=sys.stderr, flush=True)
         return EXIT_REFUSED
     mono = time.monotonic
-    odo = arm(assembled.runtime, assembled.hal, card, mono)
+    try:
+        odo = arm(assembled.runtime, assembled.hal, card, mono)
+    except Exception as e:  # noqa: BLE001 - 装不上就不起,代理收干净
+        assembled.stop()
+        print(f"实验启动器:实验许可装不上,不起 —— {e}", file=sys.stderr, flush=True)
+        return EXIT_REFUSED
     t0, wall0 = mono(), time.time()
-    stop = []
+    stop: list[str] = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append("SIGTERM"))
     why = ""
     try:
