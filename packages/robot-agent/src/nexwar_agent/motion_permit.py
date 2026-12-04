@@ -354,6 +354,9 @@ class PermitIssuer:
         #: Phase 6(P5-I5):导航回执 ``nav_ack(会话, 图) -> 原因``:导航切到这个会话、这张图,旧路径和
         #: 旧速度都不要了、按新坐标的路线出来了才回空串;没回执之前不签(导航原地等,不算失败)
         self.nav_ack: Callable[[int, tuple[str, str]], str] | None = None
+        #: Phase 6 控制权管理:``() -> 原因``,控制权不在我方 / 未知 / 刚拿回来时回非空 → 暂时不签
+        #: (撤回许可、导航原地等、不接新任务)。不装就不查(仿真、老测试)。
+        self.control_why: Callable[[], str] | None = None
         self._caps: Any = None
         self._seq = 0
         self.why = "还没签过许可"
@@ -373,6 +376,9 @@ class PermitIssuer:
     def hold_why(self) -> str:
         """许可**暂时**不签的原因(撤销后等运控确认停下、T_RESUME_HOLD):导航原地等,不算失败。
         不是暂时的(定位不可信、未标定……)回空串,由 :meth:`why_not` 管。"""
+        cw = self.control_why() if self.control_why is not None else ""
+        if cw:
+            return cw
         if self.arbiter.stop_pending:
             return f"撤销许可后运控还没确认停下({self.arbiter.stop_pending})"
         a = self.anchor

@@ -59,6 +59,7 @@ from nexwar_contract import errcodes, logsetup
 from nexwar_contract.navcodes import fail_code
 from nexwar_patrol.backends.base import (
     BatteryEvent,
+    ControlLostEvent,
     DeviceBackend,
     DevicePoseEvent,
     EventEmitter,
@@ -1547,6 +1548,18 @@ class MissionEngine(EventEmitter[RunSnapshot]):
             # 接住 ``_RetryWaypoint`` 接着走当前这一段(W00c6b)。
             await self._recover_localization(ruling.reason)
             return
+        if (isinstance(item, ControlLostEvent) and ruling.decision is Decision.PAUSE
+                and self._state in (RunState.RUNNING, RunState.RETURNING,
+                                    RunState.LOCALIZING)):
+            # Phase 6 控制权管理(用户 12-04 P0):以前这条 PAUSE 只记一笔、任务照旧 RUNNING ——
+            # 厂家 App / 遥控器一放手、旁路拿回控制权,狗就自己接着走(12-03 POC 那种场面)。
+            # 也不能改成暂停:站点没有「继续」命令,暂停只有断网重连(``on_online``)会解开 —— 网一抖
+            # 就自己走了。所以**这一趟中止**,原因写明;人确认现场后重新派。策略字段 ``pause`` 的
+            # 真正暂停语义(要人点继续)等站点有「继续」再做。
+            self._note("ruling", event=type(item).__name__,
+                       decision=ruling.decision.value, reason=ruling.reason)
+            raise _AbortRun(f"{ruling.reason};控制权丢了这一趟中止,拿回控制权也不会自己接着走,"
+                            "确认现场后重新派")
         self._apply(ruling, item)
 
     def _apply(self, ruling: Ruling, item: Any) -> None:

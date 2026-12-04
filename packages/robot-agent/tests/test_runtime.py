@@ -166,7 +166,8 @@ async def test_命令进来回执出去_越界主题不发(台子):
 async def test_断线期间事件攒着_重连后先reconcile再补发(台子):
     broker, c, r, ears, rt, _ = 台子
     await rt.start()
-    await rt.step(0.1)                    # 起来第一拍的 robot_fault(全集)先发掉、确认掉
+    await rt.step(0.1)                    # 起来第一拍的 robot_fault(全集)、control_changed(Phase 6
+    #                                       第一次读到控制权)先发掉、确认掉
     await broker.drain()
     ears.by_topic.pop("event", None)
     broker.disconnect("dog")
@@ -179,9 +180,9 @@ async def test_断线期间事件攒着_重连后先reconcile再补发(台子):
     await rt.transport.connect()
     await broker.drain()
     rc = Reconcile.from_wire(ears.by_topic["reconcile"][-1])
-    assert (rc.unacked_from_seq, rc.unacked_to_seq) == (2, 3)
+    assert (rc.unacked_from_seq, rc.unacked_to_seq) == (3, 4)
     assert ears.order.index("reconcile") < ears.order.index("event")
-    assert [d["seq"] for d in ears.by_topic["event"]] == [2, 3]
+    assert [d["seq"] for d in ears.by_topic["event"]] == [3, 4]
     assert rt.events.unacked_range() == (0, 0)
 
 

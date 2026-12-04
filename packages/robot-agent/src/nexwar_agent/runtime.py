@@ -269,6 +269,12 @@ class AgentRuntime:
                                     bounds=motion_bounds, degraded_mps=LOC_DEGRADED_MPS,
                                     space=self._space_evidence)
         self.arbiter.teleop_check = self._teleop_lease_why
+        from nexwar_agent.control_watch import ControlWatch
+        #: Phase 6 控制权管理(用户 12-04 P0):识别、丢了撤许可(原地等、不接新任务)、每次变化报事件。
+        #: 不抢:拿回控制权只靠旁路原有的机制,这里只看、只记、只联锁。
+        self.control_watch = ControlWatch(monotonic or time.monotonic,
+                                    emit=lambda kind, data: self.events.emit(kind, data))
+        self.permits.control_why = self.control_watch.why
         #: P3-I3:「仲裁 + 下发」与「撤销后叫停」排在同一把锁上 —— 已过仲裁、在途的那条命令落地之后
         #: 才发停车,停车永远是最后一条;锁住的这段里新命令照样过仲裁(撤销后一律拒)
         self._motion_lock: asyncio.Lock | None = None
@@ -3772,6 +3778,7 @@ class AgentRuntime:
             # Phase 3:运动许可每拍续签(条件不满足就撤回);导航这一拍发的速度按它仲裁
             await self._stop_confirm()
             self._verify_tick()
+            await self._watch_control()
             self.permits.tick(bool(getattr(self.parts.nav, "odom_ok", True)))
             await self.parts.step(dt_s)          # 两个桥:导航状态机 + 设备事件
             await self._enforce_head()
@@ -3914,6 +3921,20 @@ class AgentRuntime:
             (log.warning if n else log.info)("无法加密、扣着不传的证据:%d 个 %s", n, why)
             self._unsealed_told = n
         return n
+
+    async def _watch_control(self) -> None:
+        """Phase 6 控制权管理:每拍读 HAL 控制权;读不到按「未知」(= 没有)处理。"""
+        try:
+            st = await self.hal.control_status()
+        except HalUnsupported:
+            self.control_watch.update(None, "这台机器的 HAL 不报控制权")
+            return
+        except Exception as exc:  # noqa: BLE001 - 读不到一律按「未知」= 没有控制权(fail-closed)
+            self.control_watch.update(None, f"读控制权失败:{type(exc).__name__}: {exc}")
+            return
+        held = getattr(st, "held", None)
+        self.control_watch.update(held if isinstance(held, bool) else None,
+                            str(getattr(st, "detail", "") or ""))
 
     async def _watch_faults(self) -> None:
         """HAL 故障集合变了就发一条 ``robot_fault``(W00c5a)。狗只报事实:哪条算跌倒、算不算

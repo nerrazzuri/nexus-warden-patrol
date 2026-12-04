@@ -555,20 +555,19 @@ async def test_被挡住先等不立刻判这个点失败(make_engine, nav, cloc
     await engine.aclose()
 
 
-async def test_控制权被拿走会暂停(make_engine, nav, device):
-    """上装抢走控制权是可以人工夺回的(清单 #46/#47),不必直接判整趟失败。"""
+async def test_控制权被拿走_这一趟中止(make_engine, nav, device):
+    """Phase 6 控制权管理(用户 12-04):丢了控制权撤许可;站点没有「接着走」的命令,拿回控制权后
+    也不自己接着走 —— 这一趟中止,确认现场后重新派。(旧行为是 PAUSE 裁决不执行、状态留在 RUNNING,
+    控制权回来就接着走,等于自动恢复运动。)"""
     nav.on_goto = NEVER
     engine = make_engine()
     await engine.start(make_mission(), home=_HOME)
     await until(lambda: nav.goto_calls)
     device.emit(ControlLostEvent("上装接管"))
-    await asyncio.sleep(0.05)
-    assert engine.state is RunState.RUNNING, "PAUSE 裁决不由规则表自己动手"
+    assert await engine.wait_done(timeout_s=5.0) is RunState.ABORTED
     ruled = [e for e in read_events(engine.archive.path)
              if e["kind"] == "ruling" and e["decision"] == "pause"]
     assert ruled and "控制权" in ruled[0]["reason"]
-    await engine.abort("收工")
-    await engine.wait_done(timeout_s=5.0)
     await engine.aclose()
 
 
