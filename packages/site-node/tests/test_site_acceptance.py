@@ -157,6 +157,11 @@ def _task_event(ctx, tok, task_id, kind):
     return any(e["kind"] == kind and e["data"].get("task_id") == task_id for e in v["events"])
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "定位实施 Phase 3 起(T22):生产运动许可在误差界、安全余量标定之前签不出,真代理进程(仿真)"
+    "起飞前检查拒绝(「定位误差界是 provisional(未标定)」)—— 预期行为,不用生产配置或测试替身绕过。"
+    "以前在开发 venv 里通过,是子进程跑了主检出的代码(没有许可这一关);按 CI 装包才测出来。"
+    "Phase 6 标定接进生产之后解除(docs/定位实施计划.md)"))
 def test_W00c1_端到端(现场):
     ctx = 现场
     # 5. 未登录 401
