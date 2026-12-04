@@ -250,11 +250,17 @@ def agent_view(msgs: Sequence[tuple[float, Any]], *,
     在这里给了位置(跟现场一样,代理有锚可核;带里程时不给的话整段都「请重新设位置」)。
     ``verify``:Phase 4 人给的位置只当先验,提交前要独立核对 —— 离线回放没有点云,**不给就按
     :func:`assume_verified`(核对未模拟、按核过算)**,看的是核对之外的那些规矩;要模拟核对传一个
-    ``(位姿) -> (核过没有, 说明)``。"""
+    ``(位姿) -> (核过没有, 说明)``。
+    没给 ``odom`` 时绝对锚 / 降级预算**未模拟**(Phase 6 起没有里程的代理一律不信,回放这一路就没法看
+    别的规矩了):代理按 ``budget=False`` 起,报告里要写明(:data:`BUDGET_NOT_SIMULATED`)。"""
     from nexwar_agent.bridge_localizer import BridgeLocalizer
 
     return asyncio.run(_agent_view(BridgeLocalizer, msgs, odom, init,
                                    verify if verify is not None else assume_verified))
+
+
+#: 回放没给里程时报告里的说明。
+BUDGET_NOT_SIMULATED = "回放没给里程:绝对锚 / 降级预算未模拟(真代理没有里程一律不信)"
 
 
 def assume_verified(pose: tuple[float, float, float]) -> tuple[bool, str]:
@@ -268,7 +274,8 @@ async def _agent_view(cls: Any, msgs: Sequence[tuple[float, Any]],
                       verify: Any = None) -> View:
     clock = _Clock()
     clock.t = msgs[0][0] if msgs else 0.0
-    agent = cls(monotonic=clock, odometry=bool(odom), verify=verify)
+    # 离线回放没给里程:预算未模拟(见 agent_view);生产代码里只有这一处关预算(测试守着)
+    agent = cls(monotonic=clock, odometry=bool(odom), verify=verify, budget=bool(odom))
 
     class _Link:
         async def request(self, make: Any, timeout_s: float) -> Reply:

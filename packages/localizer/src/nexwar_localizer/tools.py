@@ -428,8 +428,12 @@ def _replay(a: argparse.Namespace) -> int:
     ref = replay.read_tum(a.reference) if a.reference else ()
     m = replay.metrics(frames, msgs, view, frames_cfg, reference=ref,
                        reference_same_frame=not a.reference_other_frame)
+    if not odom:
+        m["notes"] = [*m.get("notes", []), replay.BUDGET_NOT_SIMULATED]
     replay.write(a.out, a.bag.name, m)
     print(replay.report_md(a.bag.name, m))
+    if not odom:
+        print(f"\n> {replay.BUDGET_NOT_SIMULATED}")
     return 0
 
 

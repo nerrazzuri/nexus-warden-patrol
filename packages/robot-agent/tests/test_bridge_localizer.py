@@ -1712,3 +1712,19 @@ async def test_P5_I4_丢定位后里程接不上的自动重置_不当证据(mon
     await loc._reset_now(M, "测试:丢了")
     r = [m for m in link.sent if isinstance(m, Relocalize)][-1]
     assert not r.human and loc._need_verify, "最后可信位置推不过来:只是先验"
+
+
+def test_生产代码里只有离线回放关预算():
+    """``budget=False`` 只给分层单测;生产代码里唯一的例外是离线回放没给里程那一路
+    (报告写明未模拟)。"""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[3]
+    hits = []
+    for f in (root / "packages").glob("*/src/**/*.py"):
+        t = f.read_text(encoding="utf-8")
+        for m in re.finditer(r"[(,]\s*(budget=(?!True\b)[^,)\s`]+)", t):
+            if f.name == "bridge_localizer.py":
+                continue
+            hits.append((f.name, m.group(1)))
+    assert hits == [("replay.py", "budget=bool(odom")], hits
