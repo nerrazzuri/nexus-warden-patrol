@@ -74,6 +74,108 @@
    }
   },
   {
+   "id": "B02-S",
+   "kind": "chain",
+   "required": true,
+   "title": "B02 固定 Super-LIO 输出(稳在 (-2.0, -4.9)(离 A 约 1.4 m,朝向差约 27°)):只比我们的代码",
+   "tests": [
+    "H2",
+    "T13"
+   ],
+   "expect": "行为锁定(无真值):没有有效位姿不被信;事件后被信占比保持 0。结果变了要人看是变好还是变坏,不自动算对错",
+   "params": {
+    "bag": "2026-12-03/slices/b02-151149",
+    "prior": "2026-12-03/field-diag/maps/20261203-1-dn1",
+    "init": [
+     -1.0,
+     -0.91,
+     0.14
+    ],
+    "odom_tum": "2026-12-03/slices/b02-151149.mc_odom.tum",
+    "superlio_root": "/home/liang/superlio_ws",
+    "superlio_config": "/home/liang/nexwar-bags/2026-12-03/slices/superlio-build39-7ef68c0e.yaml",
+    "purpose": "regression",
+    "site": "sime-darby",
+    "session": "2026-12-03",
+    "odom_mode": null,
+    "odom_invalid": null,
+    "superlio_config_sha256": null,
+    "superlio_nodes_sha256": null,
+    "layer": "B-core",
+    "bag_sha256": "76bc967f62a4503b688026af2d79fa8070cc12c3ed23a657a423b18a0a32ca74",
+    "bag_source": "nav-20261203-145355(88G 原包,sha256 见 2026-12-03/sha256-88g-*.txt)接收时刻 15:11:49–15:13:15 切片,tools/bag_slice.py",
+    "prior_sha256": "d06d5aafd6d029ed8ba934c812ee3503398fd0d2f717c35153608da932f465a5",
+    "init_source": "站点命令 cmd-7e2b5c3ac430(15:11:49 relocalize 人给位置,accepted,地图 20261203-1-dn1;15:12:18 cmd-e63a25a9c082 同一位置再给一次)",
+    "odom_tum_sha256": "528cd85613b98dd878c8574ae2df816bc03748b5aa9bf00502096f7021935325",
+    "odom_source": "/odom/mc_odom 消息头时刻(厂家板的钟,跟雷达消息头同一个钟;比接收时刻慢 19880142.9 s),从切片导出(tools/bag_slice.py --odom-tum)",
+    "superlio_note": "开发机 x86 编译 + build 39 随版本参数(git show 7ef68c0e:deploy/superlio/nexwar.yaml,跟 HEAD 相同);现场是 Orin 上 f89f48d,relocation_node sha256 e20b79de…,/etc/nexwar/superlio.yaml 有没有、内容未核 → 近似复现",
+    "superlio_output": "2026-12-03/slices/b02-151149-lio-S",
+    "superlio_output_sha256": "ed42bb689f1657cf6c0db68f226250f18688117459ee6f4e91b39883457fe95a",
+    "superlio_output_source": "12-05 修复传输后 A/B r3 A 第 1 遍 的 Super-LIO 输出(runs/loc-ab/20261205-b02-r3-fixed);Super-LIO 不再跑,两版吃同一份",
+    "expect": {
+     "trusted_without_valid_pose": [
+      "<=",
+      0
+     ],
+     "trusted_time_share_after_event": [
+      "<=",
+      0.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "B02-D",
+   "kind": "chain",
+   "required": true,
+   "title": "B02 固定 Super-LIO 输出(发散到几千米外):只比我们的代码",
+   "tests": [
+    "H2",
+    "T13"
+   ],
+   "expect": "行为锁定(无真值):没有有效位姿不被信;事件后被信占比保持 0。结果变了要人看是变好还是变坏,不自动算对错",
+   "params": {
+    "bag": "2026-12-03/slices/b02-151149",
+    "prior": "2026-12-03/field-diag/maps/20261203-1-dn1",
+    "init": [
+     -1.0,
+     -0.91,
+     0.14
+    ],
+    "odom_tum": "2026-12-03/slices/b02-151149.mc_odom.tum",
+    "superlio_root": "/home/liang/superlio_ws",
+    "superlio_config": "/home/liang/nexwar-bags/2026-12-03/slices/superlio-build39-7ef68c0e.yaml",
+    "purpose": "regression",
+    "site": "sime-darby",
+    "session": "2026-12-03",
+    "odom_mode": null,
+    "odom_invalid": null,
+    "superlio_config_sha256": null,
+    "superlio_nodes_sha256": null,
+    "layer": "B-core",
+    "bag_sha256": "76bc967f62a4503b688026af2d79fa8070cc12c3ed23a657a423b18a0a32ca74",
+    "bag_source": "nav-20261203-145355(88G 原包,sha256 见 2026-12-03/sha256-88g-*.txt)接收时刻 15:11:49–15:13:15 切片,tools/bag_slice.py",
+    "prior_sha256": "d06d5aafd6d029ed8ba934c812ee3503398fd0d2f717c35153608da932f465a5",
+    "init_source": "站点命令 cmd-7e2b5c3ac430(15:11:49 relocalize 人给位置,accepted,地图 20261203-1-dn1;15:12:18 cmd-e63a25a9c082 同一位置再给一次)",
+    "odom_tum_sha256": "528cd85613b98dd878c8574ae2df816bc03748b5aa9bf00502096f7021935325",
+    "odom_source": "/odom/mc_odom 消息头时刻(厂家板的钟,跟雷达消息头同一个钟;比接收时刻慢 19880142.9 s),从切片导出(tools/bag_slice.py --odom-tum)",
+    "superlio_note": "开发机 x86 编译 + build 39 随版本参数(git show 7ef68c0e:deploy/superlio/nexwar.yaml,跟 HEAD 相同);现场是 Orin 上 f89f48d,relocation_node sha256 e20b79de…,/etc/nexwar/superlio.yaml 有没有、内容未核 → 近似复现",
+    "superlio_output": "2026-12-03/slices/b02-151149-lio-D",
+    "superlio_output_sha256": "f97a70baa97286d8a4f79a955e70cbd605a407259c3f63d62e8ca4a5e6e9742b",
+    "superlio_output_source": "12-05 修复传输后 A/B r3 B 第 1 遍 的 Super-LIO 输出(runs/loc-ab/20261205-b02-r3-fixed);Super-LIO 不再跑,两版吃同一份",
+    "expect": {
+     "trusted_without_valid_pose": [
+      "<=",
+      0
+     ],
+     "trusted_time_share_after_event": [
+      "<=",
+      0.0
+     ]
+    }
+   }
+  },
+  {
    "id": "B03",
    "kind": "chain",
    "required": true,

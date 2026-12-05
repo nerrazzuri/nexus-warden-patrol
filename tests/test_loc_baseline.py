@@ -270,3 +270,27 @@ def test_用户1205_同一份SuperLIO输出_哈希跟着走(tmp_path):
     assert B._dir_sha256(d) == h
     (d / "lio_bag_0.db3").write_bytes(b"abd")
     assert B._dir_sha256(d) != h
+
+
+def test_用户1205_固定的SuperLIO输出进长期回归_按清单哈希核(tmp_path):
+    store, work = tmp_path / "store", tmp_path / "w"
+    (store / "o").mkdir(parents=True)
+    (store / "o" / "x_0.db3").write_bytes(b"lio")
+    work.mkdir()
+    assert B._fixed_output({}, store, work) == (None, "")
+    p = {"superlio_output": "o", "superlio_output_sha256": B._sha256(store / "o")}
+    src, why = B._fixed_output(p, store, work)
+    assert why == "" and src == store / "o" and (work / "lio_bag" / "x_0.db3").exists()
+    p["superlio_output_sha256"] = "0" * 64
+    assert B._fixed_output(p, store, tmp_path / "w2")[1].startswith("INVALID:")
+
+
+def test_用户1205_清单里固定输出的用例_都登记了哈希和来源():
+    cases = json.loads((Path(B.__file__).with_name("loc_baseline_cases.json")).read_text())
+    cases = cases["cases"] if isinstance(cases, dict) else cases
+    fixed = [c for c in cases if c["params"].get("superlio_output")]
+    assert {c["id"] for c in fixed} >= {"B02-S", "B02-D"}
+    for c in fixed:
+        assert len(c["params"]["superlio_output_sha256"]) == 64
+        assert c["params"]["superlio_output_source"]
+        assert c["params"]["expect"]["trusted_without_valid_pose"] == ["<=", 0]

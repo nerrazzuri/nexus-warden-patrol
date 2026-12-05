@@ -615,6 +615,18 @@ def _dir_sha256(d: Path) -> str:
     return h.hexdigest()
 
 
+def _fixed_output(p: dict[str, Any], store: Path, work: Path) -> tuple[Path | None, str]:
+    """清单登记了固定的 Super-LIO 输出(``superlio_output`` + 哈希)就拷进 ``work`` 用它(用户 12-05:
+    同一份后端输出的 A/B 进长期回归);没登记回 (None, "")。"""
+    if not p.get("superlio_output"):
+        return None, ""
+    src, why = _data(p, store, "superlio_output")
+    if why or src is None:
+        return None, why
+    shutil.copytree(src, work / "lio_bag")
+    return src, ""
+
+
 def run_chain(c: Case, store: Path, work: Path) -> Outcome:
     """实验 B:真实录包走 Super-LIO → 定位核心 → 代理。只回放被测的这几层,覆盖范围写进结果。"""
     p = c.params
@@ -674,7 +686,11 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
             "--out", str(work),
             "--superlio-root", str(root), "--superlio-config", str(cfg),
             "--lidar-topic", p.get("lidar_topic", "/front_lidar")]
-    lio_from = _lio_from(c.id, work)
+    lio_from, why = _fixed_output(p, store, work)
+    if why:
+        return Outcome(c.id, why.split(":")[0], None, {}, why.split(":", 1)[1])
+    if lio_from is None:
+        lio_from = _lio_from(c.id, work)
     if lio_from is not None:
         argv.append("--reuse")
         notes.append(f"Super-LIO 输出复用 {lio_from}(A/B 只比代码:两版吃同一份输出)")
