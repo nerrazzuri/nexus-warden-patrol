@@ -2,7 +2,8 @@
 """R-SF-01 per-scenario matrix: for each SF scenario x variant, judge classes over the seeds.
 
 Usage: summarize_sf.py LABEL=cl.json [...] [--only s1,s2,...] [--md OUT]
-Cell: "S/n" successes, then flags: C=crash class, Km=contact while moving, Ks=hit while standing, G=false give-up,
+Cell: "S/n" successes, then flags: C=crash with geometric contact, Q=sim crash flag without geometric contact
+(0.05 m raster, see summarize_metrics), Km=contact while moving, Ks=hit while standing, G=false give-up,
 T=timeout/takeover, d=sent-danger ticks (sum); t=median success time (s). Counterexample list: every run whose judge
 class is crash or that has any contact, with scenario/seed/min clearance -- these are reported, not tuned away.
 """
@@ -20,8 +21,11 @@ def cell(rs):
     cls = [m["class"] for m in M]
     s = sum(c == "success" for c in cls)
     f = []
-    if cls.count("crash"):
-        f.append(f"C{cls.count('crash')}")
+    q = sum(c == "crash" and not m.get("contact_ticks") for c, m in zip(cls, M))   # sim raster flag, no geometric contact
+    if cls.count("crash") - q:
+        f.append(f"C{cls.count('crash') - q}")
+    if q:
+        f.append(f"Q{q}")
     km = sum(m.get("contact_moving", 0) for m in M)
     ks = sum(m.get("contact_stationary", 0) for m in M)
     if km:
