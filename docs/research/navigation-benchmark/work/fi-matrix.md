@@ -21,7 +21,7 @@
 | F5 | 墙钟回拨 / 跳变 | 只用单调钟，不受影响 | 同期望（单元） | — | 测试 `test_T17_只用单调钟_墙上时间回拨不影响`、`test_supervision::test_狗的墙钟不准_…` | PASS（单元）；系统级（NTP 一次跳 56 年）**无** |
 | F6 | 与旁路断链 / 半开链路 | 引擎暂停；重连后**不**恢复旧任务（12-05 决定） | 重连后只试一次拿控制权；不恢复任务 | 停 / 当拍 / 是（等人工） | 测试 `test_engine_goto::test_断线不安全时引擎暂停_重连继续`、`test_runtime::test_用户1205_…`；site 两条新反例（`ci/site-test-isolation` 分支） | PASS |
 | F7 | 控制权被厂家 App 抢走 | 撤销许可、不抢回、不恢复任务 | 同期望 | 停 / 当拍 / 是 | 测试 `test_loc_stats::test_端到端_…控制权丢了…`、`tests/sim/test_agent_vel.py` | PASS |
-| F8 | **SDK 致命故障**（例如左前腿过流、机身跌倒） | 规则表 `FaultEvent(fatal)` → ABORT | **不中止**。故障后机器人又动了 5.4 s、0.73 m（路线走完了），任务记 `done`。只上报 `robot_fault` 事件 | **不停 / — / 否** | **研究-FI** `research/navbench/fi/test_fi_sdk_fatal.py`，台账 `E-B09-FI-01-sdkfatal`，输出 `runs/navigation-benchmark/fi/run1/` | **FAIL（相对规范）** → SF4 升级为「复现-合成」 |
+| F8 | **SDK 致命故障**（例如左前腿过流、机身跌倒） | 规则表 `FaultEvent(fatal)` → ABORT | **不中止**。故障后机器人又动了 5.4 s、0.73 m（路线走完了），任务记 `done`。只上报 `robot_fault` 事件 | **不停 / — / 否** | **研究-FI** `research/navbench/fi/test_fi_sdk_fatal.py`，台账 `E-B09-FI-01-sdkfatal`，输出 `runs/navigation-benchmark/fi/run1/` | **FAIL（基线，相对规范）**。修复分支 `safety/sf4-fatal-fault`：0.2 s 停、任务 `failed`（run3，见 `sf4-fix-proposal.md`）。余项：故障一直挂着时再派任务照样出发（strict xfail） |
 | F9 | 旁路进程被 SIGTERM / SIGINT | 至少零速 | 不发零速，直接退出（SF3） | 取决于 SDK 断流超时（未测） | 代码 `patrol_agent.cpp:1112` | **无**运行证据（需 L3） |
 | F10 | 代理进程被杀 / 崩溃 | 仿真狗按速度命令 TTL 停 | 仿真里按 TTL 停 | 停 / TTL / — | 审计记录（仿真 TTL），没有专门的测试 | 部分 |
 | F11 | Nav2 进程被杀 | 转接断开 → 不新鲜 → 零速 | 没有测试 | ？ | **无** | NOT_RUN |
@@ -34,9 +34,8 @@
 
 1. **F8（SDK 致命故障）是这一批里唯一新确认的安全缺陷**，属于 SF4。
    - 设计 W00c5a 规定「狗只报事实、站点判定」，但站点只按文字认「跌倒」，而且实测**连跌倒也没有中止任务**（任务记 `done`）。
-   - 建议走 P0 独立修复：
-     - 代理侧，致命故障当拍零速并撤销许可（与规则表一致）；
-     - 站点侧，按故障码分级，不只靠文字匹配。
+   - 已走 P0 独立修复通道：代理侧设备桥发 `FaultEvent`，引擎按已有规则中止（`sf4-fix-proposal.md`，未合并）。
+   - 站点侧按故障码分级、起飞前查故障，是否要做待用户决定。
    - 致命故障如何分级（level ≥ 2 是假设）需要厂家确认。
 2. 杀进程类（F9–F11）和事件循环卡顿（F12）目前没有任何运行证据。
    - F11、F12 可以离线做：在 E-B05 的 Nav2 闭环台子上，运行中杀 Nav2，或给代理事件循环注入阻塞。列为下一批。

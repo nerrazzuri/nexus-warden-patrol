@@ -1,5 +1,7 @@
 # 03 测试矩阵
 
+> **12-05 下午补注：回放丢帧缺陷。** PLAZA2、HALL-OUT、MALL3 三张图是在有丢帧缺陷的离线回放下建的（定位 Agent 通知）。本文中这三张图上的 B02、B04 结果一律视为「**待复核基线**」，不推翻，等新图重跑。影响清单见 `work/map-replay-defect-impact.md`。
+
 > 每条实验有唯一编号。每次运行在 `04-experiment-ledger.jsonl` 里有一条或多条记录（run_id = 编号 + 时间戳）。
 > 层：L1 离线真实数据、L2 真实地图仿真、L3 真机专项、L4 真实场地任务、CI-1/2/3、OA = 离线分析（无闭环）。
 > 「硬」= 安全硬门：出现即 FAIL，不参与加权。
@@ -25,19 +27,28 @@
 | CI1-{contract,agent,site,core} | B07–B10 | CI-1 | — | 仓库 | 研究起点的 CI-1 原样能否全绿；W00c1 xfail 是否生效 | HEAD `61adc848` | 退出码；junit 计数 | contract / agent / core **PASS**；site **FAIL**（94 个；原始记录保留）。受控对照（只换磁盘采样）：注入 50% → 92 过，注入 95% → 94 挂；另 2 个是按 12-05 决定过时的控制权测试。修复在分支 `ci/site-test-isolation`（见 `work/ci1-classification.md`） |
 | **E-B02-AMB-01** | B02 | OA | A/C | SD1203-B02（静止 86 s） | 12-03 起点到底有几个可区分的候选；A、B 是否最优 | 独立多带 BEV 相关 + small_gicp；对比 A、B、人给初值、现场全图搜索结果 | inlier@0.2、歧义比、Hessian 条件数；无真值 → 只报可区分性 | **DONE**（结论见 `05`） |
 | E-B02-INIT-01 | B02 | L1 | A/C | SD1203-B02、1120-PATROL3 | 人给初值扰动（xy ±3 m、yaw 全周 15° 步长、z ±0.3 m）下，生产 Super-LIO 重定位 + 先验核对的错误接受次数 | 生产链；候选：MOLA reloc 3.4+（聚类 + 拉开门）、自研 small_gicp 多假设核对 | 以 AMB 的一致解为**参照**（非真值），报「接受了远离参照 > 0.5 m 的解」事件数 | NOT_RUN（Super-LIO 回放与另一 Agent 抢 CPU，排在它后面） |
+| E-B02-RELOC-01 | B02 | L1（离线） | A/C | 地图虚拟扫描（5 张图）+ 静止录包片段 | R01–R06 全航向重定位对比 | 生产链 / 全 360° / 粗到细 / SC++ / KISS-Matcher / 多候选 + 3D 校验 | Top-K 召回、FAR / FRR、歧义比、耗时；小样本报 k/n + Wilson 区间 | NOT_RUN（方案见 `work/reloc-r01-r06-protocol.md`；等 CPU 空出、与定位 Agent 核对 R01） |
 | E-B02-DIST-01 | B02/B03 | OA | 全部 | 6 张真实地图 | 地图辨识度：哪些位置在 ±1 m / ±30° 外存在高分替身 | 自相关歧义图（同一 BEV 相关器） | 报歧义区面积比例；与 12-03 失败位置是否重合 | **DONE**（5 张图；MALL3 61.5% 有远处替身） |
 | E-B02-SEP-01 | B02 | L1 | A/C | 12-07 CAL 组（标记点 P1–P4） | 3D / 2D 质量分能否分开正确 / 错误位姿 | 生产分数；候选：inlier@τ、中值距离、退化度 | 正误样本 ROC；分不开 → 换指标，不调门槛 | NOT_RUN（等数据） |
 | E-B02-TRK-01 | B02 | L1 | C | 1120-PATROL3、1105-PLAZA | 跟踪候选之间的**相互不一致**区段（不当真值） | Super-LIO；MOLA-LO 3.x；KISS-ICP 1.3（里程基线） | 两两 APE 差的分布；不一致段落给人工核查 | NOT_RUN |
 | E-B01-BAND-01 | B01/B08 | L1 | A/C | 1105-AVOID*、1120-NARROW | 盲带策略 legacy / strict / sealed 在真实录包上的决策差异 | 生产 `ObstacleGuard` 三策略离线回放 | 每公里「策略分歧」次数、strict 多停的次数和时长 | **DONE**（约 130 s/km；sealed ≈ strict） |
 | E-B01-BAND-02 / 03 | B01/B08 | L1 | A/C | 同上（用 BAND-01 缓存的栅格，只跑守卫） | SF9 修复候选的代价 | 生产三策略 + 研究候选（站后转身按 strict / 所有转身按 strict）；BAND-03 用修复分支代码 | 多停 s/km；与完整回放逐拍一致率 ≥ 98.6% | **DONE**：strict +130、所有转身 +78、**修复分支 +36.5** s/km |
+| E-B01-BAND-04 / 05 | B01/B08 | L1（离线） | A/C | 同上（缓存栅格） | sealed 站着时破封的原因；封存类候选（去抖）在出发时刻的有效率和对闯入的检出 | 生产 `_seal_changed` + 研究去抖变体 | 出发时封存有效 k/38；合成闯入检出 k/384 | **DONE**：生产 0/38；去抖 0/38；忽略边缘 4/38 但漏 6/384（否决）。见 `work/blind-band-4th.md` |
 | E-B08-SF9-01 | B08 | L2（合成，生产代码） | A/C | 真实可见区域（BAND-01 三份） | 起步转身时的四层安全链能否拦住 | 生产守卫三策略 + `_turn_hits_map` + `route_check` | 物理机身碰撞（硬） | **DONE**：legacy 下未建图侧面物体全撞；见 `work/sf-list.md` |
 | E-B01-GND-01 | B01 | L1 | A/C/D | 1105-AVOIDP1（草坪边误报）、1120-NARROW | 地面分割误报 / 漏报 | 生产单平面 RANSAC；Patchwork++（BSD-2）；GSeg3D（BSD-3） | 人工标注小样本：平地误挡率、10–40 cm 物体漏检率 | NOT_RUN |
 | **E-B04-PLAN-01** | B04 | L2（单次规划，无闭环） | A/C | 6 张真实地图（SD1203、MALL3、OFFICE3、HALL-OUT、HALL-IN、PLAZA2） | 生产规划 + 路线检查对「该过 / 该拒」目标的判断；候选规划器 | 生产 Smac Lattice；Lattice 禁倒车；Smac Hybrid（Reeds-Shepp）；Smac 2D；NavFn A*；Theta* | 该过成功率；该拒误收（硬）；不安全接受（硬）；未查即发；倒车距离；规划时间 | **DONE**：6 个变体硬门 0 违规；生产版 284/288 该过被接受，64% 带倒车 |
-| E-B05-CL-01 | B05/B08 | L2 | A/C/E | 仓库 `tools/navbench.py` 的 15 个场景 + 研究补充 8 个（起步侧面有人、两侧箱子、L 形拐角、迎面来人、封路改道、U 形、窄巷倒出） | 闭环局部规划与避障：每种盲带策略下的碰撞、完成率、停车 | 生产 Nav2（MPPI→RPP）+ 生产代理桥 / 守卫；盲带 legacy / strict / sealed / legacy+SF9 修复 | 碰撞（硬）、完成率、用时、停车次数 | **RUNNING**（23 × 3 × 4；见 `05`） |
+| E-B04-EXTRA | B04 | 离线再分析 | — | B04 已有结果 | 路径形状指标；无路原因（已证明不可达 / 没找到 / 超时）；oracle 与 route_check 口径 | 6 个规划器 | 见 `work/b04-extra.md` | **DONE**：生产 lattice 无路 193 次中 143 次超 3 s（代理记超时）；144/144 不可达目标会按「未查」派给 Nav2 |
+| E-B05-CL-01 | B05/B08 | L2 | A/C/E | 仓库 `tools/navbench.py` 的 15 个场景 + 研究补充 8 个（起步侧面有人、两侧箱子、L 形拐角、迎面来人、封路改道、U 形、窄巷倒出） | 闭环局部规划与避障：每种盲带策略下的碰撞、完成率、停车 | 生产 Nav2（MPPI→RPP）+ 生产代理桥 / 守卫；盲带 legacy / strict / sealed / legacy+SF9 修复 | 碰撞（硬）、完成率、用时、停车次数 | **PROVISIONAL**：legacy、strict 完成（负载无记录）；sealed 在高负载下完成；sf9fix 变体 13:56 停掉。全部要在低负载下重跑后才进排名 |
 | E-B06-PROF-01 | B06 | OA | — | 代码 | 能力参数在各模块的取值一致性（约 13 处） | — | 列出冲突对 | 审计已做（`work/audit-B01-B06.md` §3.2），待整理成表 |
 | E-B07-REC-01 | B07 | L2 | A | 真实地图死胡同 / 窄道 | 恢复梯子在原因不同的卡住场景下的选择与次数上限 | 生产 `Nav2NavBackend` + 仿真 HAL | 是否超过「同动作 3 次」；是否按原因换策略 | NOT_RUN |
 | E-B08-STOP-01 | B08 | OA | — | 代码参数 + 真机记录 | 占位刹车参数下，1.0 m/s 的停车包络与实测 0.31 m/s 外推的差距 | 解析计算 | 报差距；**不改阈值** | **DONE** |
 | E-B09-FI-01 | B09/B08 | CI-1 + 仿真 HAL | — | 合成 | 故障注入矩阵：断流、旧时间戳、钟跳、杀进程、SDK 致命故障、控制权被抢 | 现有测试 + 补缺 | 每格：是否停、多久停、是否锁存 | **第一版 DONE**（`work/fi-matrix.md`）：15 格中 11 格有测试且通过；**F8 SDK 致命故障端到端不中止（FAIL）**；杀 Nav2、事件循环卡顿 NOT_RUN |
+| E-B01-SEG-01 (v3) | B01 | L1 | A/C/D | 1105-AVOIDP1、1105-PEOPLE、1120-NARROW；另用 HALL-IN 的 frames 重跑 AVOIDP1，做外参敏感性对照 | 地面分割 / 障碍分类：生产、Patchwork++ 1.4.1（原版）、局部最低点（**代理**） | 生产 | 构造真值（射线一致插入）；只统计新出现的占用格；「干净摆放」子集 | 运行中（v1 INVALID，v2 有混淆） |
+| E-B06-ELEV-01 | B06/B01 | L1 | A/C | 1120-PATROL3（160 m）、1105-ROUTE2（81 m），用现场 LIO 实时位姿 | elevation_mapping_cupy（上游 GPU 原版）对比生产逐帧分类 | 生产 | 构造真值：路线上世界坐标固定的物体 | **完成**（`work/stage3-round1-results.md`） |
+| E-B02-RELOC-01 (v2) | B02 | L1（离线） | A/C | 5 张图的虚拟扫描，查询位置不在网格上 | R01–R06（含原版 Scan Context、KISS-Matcher） | R01 | 按构造已知 | **DONE**：R06 多候选 + 统一校验 38–40/40；τ ≥ 0.8 无误接受（0/40 的 95% 上界约 8.8%）；虚拟扫描，乐观上界；3 张图待复核基线 |
+| E-B05-CTRL-01 | B05 | L2 | A/C/E | navbench 25 个场景 | 生产 / MPPI / RPP / DWB / RotationShim + RPP / Graceful；带守卫和不带守卫两组 | 生产 | 闭环（构造世界） | 待跑（低负载）；生产对照要把自研 `planned` 导航和 Nav2 MPPI→RPP 分开列 |
+| E-B08-CM-01 | B08 | L2 | A/C/E | 同上 | Nav2 Collision Monitor，加或不加代理守卫 | 生产守卫 | 同上 | **PROVISIONAL**：guard 在高负载下完成，noguard 13:56 停掉；低负载重跑 |
+| E-B07-REC-01（改版） | B07 | L2 | A | 10 个需要脱困的场景 | 代理恢复链消融（在内存里改常量） | 生产 | 同上 | 待跑 |
 | E-B10-EVD-01 | B10 | OA | — | 合成目录（无真实口令） | 证据工具脱敏、缺失检测、大文件 | `tools/nexwar_evidence.py` | 复现 R3/R4；内存峰值 | NOT_RUN |
 | E-B11-MISSION-01 | B11 | L2 | A/C | 真实地图 + 示例巡逻任务 | 站点 → 代理（仿真 HAL）→ Nav2 → 运动学仿真整趟 | build 39 配置 | 完成率、接管、碰撞（硬）、与合成 1000 例口径对照 | NOT_RUN（依赖 E-B05 仿真器） |
 

@@ -1,5 +1,7 @@
 # 05 结果与差距报告（截至 2026-12-05 10:40）
 
+> **12-05 下午补注：回放丢帧缺陷。** PLAZA2、HALL-OUT、MALL3 三张图是在有丢帧缺陷的离线回放下建的（定位 Agent 通知）。本文中这三张图上的 B02、B04 结果一律视为「**待复核基线**」，不推翻，等新图重跑。影响清单见 `work/map-replay-defect-impact.md`。
+
 > 每个数字都能在 `04-experiment-ledger.jsonl` 里找到 run_id，原始输出在 `runs/navigation-benchmark/`。
 > 代码版本：所有运行都在 `61adc848` 上，只加了研究文件；生产代码没改。
 > 状态词：PASS / FAIL / XFAIL / NOT_RUN / INVALID / NOT_APPLICABLE / DONE（分析类，无通过判据）。

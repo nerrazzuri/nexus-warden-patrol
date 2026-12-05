@@ -26,6 +26,15 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--extra", default=str(HERE / "scenarios_extra.json"))
     ap.add_argument("--json", required=True)
+    ap.add_argument("--params", default="", help="Nav2 params file instead of deploy/nav2/params.yaml (E-B05-CTRL)")
+    ap.add_argument("--overlay", default="", help="extra install prefix (extracted deb) sourced only for Nav2")
+    ap.add_argument("--set", action="append", default=[], metavar="MODULE:NAME=VALUE",
+                    help="research-only in-memory override of a module constant (E-B07 ablations), recorded in output")
+    ap.add_argument("--launch", default="", help="research launch file instead of deploy/nav2/nexwar_nav2.launch.py (E-B08-CM)")
+    ap.add_argument("--backend", choices=("nav2", "planned"), default="nav2",
+                    help="planned = Nexus Warden's own planned navigation (no Nav2); reviewed 12-05: list it separately")
+    ap.add_argument("--no-guard", action="store_true",
+                    help="research: agent guard always says ok (controller's own behaviour; NOT a safe config)")
     a = ap.parse_args()
     src = Path(a.src).resolve()
     for p in ("packages/robot-agent/tests", "packages/robot-agent/src", "packages/contract/src",
@@ -42,6 +51,24 @@ def main():
     bad = "[round(float(x), 3) for x in c[2:]]"
     good = "[round(float(x), 3) if isinstance(x, (int, float)) else x for x in c[2:]]"
     patches = {bad: good} if bad in code else {}
+    if a.params:
+        k = 'params = ROOT / "deploy" / "nav2" / "params.yaml"'
+        assert k in code
+        patches[k] = f'params = Path({str(Path(a.params).resolve())!r})'
+    if a.overlay:
+        k = 'src = "source /opt/ros/humble/setup.bash && exec "'
+        assert k in code
+        o = str(Path(a.overlay).resolve())
+        patches[k] = ('src = "source /opt/ros/humble/setup.bash && export AMENT_PREFIX_PATH=' + o +
+                      ':$AMENT_PREFIX_PATH LD_LIBRARY_PATH=' + o + '/lib:$LD_LIBRARY_PATH && exec "')
+    # per-run Nav2 log next to the result (two benches on different ROS domains must not share runs/navbench/nav2.log)
+    k = 'logs = ROOT / "runs" / "navbench"'
+    if k in code:
+        patches[k] = f'logs = Path({str((Path(a.json).resolve().parent / "nav2-logs"))!r})'
+    if a.launch:
+        k = 'f"ros2 launch {ROOT}/deploy/nav2/nexwar_nav2.launch.py "'
+        assert k in code
+        patches[k] = 'f"ros2 launch ' + str(Path(a.launch).resolve()) + ' "'
     for k, v in patches.items():
         code = code.replace(k, v)
     nb = types.ModuleType("navbench")
@@ -50,6 +77,23 @@ def main():
     exec(compile(code, str(nb_path), "exec"), nb.__dict__)
     import test_obstacle_avoid as toa
     import nexwar_agent.obstacles as obs
+
+    overrides = {}
+    for spec in a.set:
+        import ast
+        import importlib
+        modname, rest = spec.split(":", 1)
+        name, val = rest.split("=", 1)
+        mod = importlib.import_module(modname)
+        assert hasattr(mod, name), spec
+        overrides[spec] = {"was": repr(getattr(mod, name)), "now": val, "file": getattr(mod, "__file__", "")}
+        setattr(mod, name, ast.literal_eval(val))
+
+    if a.no_guard:
+        # perception guard removed (route_check and _turn_hits_map, both map-wall checks, stay):
+        # isolates what the Nav2 controller itself does with the obstacle layer. Research only.
+        from nexwar_agent.obstacles import ObstacleGuard, Verdict
+        ObstacleGuard.check = lambda self, *args, **kw: Verdict(True)
 
     orig_view = toa.ObstacleView
 
@@ -88,17 +132,19 @@ def main():
     only = {s for s in a.only.split(",") if s} or None
     t0 = time.time()
     try:
-        results = asyncio.run(nb.bench("nav2", a.n, only, a.seed))
+        results = asyncio.run(nb.bench(a.backend, a.n, only, a.seed))
     finally:
-        nb._nav2_down()
+        if a.backend == "nav2":
+            nb._nav2_down()
     rows = nb.summarize(results)
-    print(nb.table(rows, f"nav2 / band={a.policy} / src={src}"))
+    print(nb.table(rows, f"{a.backend} / band={a.policy} / src={src}"))
     from dataclasses import asdict
-    out = {"policy": a.policy, "src": str(src), "n": a.n, "seed": a.seed, "wall_s": round(time.time() - t0, 1),
+    out = {"backend": a.backend, "policy": a.policy, "src": str(src), "n": a.n, "seed": a.seed, "wall_s": round(time.time() - t0, 1),
            "modules": {"obstacles": obs.__file__, "navbench": nb.__file__,
-                       "nav2_nav": sys.modules["nexwar_agent.bridges.nav2_nav"].__file__},
+                       "nav2_nav": getattr(sys.modules.get("nexwar_agent.bridges.nav2_nav"), "__file__", None)},
            "has_depart_rule": hasattr(obs, "DEPART_STILL_S"),
            "navbench_research_patches": patches,
+           "params": a.params or "deploy/nav2/params.yaml", "overlay": a.overlay, "no_guard": a.no_guard, "overrides": overrides, "launch": a.launch or "deploy/nav2/nexwar_nav2.launch.py",
            "robot": nb.ROBOT, "rows": rows, "results": [asdict(r) for r in results]}
     Path(a.json).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str))
 
