@@ -21,8 +21,8 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-from conftest import find_mosquitto, free_port
 
+from conftest import find_mosquitto, free_port, no_mosquitto
 from nexwar_contract.messages import MapPose
 from nexwar_contract.paho_transport import PahoTransport
 from nexwar_contract.topics import Topics
@@ -75,7 +75,7 @@ class Proc:
 def 现场(tmp_path):
     exe = find_mosquitto()
     if exe is None:
-        pytest.skip("没有 mosquitto,跳过端到端验收")
+        no_mosquitto("没有 mosquitto,跳过端到端验收")
     home = tmp_path / "site"
     bport, aport = free_port(), free_port()
     r = site(home, "init", "--site-id", SITE, "--hostname", "localhost", "--hostname",

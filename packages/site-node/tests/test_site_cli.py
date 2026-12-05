@@ -6,8 +6,8 @@ import json
 import stat
 
 import pytest
-from conftest import free_port
 
+from conftest import free_port
 from nexwar_contract.registration import Registration
 from nexwar_site import main as site_main
 from nexwar_site.db import SiteDB
@@ -92,12 +92,11 @@ def test_只给局域网名字init_站点也连得上本机broker(tmp_path):
     import subprocess
     import time
 
-    from conftest import find_mosquitto
-
+    from conftest import find_mosquitto, no_mosquitto
     from nexwar_contract.paho_transport import PahoTransport
     exe = find_mosquitto()
     if exe is None:
-        pytest.skip("没有 mosquitto")
+        no_mosquitto("没有 mosquitto")
     home = tmp_path / "s"
     port = free_port()
     assert site_main.main(["--home", str(home), "init", "--site-id", "estate-1",

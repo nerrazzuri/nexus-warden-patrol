@@ -191,4 +191,7 @@ jobs:
             -e packages/adapter-d1max -e "packages/localizer[build]" -e packages/robot-agent \
             -e packages/site-node
       - name: 测(全量)
+        # SF8(开发阶段 4):这一层装了 mosquitto,真 broker 测试找不到它就判失败,不许静悄悄跳过
+        env:
+          NEXWAR_REQUIRE_MOSQUITTO: "1"
         run: python -m pytest -p no:cacheprovider --tb=short --durations=25
