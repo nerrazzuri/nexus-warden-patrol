@@ -1,0 +1,955 @@
+From 94df92189c338d5f4e1989c86c1ec97f6fcce049 Mon Sep 17 00:00:00 2001
+From: Liang <liang@liang-linux-22.04-lts>
+Date: Sat, 5 Dec 2026 12:50:05 +0800
+Subject: [PATCH 1/2] SF4: device bridge raises FaultEvent on a new fatal HAL
+ fault
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Research finding SF4 (docs/research/navigation-benchmark/work/sf-list.md on
+research/navigation-benchmark): the engine rule FaultEvent(fatal) -> ABORT
+existed, but the production device bridge never emitted FaultEvent; HAL
+faults only went to the site as robot_fault, which raises an alert and does
+not stop the task. End-to-end on the site bench (sim HAL), a fatal fault
+injected 1 s into a scheduled patrol left the robot moving another 5.4 s
+(0.73 m) and the task recorded done.
+
+HalDeviceBackend.step now reads hal.faults() each tick and emits one
+FaultEvent(fatal=True) when a fatal fault appears that was not there on the
+previous tick. Which faults are fatal is still the HAL's call (d1max: level
+>= 2, an assumption pending vendor confirmation). Non-fatal faults (incl.
+payload_*) still only go to the site; a read error skips the tick and is
+logged once. Same site-bench run with this change: stops within 0.2 s
+(0.03 m), task failed with "SDK 致命故障".
+
+Tests: test_sf4_fatal_fault.py (7 fail before, pass after; 2 scope tests;
+one strict xfail documents the remaining gap: a fatal fault that stays
+present does not stop a newly dispatched task, since preflight does not
+check faults). agent 2029 / core 2504 tests: 0 failures.
+
+Not merged, not deployed: needs user approval.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QVvDQ5saX28S7siBGJYSY6
+---
+ .../src/nexwar_agent/bridges/hal_device.py    |  32 +++-
+ .../robot-agent/tests/test_sf4_fatal_fault.py | 165 ++++++++++++++++++
+ 2 files changed, 195 insertions(+), 2 deletions(-)
+ create mode 100644 packages/robot-agent/tests/test_sf4_fatal_fault.py
+
+diff --git a/packages/robot-agent/src/nexwar_agent/bridges/hal_device.py b/packages/robot-agent/src/nexwar_agent/bridges/hal_device.py
+index 6ac5a474..6a8f1333 100644
+--- a/packages/robot-agent/src/nexwar_agent/bridges/hal_device.py
++++ b/packages/robot-agent/src/nexwar_agent/bridges/hal_device.py
+@@ -4,7 +4,9 @@
+ ``stand/lie/walk`` 是 SDK 级动作,桥不做;``halt`` = ``hal.stop()``。
+ 
+ ``step(dt)``:控制权由有变无 → ``ControlLostEvent``;电量跨过一个整数百分点或充电状态变了
+-→ ``BatteryEvent``(引擎的低电返航/中止靠它;跨整数格就发,所以 15%/20% 这类门槛一跨过就到)。
++→ ``BatteryEvent``(引擎的低电返航/中止靠它;跨整数格就发,所以 15%/20% 这类门槛一跨过就到);
++HAL 报的致命故障**新出现** → ``FaultEvent(fatal=True)``(SF4:引擎规则表 fatal → ABORT,原来
++没人发;哪条算致命由 HAL 定。故障报站点的 ``robot_fault`` 那一路在运行时里,不动)。
+ 不每拍发:引擎暂停期间每条事件都落一笔 ``paused_event``,每拍一条会把归档刷成流水账。
+ """
+ 
+@@ -20,6 +22,7 @@ from nexwar_patrol.backends.base import (
+     ControlLostEvent,
+     DeviceBackend,
+     DeviceBackendError,
++    FaultEvent,
+     Frame,
+     MediaError,
+     OverheatEvent,
+@@ -37,6 +40,10 @@ class HalDeviceBackend(DeviceBackend):
+         self._light_warned = self._gimbal_warned = False
+         self._connected = False
+         self._last_battery: tuple[int, bool] | None = None
++        #: SF4:上一拍看见的致命故障(码, 文字);新出现的才发 ``FaultEvent``
++        #: (故障帧是状态,厂商一直重推)。
++        self._fatal: frozenset[tuple[str, str]] = frozenset()
++        self._faults_error = ""
+         #: 上装主控板过热级别(W46):运行时接上 ``() -> (级别, 原因)``;变了发 :class:`OverheatEvent`。
+         self.overheat: Callable[[], tuple[str, str]] | None = None
+         self._last_heat: str | None = None
+@@ -110,7 +117,7 @@ class HalDeviceBackend(DeviceBackend):
+         return await self._hal.estop_status()
+ 
+     async def step(self, dt_s: float) -> None:
+-        """每拍:控制权丢失事件、电量事件。"""
++        """每拍:控制权丢失事件、电量事件、致命故障事件。"""
+         held = (await self._hal.control_status()).held
+         if self._had_control and not held:
+             self.emit(ControlLostEvent(reason="HAL 报控制权不在手里"))
+@@ -125,3 +132,24 @@ class HalDeviceBackend(DeviceBackend):
+             if level != self._last_heat:
+                 self._last_heat = level
+                 self.emit(OverheatEvent(level=level, reason=why))
++        await self._watch_fatal()
++
++    async def _watch_fatal(self) -> None:
++        """SF4:HAL 报的致命故障里有上一拍没有的 → 一条 ``FaultEvent(fatal=True)``。
++        读不到这一拍不判(读控制权、电量出错照旧往上抛,这一路不能把它们一起拖垮)。"""
++        try:
++            now = frozenset((str(f.code), str(f.text)) for f in await self._hal.faults() if f.fatal)
++        except HalUnsupported:
++            return
++        except Exception as exc:  # noqa: BLE001 - 读不到就不判,同运行时 _watch_faults
++            why = f"{type(exc).__name__}: {exc}"
++            if why != self._faults_error:                 # 同一个毛病只记一次
++                self._faults_error = why
++                log.warning("读 HAL 故障失败,这一拍不判致命故障: %s", why)
++            return
++        self._faults_error = ""
++        new = now - self._fatal
++        self._fatal = now
++        if new:
++            items = tuple(f"{c}: {t}" if t else c for c, t in sorted(new))
++            self.emit(FaultEvent(items=items, fatal=True))
+diff --git a/packages/robot-agent/tests/test_sf4_fatal_fault.py b/packages/robot-agent/tests/test_sf4_fatal_fault.py
+new file mode 100644
+index 00000000..7af5cb2a
+--- /dev/null
++++ b/packages/robot-agent/tests/test_sf4_fatal_fault.py
+@@ -0,0 +1,165 @@
++"""SF4(导航研究 12-05):厂家 SDK 报致命故障,引擎要中止、狗要停。
++
++规则表早就写了 ``FaultEvent(fatal)`` → ABORT(``engine/safety.py``),但生产代理的设备桥
++``HalDeviceBackend`` 从来不发 ``FaultEvent``:HAL 的故障只走 ``robot_fault`` 事件报给站点
++(W00c5a「狗只报事实」),引擎收不到。研究端到端复现:巡逻途中注入「左前腿过流」或「机身跌倒」
++(致命),狗又走了 5 秒多、走完了路线,任务记 done。
++
++修:设备桥每拍读一次 HAL 故障,**新出现**致命故障时发一条 ``FaultEvent(fatal=True)``,交给引擎
++已有的规则。哪条算致命仍由 HAL 决定(d1max:level ≥ 2,假设,待厂家确认),这里不改。
++``robot_fault`` 报站点那一路不动。
++"""
++from __future__ import annotations
++
++import pytest
++from test_hal_bridges import _步, 钟
++from test_relocalize import _goto, _事件
++from test_runtime_localizer import _候选不等时间  # noqa: F401 - autouse 夹具跟着用
++from test_runtime_localizer import 台子 as 运行台子
++
++from nexwar_adapter_sim.robot import SimRobot
++from nexwar_agent.bridges.hal_device import HalDeviceBackend
++from nexwar_agent.bridges.hal_nav import HalNavBackend
++from nexwar_contract.hal import HalUnsupported
++from nexwar_patrol.backends.base import FaultEvent
++
++
++def _收(q):
++    got = []
++    while not q.empty():
++        got.append(q.get_nowait())
++    return [e for e in got if isinstance(e, FaultEvent)]
++
++
++# ------------------------------------------------------------ 设备桥
++
++
++@pytest.fixture
++async def 桥():
++    """同 ``test_hal_bridges.台子``。"""
++    c = 钟()
++    r = SimRobot(now_ms=c, max_vx=1.0, max_wz=1.5, stop_latency_s=0.2)
++    nav = HalNavBackend(r, now_ms=c, map_id="m", init_delay_s=0.3, terminal_hold_s=0.5)
++    dev = HalDeviceBackend(r, now_ms=c)
++    await dev.connect()
++    await dev.acquire_control()
++    await nav.connect()
++    return c, r, nav, dev
++
++
++async def test_SF4_设备桥_HAL报致命故障_发FaultEvent_带故障描述(桥):
++    c, r, nav, dev = 桥
++    q = dev.subscribe()
++    r.inject_fault("7", True, "左前腿过流")
++    await _步(c, r, nav, 1, dev=dev)
++    got = _收(q)
++    assert len(got) == 1 and got[0].fatal is True
++    assert any("左前腿过流" in s for s in got[0].items) and any("7" in s for s in got[0].items)
++
++
++async def test_SF4_设备桥_同一组致命故障一直在_只发一次(桥):
++    """故障帧是状态,厂商一直重推;每拍一条会把引擎暂停期间的归档刷成流水账。"""
++    c, r, nav, dev = 桥
++    q = dev.subscribe()
++    r.inject_fault("7", True, "左前腿过流")
++    await _步(c, r, nav, 10, dev=dev)
++    assert len(_收(q)) == 1
++
++
++async def test_SF4_设备桥_消了再来_再发(桥):
++    c, r, nav, dev = 桥
++    q = dev.subscribe()
++    r.inject_fault("7", True, "左前腿过流")
++    await _步(c, r, nav, 2, dev=dev)
++    r.clear_faults()
++    await _步(c, r, nav, 2, dev=dev)
++    r.inject_fault("7", True, "左前腿过流")
++    await _步(c, r, nav, 2, dev=dev)
++    assert len(_收(q)) == 2
++
++
++async def test_SF4_设备桥_非致命故障不发FaultEvent(桥):
++    """非致命(含上装的 payload_*)照旧只报站点,不进引擎:不能因为一路灯不明就中止巡逻。"""
++    c, r, nav, dev = 桥
++    q = dev.subscribe()
++    r.inject_fault("payload_strobe", False, "爆闪状态不明")
++    await _步(c, r, nav, 3, dev=dev)
++    assert _收(q) == []
++
++
++async def test_SF4_设备桥_已有非致命_再来一条致命_发(桥):
++    c, r, nav, dev = 桥
++    q = dev.subscribe()
++    r.inject_fault("payload_strobe", False, "爆闪状态不明")
++    await _步(c, r, nav, 2, dev=dev)
++    r.inject_fault("3", True, "机身跌倒")
++    await _步(c, r, nav, 2, dev=dev)
++    got = _收(q)
++    assert len(got) == 1 and got[0].fatal and any("机身跌倒" in s for s in got[0].items)
++
++
++async def test_SF4_设备桥_HAL没有故障接口_不发也不炸(桥, monkeypatch):
++    c, r, nav, dev = 桥
++    q = dev.subscribe()
++
++    async def 不支持():
++        raise HalUnsupported("没有")
++    monkeypatch.setattr(r, "faults", 不支持)
++    await _步(c, r, nav, 3, dev=dev)
++    assert _收(q) == []
++
++
++async def test_SF4_设备桥_读故障出错_这一拍不判_不炸(桥, monkeypatch):
++    c, r, nav, dev = 桥
++
++    async def 坏():
++        raise RuntimeError("旁路断了")
++    monkeypatch.setattr(r, "faults", 坏)
++    await _步(c, r, nav, 3, dev=dev)                  # 不抛
++    monkeypatch.undo()
++    q = dev.subscribe()
++    r.inject_fault("7", True, "左前腿过流")
++    await _步(c, r, nav, 1, dev=dev)
++    assert len(_收(q)) == 1, "好了以后照常发"
++
++
++# ------------------------------------------------------------ 端到端(真运行时 + 仿真狗)
++
++
++@pytest.fixture
++async def 台(tmp_path):
++    t = await 运行台子().起(tmp_path)
++    yield t
++    await t.收()
++
++
++@pytest.mark.parametrize("text", ["左前腿过流", "机身跌倒"])
++async def test_SF4_端到端_走着报致命故障_这一趟中止_狗停_消了也不自己接着走(台, text):
++    t = 台
++    await t.连()
++    await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
++    await t.拍(15)
++    assert t.rt.arbiter.moving and t.dog.x > 0.2
++    t.dog.inject_fault("7", True, text)
++    await t.拍(10)                                    # 1 s
++    ended = _事件(t.ears, "task_failed") + _事件(t.ears, "task_aborted")
++    assert ended and "致命" in ended[-1]["reason"], t.ears.by.get("event")
++    x_stop = t.dog.x
++    assert t.dog._vx == 0.0 and t.dog._wz == 0.0
++    t.dog.clear_faults()
++    await t.拍(30)
++    assert abs(t.dog.x - x_stop) < 0.05, "这一趟已经中止,故障消了也不自己接着走"
++    assert not _事件(t.ears, "task_done"), "不能记成走完"
++
++
++@pytest.mark.xfail(strict=True, reason="SF4 余项(不在这个最小修复里):致命故障一直挂着时再派新任务,"
++                   "故障集合没变不再发事件,起飞前检查也不查故障(preflight.py:90)→ 照样出发。"
++                   "要不要起飞前拒绝、算不算致命,待用户与厂家确认")
++async def test_SF4余项_致命故障一直挂着_再派新任务_应该不出发(台):
++    t = 台
++    await t.连()
++    t.dog.inject_fault("7", True, "左前腿过流")
++    await t.拍(5)
++    await t.rt._on_cmd(_goto(5.0, 0.0, "g2", t.c))
++    await t.拍(15)
++    assert t.dog.x < 0.05, "故障还在,不该出发"
+-- 
+2.34.1
+
+
+From 766aa190cde23e919dc239991bdd298c851fccc5 Mon Sep 17 00:00:00 2001
+From: Liang <liang@liang-linux-22.04-lts>
+Date: Sat, 5 Dec 2026 14:24:13 +0800
+Subject: [PATCH 2/2] SF4: persistent fatal-fault interlock (permit, preflight,
+ latch, fault_ack)
+
+The first SF4 commit only aborted the running task when a NEW fatal fault
+appeared. A fatal fault that stays present, or a fault state that cannot be
+read, still let a new task start. Per the 12-05 stage-3 review:
+
+- HalDeviceBackend.fault_state(): "fatal" while the last read fatal set is
+  non-empty (kept on later read errors), "unknown" before the first read,
+  after reconnect, or when no read succeeded for FAULT_STALE_MS (1000 ms,
+  provisional); refresh_faults() reads now.
+- PermitIssuer.fault_state hook: fatal / latched are hard reasons (not
+  signed, withdrawn, no new task); unknown is a hold (wait in place, no new
+  task). The arbiter only honours signed permits, so the final arbitration
+  consumes the fault state, not only preflight.
+- Runtime latches a seen fatal fault; after it clears, motion needs a human
+  fault_ack {"confirm": true} (rejected while the fault is present or the
+  state is unknown). The ack never resumes an old task. Latch is in-process
+  only (restart while cleared bypasses it: open decision in the proposal).
+- Preflight device_ready refuses fatal / unknown; on unknown it reads once.
+- The strict xfail for "persistent fault, new task still departs" becomes a
+  normal test because the code now passes it; the expectation is unchanged.
+- Capability lists in two tests gain fault_ack (new capability).
+
+Fatal = HAL level >= 2 is still an unconfirmed vendor assumption.
+Not merged, not deployed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QVvDQ5saX28S7siBGJYSY6
+---
+ .../src/nexwar_agent/bridges/hal_device.py    |  36 ++
+ .../robot-agent/src/nexwar_agent/commands.py  |   1 +
+ .../src/nexwar_agent/engine/preflight.py      |  24 +-
+ .../src/nexwar_agent/motion_permit.py         |  14 +
+ .../robot-agent/src/nexwar_agent/runtime.py   |  47 +++
+ .../robot-agent/tests/test_acceptance_w00.py  |   5 +-
+ packages/robot-agent/tests/test_runtime.py    |   4 +-
+ .../robot-agent/tests/test_sf4_fatal_fault.py |   6 +-
+ .../tests/test_sf4_persistent_fault.py        | 321 ++++++++++++++++++
+ 9 files changed, 446 insertions(+), 12 deletions(-)
+ create mode 100644 packages/robot-agent/tests/test_sf4_persistent_fault.py
+
+diff --git a/packages/robot-agent/src/nexwar_agent/bridges/hal_device.py b/packages/robot-agent/src/nexwar_agent/bridges/hal_device.py
+index 6a8f1333..e3974723 100644
+--- a/packages/robot-agent/src/nexwar_agent/bridges/hal_device.py
++++ b/packages/robot-agent/src/nexwar_agent/bridges/hal_device.py
+@@ -30,6 +30,10 @@ from nexwar_patrol.backends.base import (
+ 
+ log = logging.getLogger(__name__)
+ 
++#: SF4 持续故障联锁:HAL 故障状态最近一次读成功距今超过这么久(毫秒)就算「不明」—— 不签运动许可、
++#: 不接新任务(读不到不能当成健康)。每拍(0.1 s)读一次;**暂定**,未标定。
++FAULT_STALE_MS = 1000
++
+ 
+ class HalDeviceBackend(DeviceBackend):
+     def __init__(self, hal: RobotHAL, *, now_ms: Callable[[], int]) -> None:
+@@ -44,6 +48,10 @@ class HalDeviceBackend(DeviceBackend):
+         #: (故障帧是状态,厂商一直重推)。
+         self._fatal: frozenset[tuple[str, str]] = frozenset()
+         self._faults_error = ""
++        #: SF4 持续故障:最近一次读成功的时刻(ms,本桥的钟);None = 连上以后还没读到过
++        self._faults_ok_ms: int | None = None
++        #: HAL 根本没有故障接口(``HalUnsupported``):按「没有故障」处理(待用户决定,见修复提案)
++        self._faults_unsupported = False
+         #: 上装主控板过热级别(W46):运行时接上 ``() -> (级别, 原因)``;变了发 :class:`OverheatEvent`。
+         self.overheat: Callable[[], tuple[str, str]] | None = None
+         self._last_heat: str | None = None
+@@ -56,6 +64,8 @@ class HalDeviceBackend(DeviceBackend):
+     async def connect(self) -> None:
+         await self._hal.connect()
+         self._connected = True
++        # SF4:重新连上 = 故障状态重新核(读到之前算「不明」);上一条链路上看到的致命故障不清掉
++        self._faults_ok_ms = None
+ 
+     async def close(self) -> None:
+         await self._hal.close()
+@@ -140,6 +150,7 @@ class HalDeviceBackend(DeviceBackend):
+         try:
+             now = frozenset((str(f.code), str(f.text)) for f in await self._hal.faults() if f.fatal)
+         except HalUnsupported:
++            self._faults_unsupported = True
+             return
+         except Exception as exc:  # noqa: BLE001 - 读不到就不判,同运行时 _watch_faults
+             why = f"{type(exc).__name__}: {exc}"
+@@ -148,8 +159,33 @@ class HalDeviceBackend(DeviceBackend):
+                 log.warning("读 HAL 故障失败,这一拍不判致命故障: %s", why)
+             return
+         self._faults_error = ""
++        self._faults_ok_ms = self._now()
+         new = now - self._fatal
+         self._fatal = now
+         if new:
+             items = tuple(f"{c}: {t}" if t else c for c, t in sorted(new))
+             self.emit(FaultEvent(items=items, fatal=True))
++
++    async def refresh_faults(self) -> None:
++        """SF4:现在就读一次 HAL 故障(起飞前检查在状态不明时用:重启、重连之后主动重新核,
++        不等下一拍)。读到新的致命故障照样发 ``FaultEvent``;读不到就保持不明。"""
++        await self._watch_fatal()
++
++    def fault_state(self) -> tuple[str, str]:
++        """SF4 持续故障联锁:``(种类, 说明)``。
++
++        - ``("fatal", "码: 文字; …")``:最后一次读到的致命故障还在(之后读不到也按致命,不当成好了);
++        - ``("unknown", 原因)``:连上以后还没读到过,或者超过 :data:`FAULT_STALE_MS` 没读到;
++        - ``("", "")``:读到了、没有致命故障;HAL 没有故障接口的也是这个(待用户决定)。
++        """
++        if self._fatal:
++            return "fatal", "; ".join(f"{c}: {t}" if t else c for c, t in sorted(self._fatal))
++        if self._faults_unsupported:
++            return "", ""
++        err = f"(最近一次出错:{self._faults_error})" if self._faults_error else ""
++        if self._faults_ok_ms is None:
++            return "unknown", f"还没读到 HAL 故障状态{err}"
++        age = self._now() - self._faults_ok_ms
++        if age > FAULT_STALE_MS:
++            return "unknown", f"{age / 1000:.1f} s 没读到 HAL 故障状态{err}"
++        return "", ""
+diff --git a/packages/robot-agent/src/nexwar_agent/commands.py b/packages/robot-agent/src/nexwar_agent/commands.py
+index c01bf566..d29cb6b1 100644
+--- a/packages/robot-agent/src/nexwar_agent/commands.py
++++ b/packages/robot-agent/src/nexwar_agent/commands.py
+@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
+ MAP_KINDS = frozenset({"map_activate", "mapping", "map_build",
+                        "release_install", "release_activate", "release_rollback",
+                        "release_precheck", "outbox_retry", "relocalize", "mark_home",
++                       "fault_ack",                    # SF4:致命故障消了以后的人工确认
+                        "zones_set", "route_net_set", "unbind", "wifi_confirm",
+                        # W55 远程运维里动手的那几样:进幂等记录(重投的一条不许再重启一次机器人)
+                        "ops_restart", "ops_reboot", "ops_debug", "ops_cleanup", "ops_timesync",
+diff --git a/packages/robot-agent/src/nexwar_agent/engine/preflight.py b/packages/robot-agent/src/nexwar_agent/engine/preflight.py
+index e0044ca9..fad95aa7 100644
+--- a/packages/robot-agent/src/nexwar_agent/engine/preflight.py
++++ b/packages/robot-agent/src/nexwar_agent/engine/preflight.py
+@@ -84,16 +84,30 @@ async def _check_nav_ready(nav: NavBackend) -> CheckResult:
+ 
+ 
+ async def _check_device_ready(device: DeviceBackend) -> CheckResult:
+-    """控制权在手 + 急停没按下。
+-
+-    这两条都读不到就说明 bridge 不通,异常会被 ``run_preflight`` 收成失败。
+-    FatalError 级故障不在这里轮询 —— 故障是推上来的 ``FaultEvent``,由安全
+-    规则表处置(设计 spec §6.4);起飞这一刻拿不到"当前故障列表"这种东西。
++    """控制权在手 + 急停没按下 + 没有致命故障(SF4 持续故障联锁)。
++
++    这几条都读不到就说明 bridge 不通,异常会被 ``run_preflight`` 收成失败。
++    **新出现**的致命故障是推上来的 ``FaultEvent``,由安全规则表处置(设计 spec §6.4);**一直挂着**的
++    致命故障不会再推,所以这里按设备桥记着的当前故障状态查:致命故障在、或者状态读不到 / 过期,
++    都不放行(不确定不放行);状态不明时先主动读一次(``refresh_faults``)再判。设备没有
++    ``fault_state`` 的不查(老桥、仿真)。
++    运动中的那一道在运动许可(``motion_permit.PermitIssuer.fault_state``)。
+     """
+     if not await device.has_control():
+         return CheckResult("device_ready", False, "控制权不在手里,发出去的指令不会被执行")
+     if await device.emergency():
+         return CheckResult("device_ready", False, "急停处于按下状态")
++    fs = getattr(device, "fault_state", None)
++    if callable(fs):
++        kind, txt = fs()
++        refresh = getattr(device, "refresh_faults", None)
++        if kind == "unknown" and callable(refresh):
++            await refresh()                       # 不明(刚起来、刚重连、读过期了)→ 现在就核一次
++            kind, txt = fs()
++        if kind == "fatal":
++            return CheckResult("device_ready", False, f"致命故障仍在:{txt}")
++        if kind:
++            return CheckResult("device_ready", False, f"设备故障状态不明,不予放行:{txt}")
+     return CheckResult("device_ready", True, "控制权在手,急停未触发")
+ 
+ 
+diff --git a/packages/robot-agent/src/nexwar_agent/motion_permit.py b/packages/robot-agent/src/nexwar_agent/motion_permit.py
+index 676a802a..7081a2b6 100644
+--- a/packages/robot-agent/src/nexwar_agent/motion_permit.py
++++ b/packages/robot-agent/src/nexwar_agent/motion_permit.py
+@@ -357,6 +357,10 @@ class PermitIssuer:
+         #: Phase 6 控制权管理:``() -> 原因``,控制权不在我方 / 未知 / 刚拿回来时回非空 → 暂时不签
+         #: (撤回许可、导航原地等、不接新任务)。不装就不查(仿真、老测试)。
+         self.control_why: Callable[[], str] | None = None
++        #: SF4 持续故障联锁:``() -> (种类, 说明)``,种类 ``fatal``(致命故障还在)/ ``latched``(消了、
++        #: 等人工确认)→ 硬原因:不签、撤回、不接新任务;``unknown``(故障状态读不到 / 过期)→ 暂时不签
++        #: (原地等、不接新任务);``""`` 没事。不装就不查(仿真、老测试)。
++        self.fault_state: Callable[[], tuple[str, str]] | None = None
+         self._caps: Any = None
+         self._seq = 0
+         self.why = "还没签过许可"
+@@ -379,6 +383,10 @@ class PermitIssuer:
+         cw = self.control_why() if self.control_why is not None else ""
+         if cw:
+             return cw
++        if self.fault_state is not None:
++            kind, txt = self.fault_state()
++            if kind == "unknown":
++                return f"设备故障状态不明,不签运动许可:{txt}"
+         if self.arbiter.stop_pending:
+             return f"撤销许可后运控还没确认停下({self.arbiter.stop_pending})"
+         a = self.anchor
+@@ -399,6 +407,12 @@ class PermitIssuer:
+         why = self.hold_why()
+         if why:
+             return why
++        if self.fault_state is not None:
++            kind, txt = self.fault_state()
++            if kind == "fatal":
++                return f"致命故障仍在,不签运动许可:{txt}"
++            if kind == "latched":
++                return f"致命故障已消失,等人工确认(fault_ack)后才签运动许可:{txt}"
+         a = self.anchor
+         if a is None:
+             return "没有定位源(没装导航)"
+diff --git a/packages/robot-agent/src/nexwar_agent/runtime.py b/packages/robot-agent/src/nexwar_agent/runtime.py
+index f706ef0d..3fa19f89 100644
+--- a/packages/robot-agent/src/nexwar_agent/runtime.py
++++ b/packages/robot-agent/src/nexwar_agent/runtime.py
+@@ -280,6 +280,10 @@ class AgentRuntime:
+         self.control_watch = ControlWatch(monotonic or time.monotonic,
+                                     emit=lambda kind, data: self.events.emit(kind, data))
+         self.permits.control_why = self.control_watch.why
++        #: SF4 持续故障联锁(导航研究第 3 阶段评审):见过致命故障就锁存,故障消了也要人确认
++        #: (``fault_ack``)才再签运动许可;锁存只在本进程内(重启后靠设备桥重新读:故障还在就再锁上)。
++        self._fault_latch: str | None = None
++        self.permits.fault_state = self._fault_state_now
+         # Phase 6 Shadow 统计:许可签 / 不签(按原因)、核对次数与耗时;只计数,不参与判断
+         from nexwar_agent.loc_stats import LocStats
+         self.loc_stats = LocStats(monotonic or time.monotonic,
+@@ -1152,6 +1156,9 @@ class AgentRuntime:
+                 out["relocalize"]["global"] = True        # W41:能「自动找位置」(点云套全图)
+             # W00c6f:在当前位置标原点(定位不好就拒);W13a:也能只标待命点(不动原点)
+             out["mark_home"] = {"standby": True}
++            # SF4:致命故障消了以后的人工确认(锁存着才有内容)
++            out["fault_ack"] = {"latched": self._fault_latch is not None,
++                                "items": self._fault_latch or ""}
+             # W17:goto 到了能拍一张(事件派遣的现场照片,跟巡检点位的照片一样归档、传站点)。只报配了
+             # 取流的相机;一路都没有就不报(站点不带 photo)。
+             from nexwar_contract.mission import CAMERAS
+@@ -1769,6 +1776,8 @@ class AgentRuntime:
+             return await self._relocalize(cmd)
+         if kind == "mark_home":
+             return await self._mark_home(cmd)
++        if kind == "fault_ack":
++            return self._fault_ack(cmd.payload)
+         if kind == "auto_voice":
+             return await self._auto_voice(cmd.payload)
+         if kind == "zones_set":
+@@ -2089,6 +2098,44 @@ class AgentRuntime:
+         if await self.processor.abort_kinds(_AUTONOMOUS_KINDS, "loc_unconfirmed"):
+             log.warning("位置可疑:中止正在跑(丢定位停着)的那一趟")
+ 
++    def _device_fault_state(self) -> tuple[str, str]:
++        dev = self.parts.device if self.parts is not None else None
++        fs = getattr(dev, "fault_state", None)
++        return fs() if callable(fs) else ("", "")
++
++    def _fault_state_now(self) -> tuple[str, str]:
++        """SF4 持续故障联锁,给运动许可用:设备桥的当前故障状态 + 本进程的锁存。
++
++        致命故障在 → ``fatal``(同时锁存);消了但没人确认 → ``latched``;
++        读不到 / 过期 → ``unknown``。"""
++        kind, txt = self._device_fault_state()
++        if kind == "fatal":
++            if self._fault_latch != txt:
++                log.warning("致命故障锁存:%s(消了也要人确认 fault_ack 才再签运动许可)", txt)
++            self._fault_latch = txt
++            return kind, txt
++        if self._fault_latch is not None:
++            return "latched", self._fault_latch
++        return kind, txt
++
++    def _fault_ack(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
++        """SF4:人确认致命故障已处理(``{"confirm": true}``)。
++
++        故障还在、或故障状态读不到时不收;没锁存也收(回 ``cleared: false``),重复点不报错。
++        确认只解锁存,**不恢复**任何旧任务。"""
++        if p.get("confirm") is not True:
++            return "payload: confirm 只能是 true"
++        kind, txt = self._device_fault_state()
++        if kind == "fatal":
++            return f"fault_present: 致命故障还在:{txt}"
++        if kind:
++            return f"fault_unknown: 读不到当前故障状态,不能确认:{txt}"
++        was = self._fault_latch
++        if was is not None:
++            log.warning("人确认致命故障已处理,解除锁存:%s", was)
++        self._fault_latch = None
++        return "", {"cleared": was is not None}
++
+     def _confirm_loc(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
+         """用户 11-27:人看了画面,确认自动找到的位置没错(``{"confirm": true}``):不再可疑。
+         本来就不可疑也收(回 ``confirmed: false``),重复点不报错。"""
+diff --git a/packages/robot-agent/tests/test_acceptance_w00.py b/packages/robot-agent/tests/test_acceptance_w00.py
+index 14554a9e..50a07d27 100644
+--- a/packages/robot-agent/tests/test_acceptance_w00.py
++++ b/packages/robot-agent/tests/test_acceptance_w00.py
+@@ -96,8 +96,9 @@ async def test_W00_验收流程(台):
+ 
+     # 0. 亮相:能力里只有 goto;状态 online、ready、没有任务;首次连接的 reconcile 是干净的。
+     assert list(site.capabilities.tasks) == ["goto", "patrol", "teleop", "relocalize", "mark_home",
+-                                             "head", "zones_set", "running_config", "speed_cap",
+-                                             "cover", "compat", "posture"]  # W74 加被遮挡
++                                             "fault_ack", "head", "zones_set", "running_config",
++                                             "speed_cap", "cover", "compat", "posture"]
++    # W74 加被遮挡;SF4 加 fault_ack(致命故障消了以后的人工确认)
+     assert site.status.online and site.status.ready.ok and site.status.task is None
+     assert t.reconciles and t.reconciles[0].task is None
+     assert (t.reconciles[0].unacked_from_seq, t.reconciles[0].unacked_to_seq) == (0, 0)
+diff --git a/packages/robot-agent/tests/test_runtime.py b/packages/robot-agent/tests/test_runtime.py
+index 4d0853b7..b3381498 100644
+--- a/packages/robot-agent/tests/test_runtime.py
++++ b/packages/robot-agent/tests/test_runtime.py
+@@ -69,9 +69,9 @@ async def test_起来就发能力与状态_均retained(台子):
+     caps = Capabilities.from_wire(ears.by_topic["capabilities"][0])
+     assert caps.robot_id == "r"
+     assert list(caps.tasks) == [
+-        "goto", "patrol", "teleop", "relocalize", "mark_home", "head", "zones_set",
++        "goto", "patrol", "teleop", "relocalize", "mark_home", "fault_ack", "head", "zones_set",
+         "running_config", "speed_cap", "cover", "compat",
+-        "posture"]  # R4 加 running_config;POC 加姿态;W74 被遮挡
++        "posture"]  # R4 加 running_config;POC 加姿态;W74 被遮挡;SF4 加 fault_ack
+     hal = r.hal_capabilities()
+     assert caps.tasks["teleop"] == {"max_vx": hal.max_vx / 2, "max_wz": hal.max_wz / 2,
+                                     "max_vx_hal": hal.max_vx, "max_wz_hal": hal.max_wz}, \
+diff --git a/packages/robot-agent/tests/test_sf4_fatal_fault.py b/packages/robot-agent/tests/test_sf4_fatal_fault.py
+index 7af5cb2a..11173267 100644
+--- a/packages/robot-agent/tests/test_sf4_fatal_fault.py
++++ b/packages/robot-agent/tests/test_sf4_fatal_fault.py
+@@ -152,10 +152,10 @@ async def test_SF4_端到端_走着报致命故障_这一趟中止_狗停_消了
+     assert not _事件(t.ears, "task_done"), "不能记成走完"
+ 
+ 
+-@pytest.mark.xfail(strict=True, reason="SF4 余项(不在这个最小修复里):致命故障一直挂着时再派新任务,"
+-                   "故障集合没变不再发事件,起飞前检查也不查故障(preflight.py:90)→ 照样出发。"
+-                   "要不要起飞前拒绝、算不算致命,待用户与厂家确认")
+ async def test_SF4余项_致命故障一直挂着_再派新任务_应该不出发(台):
++    """原为 strict xfail(第一版修复的余项)。
++
++    持续故障联锁(``test_sf4_persistent_fault.py``)补上后转正。"""
+     t = 台
+     await t.连()
+     t.dog.inject_fault("7", True, "左前腿过流")
+diff --git a/packages/robot-agent/tests/test_sf4_persistent_fault.py b/packages/robot-agent/tests/test_sf4_persistent_fault.py
+new file mode 100644
+index 00000000..ee7df9f4
+--- /dev/null
++++ b/packages/robot-agent/tests/test_sf4_persistent_fault.py
+@@ -0,0 +1,321 @@
++"""SF4 持续故障联锁(导航研究 12-05 第 3 阶段评审:「故障发生事件」之外还要管「故障持续状态」)。
++
++``test_sf4_fatal_fault.py`` 管的是**新出现**的致命故障:发 ``FaultEvent``、这一趟中止。这里钉住评审
++要求的其余几条:
++
++| 条件 | 要求 |
++|---|---|
++| 致命故障一直在 | 不签运动许可、不接新运动任务 |
++| 开机时故障就在 | 不许动 |
++| 故障状态读不到 / 过期 | 不签运动许可(暂时不签:原地等)、不接新任务 |
++| 故障消了 | 要人确认(``fault_ack``)、重新核对条件后才签;旧任务不自己接着走 |
++| 重新连上 | 故障状态重新核(读到之前算不明) |
++
++哪条算致命仍由 HAL 决定(d1max:``level ≥ 2``,假设,待厂家确认)。HAL 根本没有故障接口
++(``HalUnsupported``)的按「没有故障」处理 —— 这是待用户决定的一条,见修复提案。
++"""
++from __future__ import annotations
++
++import pytest
++from test_hal_bridges import _步, 钟
++from test_motion_permit import M, _台, _走
++from test_relocalize import _ack, _goto, _事件
++from test_runtime_localizer import _候选不等时间  # noqa: F401 - autouse 夹具跟着用
++from test_runtime_localizer import 台子 as 运行台子
++from test_runtime_maps import _cmd
++
++from nexwar_adapter_sim.robot import SimRobot
++from nexwar_agent.bridges import hal_device
++from nexwar_agent.bridges.hal_device import HalDeviceBackend
++from nexwar_agent.bridges.hal_nav import HalNavBackend
++from nexwar_agent.engine import preflight
++from nexwar_contract.hal import HalUnsupported
++
++# ------------------------------------------------------------ 设备桥:故障状态
++
++
++@pytest.fixture
++async def 桥():
++    c = 钟()
++    r = SimRobot(now_ms=c, max_vx=1.0, max_wz=1.5, stop_latency_s=0.2)
++    nav = HalNavBackend(r, now_ms=c, map_id="m", init_delay_s=0.3, terminal_hold_s=0.5)
++    dev = HalDeviceBackend(r, now_ms=c)
++    await dev.connect()
++    await dev.acquire_control()
++    await nav.connect()
++    return c, r, nav, dev
++
++
++async def test_设备桥_一次故障都还没读到_状态不明(桥):
++    c, r, nav, dev = 桥
++    kind, why = dev.fault_state()
++    assert kind == "unknown" and "还没读到" in why
++
++
++async def test_设备桥_读到没有故障_状态无(桥):
++    c, r, nav, dev = 桥
++    await _步(c, r, nav, 1, dev=dev)
++    assert dev.fault_state() == ("", "")
++
++
++async def test_设备桥_致命故障一直在_状态一直是致命_消了才回无(桥):
++    c, r, nav, dev = 桥
++    r.inject_fault("7", True, "左前腿过流")
++    await _步(c, r, nav, 1, dev=dev)
++    for _ in range(3):
++        kind, why = dev.fault_state()
++        assert kind == "fatal" and "左前腿过流" in why and "7" in why
++        await _步(c, r, nav, 1, dev=dev)
++    r.clear_faults()
++    await _步(c, r, nav, 1, dev=dev)
++    assert dev.fault_state() == ("", "")
++
++
++async def test_设备桥_非致命故障_状态无(桥):
++    c, r, nav, dev = 桥
++    r.inject_fault("payload_cam", False, "相机掉线")
++    await _步(c, r, nav, 1, dev=dev)
++    assert dev.fault_state() == ("", "")
++
++
++async def test_设备桥_读故障出错_短时保持上次结果_过期算不明(桥, monkeypatch):
++    c, r, nav, dev = 桥
++    await _步(c, r, nav, 1, dev=dev)
++    assert dev.fault_state() == ("", "")
++
++    async def 坏():
++        raise RuntimeError("旁路断了")
++    monkeypatch.setattr(r, "faults", 坏)
++    await _步(c, r, nav, 1, dev=dev)                  # 0.1 s:还在有效期里
++    assert dev.fault_state() == ("", "")
++    steps = int(hal_device.FAULT_STALE_MS / 100) + 1
++    await _步(c, r, nav, steps, dev=dev)
++    kind, why = dev.fault_state()
++    assert kind == "unknown" and "旁路断了" in why
++
++
++async def test_设备桥_上次是致命_读出错时仍按致命(桥, monkeypatch):
++    c, r, nav, dev = 桥
++    r.inject_fault("7", True, "机身跌倒")
++    await _步(c, r, nav, 1, dev=dev)
++
++    async def 坏():
++        raise RuntimeError("旁路断了")
++    monkeypatch.setattr(r, "faults", 坏)
++    await _步(c, r, nav, int(hal_device.FAULT_STALE_MS / 100) + 2, dev=dev)
++    kind, why = dev.fault_state()
++    assert kind == "fatal" and "机身跌倒" in why, "最后知道的是致命,读不到不能当成好了"
++
++
++async def test_设备桥_重新连上_故障状态重新核_读到前算不明_致命不清(桥):
++    c, r, nav, dev = 桥
++    await _步(c, r, nav, 1, dev=dev)
++    assert dev.fault_state() == ("", "")
++    await dev.connect()
++    assert dev.fault_state()[0] == "unknown", "重连后没读到之前不能沿用上一条链路的「没故障」"
++    await _步(c, r, nav, 1, dev=dev)
++    assert dev.fault_state() == ("", "")
++    r.inject_fault("7", True, "左前腿过流")
++    await _步(c, r, nav, 1, dev=dev)
++    await dev.connect()
++    assert dev.fault_state()[0] == "fatal", "上一条链路上看到的致命故障,重连不清掉"
++
++
++async def test_设备桥_HAL没有故障接口_按没有故障(桥, monkeypatch):
++    c, r, nav, dev = 桥
++
++    async def 不支持():
++        raise HalUnsupported("没有")
++    monkeypatch.setattr(r, "faults", 不支持)
++    await _步(c, r, nav, 3, dev=dev)
++    assert dev.fault_state() == ("", "")
++
++
++# ------------------------------------------------------------ 运动许可联锁
++
++
++def test_许可_致命故障在_不签_撤回_不接新任务_不算暂时():
++    c, a, arb, iss = _台()
++    state = {"v": ("", "")}
++    iss.fault_state = lambda: state["v"]
++    iss.tick(True)
++    assert arb.check(_走(), M) == ("", "")
++    state["v"] = ("fatal", "7: 左前腿过流")
++    why = iss.tick(True)
++    assert "致命故障" in why and "左前腿过流" in why and arb.permit is None
++    assert arb.check(_走(), M)[0] == "no_permit"
++    assert iss.hold_why() == "", "致命故障不是「原地等一下」:是硬原因"
++    assert "致命故障" in iss.new_task_why(True)
++
++
++def test_许可_故障状态不明_暂时不签_不接新任务():
++    c, a, arb, iss = _台()
++    iss.fault_state = lambda: ("unknown", "1.2 s 没读到 HAL 故障状态")
++    why = iss.tick(True)
++    assert "故障状态不明" in why and arb.permit is None
++    assert "故障状态不明" in iss.hold_why()
++    assert "故障状态不明" in iss.new_task_why(True)
++
++
++def test_许可_故障消了_重新核对后再签():
++    c, a, arb, iss = _台()
++    state = {"v": ("fatal", "7: 左前腿过流")}
++    iss.fault_state = lambda: state["v"]
++    assert iss.tick(True) and arb.permit is None
++    state["v"] = ("", "")
++    assert iss.tick(True) == "" and arb.permit is not None
++
++
++# ------------------------------------------------------------ 起飞前检查
++
++
++class _设备:
++    def __init__(self, state):
++        self.state = state
++
++    async def has_control(self):
++        return True
++
++    async def emergency(self):
++        return False
++
++    def fault_state(self):
++        return self.state
++
++
++@pytest.mark.parametrize("state,ok,word", [
++    (("", ""), True, ""),
++    (("fatal", "7: 左前腿过流"), False, "致命故障"),
++    (("unknown", "还没读到 HAL 故障状态"), False, "故障状态不明"),
++])
++async def test_起飞前检查_设备就绪项_查当前故障状态(state, ok, word):
++    r = await preflight._check_device_ready(_设备(state))
++    assert r.ok is ok and word in r.detail
++
++
++async def test_起飞前检查_状态不明时先主动读一次_健康放行_致命不放行(桥):
++    c, r, nav, dev = 桥
++    assert dev.fault_state()[0] == "unknown"            # 刚连上,一拍都没走
++    ok = await preflight._check_device_ready(dev)
++    assert ok.ok, ok.detail
++    await dev.connect()                                 # 重连:又不明了
++    r.inject_fault("7", True, "左前腿过流")
++    bad = await preflight._check_device_ready(dev)
++    assert not bad.ok and "致命故障" in bad.detail
++
++
++async def test_起飞前检查_状态不明且读不到_不放行(桥, monkeypatch):
++    c, r, nav, dev = 桥
++
++    async def 坏():
++        raise RuntimeError("旁路断了")
++    monkeypatch.setattr(r, "faults", 坏)
++    bad = await preflight._check_device_ready(dev)
++    assert not bad.ok and "故障状态不明" in bad.detail and "旁路断了" in bad.detail
++
++
++# ------------------------------------------------------------ 端到端(真运行时 + 仿真狗)
++
++
++@pytest.fixture
++async def 台(tmp_path):
++    t = await 运行台子().起(tmp_path)
++    yield t
++    await t.收()
++
++
++async def test_端到端_致命故障一直挂着_再派新任务_不出发_原因带致命(台):
++    t = 台
++    await t.连()
++    t.dog.inject_fault("7", True, "左前腿过流")
++    await t.拍(5)
++    await t.rt._on_cmd(_goto(5.0, 0.0, "g2", t.c))
++    await t.拍(15)
++    assert t.dog.x < 0.05, "故障还在,不该出发"
++    assert t.rt.arbiter.permit is None and "致命故障" in t.rt.permits.why
++    ended = _事件(t.ears, "task_failed") + _事件(t.ears, "task_aborted")
++    assert ended and "致命故障" in ended[-1]["reason"], t.ears.by.get("event")
++
++
++async def test_端到端_开机时故障就在_不许动(台):
++    t = 台
++    t.dog.inject_fault("12", True, "机身跌倒")      # 连上之前就在(重启后故障仍存在)
++    await t.连()
++    await t.拍(3)
++    await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
++    await t.拍(15)
++    assert t.dog.x < 0.05
++    assert "致命故障" in t.rt.permits.why
++
++
++async def test_端到端_走着读不到故障状态_过期后撤许可_狗停_不接新任务(台):
++    t = 台
++    await t.连()
++    await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
++    await t.拍(15)
++    assert t.rt.arbiter.moving and t.dog.x > 0.2
++
++    async def 坏():
++        raise RuntimeError("旁路断了")
++    t.dog.faults = 坏
++    await t.拍(int(hal_device.FAULT_STALE_MS / 100) + 10)
++    assert t.rt.arbiter.permit is None and "故障状态不明" in t.rt.permits.why
++    x = t.dog.x
++    await t.拍(10)
++    assert abs(t.dog.x - x) < 0.02, "许可撤了,自主运动停住"
++    assert t.dog._vx == 0.0 and t.dog._wz == 0.0
++
++
++async def test_端到端_故障消了_没人确认不签许可_确认后新任务能走_旧任务不自己接着走(台):
++    t = 台
++    await t.连()
++    await t.rt._on_cmd(_goto(5.0, 0.0, "g1", t.c))
++    await t.拍(15)
++    t.dog.inject_fault("7", True, "左前腿过流")
++    await t.拍(10)
++    x_stop = t.dog.x
++    # 故障还在时确认:不收
++    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True}, "a1", t.c))
++    await t.拍(1)
++    a = _ack(t.ears)
++    assert a["result"] == "rejected" and a["reason"].startswith("fault_present"), a
++    t.dog.clear_faults()
++    await t.拍(30)
++    assert abs(t.dog.x - x_stop) < 0.05, "旧任务已中止,不自己接着走"
++    assert not _事件(t.ears, "task_done")
++    assert "等人工确认" in t.rt.permits.why and t.rt.arbiter.permit is None, "消了也要人确认"
++    await t.rt._on_cmd(_goto(5.0, 0.0, "g2", t.c))
++    await t.拍(15)
++    assert abs(t.dog.x - x_stop) < 0.05, "没确认,新任务也不出发"
++    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": 1}, "a2", t.c))
++    await t.拍(1)
++    assert "confirm 只能是 true" in _ack(t.ears)["reason"]
++    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True}, "a3", t.c))
++    await t.拍(2)
++    a = _ack(t.ears)
++    assert a["result"] == "accepted" and a["data"] == {"cleared": True}, a
++    assert abs(t.dog.x - x_stop) < 0.05, "确认只解锁存,不恢复旧任务"
++    await t.rt._on_cmd(_goto(5.0, 0.0, "g3", t.c))
++    await t.拍(20)
++    assert t.dog.x > x_stop + 0.2, "确认之后,新任务过了重新核对就能走"
++    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True}, "a4", t.c))
++    await t.拍(1)
++    assert _ack(t.ears)["data"] == {"cleared": False}, "没锁存也收,重复点不报错"
++
++
++async def test_端到端_故障状态读不到时_不能确认(台):
++    t = 台
++    await t.连()
++    t.dog.inject_fault("7", True, "左前腿过流")
++    await t.拍(3)
++    t.dog.clear_faults()
++    await t.拍(2)                                     # 读到一次干净的:锁存着、但故障已消
++
++    async def 坏():
++        raise RuntimeError("旁路断了")
++    t.dog.faults = 坏
++    await t.拍(int(hal_device.FAULT_STALE_MS / 100) + 5)
++    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True}, "a1", t.c))
++    await t.拍(1)
++    a = _ack(t.ears)
++    assert a["result"] == "rejected" and a["reason"].startswith("fault_unknown"), a
+-- 
+2.34.1
+

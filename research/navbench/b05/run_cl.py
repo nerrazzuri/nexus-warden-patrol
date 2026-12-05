@@ -69,6 +69,19 @@ def main():
         k = 'f"ros2 launch {ROOT}/deploy/nav2/nexwar_nav2.launch.py "'
         assert k in code
         patches[k] = 'f"ros2 launch ' + str(Path(a.launch).resolve()) + ' "'
+    # validity instrumentation (user 12-05: check control period / timeouts): count ticks where Nav2 did not deliver
+    # this tick's velocity within the 0.3 s wall-clock wait (the bench then runs on a stale command).
+    k = """                    for _ in range(60):
+                        c = link.cmd
+                        if c is not None and c[1] >= want:
+                            break
+                        await asyncio.sleep(0.005)
+"""
+    if k in code:
+        patches[k] = k + """                    else:
+                        res.extra["late_ticks"] = res.extra.get("late_ticks", 0) + 1
+                    res.extra["active_ticks"] = res.extra.get("active_ticks", 0) + 1
+"""
     for k, v in patches.items():
         code = code.replace(k, v)
     nb = types.ModuleType("navbench")

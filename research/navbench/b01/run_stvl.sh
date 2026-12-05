@@ -16,5 +16,5 @@ for G in guard noguard; do
   research/.venv/bin/python research/navbench/ledger.py run --exp E-B01-STVL-01-$G --cap B01 --layer L2-sim \
     --out $OUT/$G --notes "STVL 2.3.4 local costmap layer over production perception outputs; band strict; $G; $N seeds. Not an independent perception chain; voxel_decay 3 s untuned." -- \
     nice -n 10 $R/.venv/bin/python $R/research/navbench/b05/run_cl.py --policy strict -n $N \
-      --params $OUT/params-stvl.yaml --overlay $OVL "${EXTRA[@]}" --json $OUT/$G/cl.json
+      --params $R/research/navbench/params/params-stvl.yaml --overlay $OVL "${EXTRA[@]}" --json $OUT/$G/cl.json
 done

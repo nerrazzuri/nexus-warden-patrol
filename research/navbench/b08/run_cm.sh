@@ -6,16 +6,17 @@ set -u
 cd "$(dirname "$0")/../../.."
 R=$PWD
 N=${N:-3}
-OUT=$R/runs/navigation-benchmark/b08-cm
+OUT=$R/runs/navigation-benchmark/b08-cm-r2   # r1 (b08-cm) ran under high load: PROVISIONAL
+PF=$R/research/navbench/params/params-cm.yaml
 export NAVBENCH_DOMAIN=88
 for G in guard noguard; do
   EXTRA=(); [ "$G" = noguard ] && EXTRA+=(--no-guard)
   mkdir -p $OUT/$G
-  $R/research/.venv/bin/python $R/research/navbench/ledger.py run --exp E-B08-CM-01-$G --cap B08 --layer L2-sim \
-    --out $OUT/$G --input "{\"params\":\"$OUT/params-cm.yaml\",\"launch\":\"research/navbench/b08/nexwar_nav2_cm.launch.py\"}" \
+  $R/research/.venv/bin/python $R/research/navbench/ledger.py run --exp E-B08-CM-01r2-$G --cap B08 --layer L2-sim \
+    --out $OUT/$G --input "{\"params\":\"$PF\",\"launch\":\"research/navbench/b08/nexwar_nav2_cm.launch.py\"}" \
     --config "navbench nav2, strict, n=$N seed 2000, CM stop 0.2 m front + approach 1.2 s on /nexwar/obs_occ, $G" \
     --notes "Research launch copy; deploy files untouched. Sim kinematic body; not real braking." -- \
     nice -n 10 $R/.venv/bin/python $R/research/navbench/b05/run_cl.py --policy strict -n $N \
-      --params $OUT/params-cm.yaml --launch $R/research/navbench/b08/nexwar_nav2_cm.launch.py "${EXTRA[@]}" \
+      --params $PF --launch $R/research/navbench/b08/nexwar_nav2_cm.launch.py "${EXTRA[@]}" \
       --json $OUT/$G/cl.json
 done

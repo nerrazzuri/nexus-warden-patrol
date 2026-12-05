@@ -101,3 +101,32 @@
 - 研究参数：`runs/navigation-benchmark/b01-stvl/params-stvl.yaml`。只把**局部**代价地图的障碍层换成 STVL，其他与生产相同；`voxel_decay` 3 s 等是首猜值，没有调参。
 - 冒烟：插件加载、激活，`c1_box`、`box_sudden` 各 1 次，都到达，不算结果。
 - 正式批次脚本：`research/navbench/b01/run_stvl.sh`（ROS 域 90），等低负载再跑。
+
+## 7. 连续 LIO 候选（R08，12-05 核查；**未编译、未运行**）
+
+浅克隆到 `/media/liang/E/navbench-wt/src/lio/`（723 MB）。
+
+| 候选 | 提交 | 官方 ROS 2 | 仓库 LICENSE | package.xml | NTFS 受限文件名 | 备注 |
+|---|---|---|---|---|---|---|
+| FAST-LIO2 | `7cc4175`；`ROS2` 分支 `cc3c9e8`（2026-10-25） | 有（`ROS2` 分支） | **GPL-2.0** | BSD（与 LICENSE 冲突） | 0 | 编译依赖 `livox_ros_driver2`（本机没有）：要么一起编译它的消息部分，要么做研究补丁去掉 |
+| Point-LIO | `4b86a46` | **没有**（只有 ROS 1） | 根目录是 LOAM / Livox 的 BSD-3 文本 | BSD | 0 | 用 ROS 2 要第三方移植，或自写适配；移植版本要单独登记 |
+| Faster-LIO | `8038fba` | **没有** | **GPL-2.0** | BSD（冲突） | 0 | 同上 |
+| LIO-SAM | `0be1fbe`；`ros2` 分支 `237878d`（2026-11-27） | 有（`ros2` 分支） | BSD-3 | `TODO` | 0 | 依赖 GTSAM（本机是否有待查） |
+
+**许可证**
+- GPL-2.0 的是**传染性**许可证：分发时要开放衍生作品源码。它不等于绝对禁止商业使用（用户 12-05：须核查具体义务），但进入产品前必须做法律评估。
+- package.xml 与 LICENSE 冲突的，以仓库 LICENSE 为准，并请上游或法务确认。
+- 研究阶段只在隔离环境里做对照，不进产品。
+
+**录包输入兼容性（实测）**
+- 前 / 后雷达：96 线 × 900，字段 `x, y, z, intensity`（float32）、`ring`（uint16）、`timestamp`（float64，逐点）。
+- IMU：`/front_lidar/imu`、`/rear_lidar/imu`，约 200 Hz。
+- 逐点时间戳和 IMU 都齐。各候选要的时间字段格式不同（如 FAST-LIO 的 Velodyne 模式要 float32 的相对 `time`），需要一个研究用的字段转换（离线改写录包，或转换节点），**不改原始录包**。
+
+**评价方式**
+- 没有独立真值轨迹：只报一致性 / 漂移代理。例如闭环路线起终点的偏差、与 Super-LIO（生产）和 MOLA 结果的差异。**不宣布绝对精度胜出**。
+
+**下一步**
+1. 低负载窗口编译 FAST-LIO2 `ROS2` 和 LIO-SAM `ros2`（nice 19，2 个并行任务）；
+2. 写字段转换；
+3. 在同一段录包上以 0.5 倍速回放，与 Super-LIO、MOLA 并列比较。
