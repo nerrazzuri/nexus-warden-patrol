@@ -1,7 +1,7 @@
 From 94df92189c338d5f4e1989c86c1ec97f6fcce049 Mon Sep 17 00:00:00 2001
 From: Liang <liang@liang-linux-22.04-lts>
 Date: Sat, 5 Dec 2026 12:50:05 +0800
-Subject: [PATCH 1/2] SF4: device bridge raises FaultEvent on a new fatal HAL
+Subject: [PATCH 1/3] SF4: device bridge raises FaultEvent on a new fatal HAL
  fault
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -284,7 +284,7 @@ index 00000000..7af5cb2a
 From 766aa190cde23e919dc239991bdd298c851fccc5 Mon Sep 17 00:00:00 2001
 From: Liang <liang@liang-linux-22.04-lts>
 Date: Sat, 5 Dec 2026 14:24:13 +0800
-Subject: [PATCH 2/2] SF4: persistent fatal-fault interlock (permit, preflight,
+Subject: [PATCH 2/3] SF4: persistent fatal-fault interlock (permit, preflight,
  latch, fault_ack)
 
 The first SF4 commit only aborted the running task when a NEW fatal fault
@@ -950,6 +950,75 @@ index 00000000..ee7df9f4
 +    await t.拍(1)
 +    a = _ack(t.ears)
 +    assert a["result"] == "rejected" and a["reason"].startswith("fault_unknown"), a
+-- 
+2.34.1
+
+
+From b8b85dfd94e59778367005e407c81ee771de85f1 Mon Sep 17 00:00:00 2001
+From: Liang <liang@liang-linux-22.04-lts>
+Date: Sat, 5 Dec 2026 15:15:35 +0800
+Subject: [PATCH 3/3] SF4: mobile fixtures gain capabilities.tasks.fault_ack
+
+test_site_mobile_fixtures checks that the mobile fixtures have the same shape as
+what the site serves. The only shape change from the SF4 interlock is the new
+fault_ack capability ({latched, items}); added to the three robot fixtures by
+hand instead of regenerating (regeneration rewrites every timestamp and id).
+The Dart client reads tasks by key, so the extra key is ignored until the app
+gets a confirm button (open item in the proposal).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QVvDQ5saX28S7siBGJYSY6
+---
+ mobile/test/fixtures/site_robot.json      | 4 ++++
+ mobile/test/fixtures/site_robot_busy.json | 4 ++++
+ mobile/test/fixtures/site_robots.json     | 4 ++++
+ 3 files changed, 12 insertions(+)
+
+diff --git a/mobile/test/fixtures/site_robot.json b/mobile/test/fixtures/site_robot.json
+index 93939107..2912f7db 100644
+--- a/mobile/test/fixtures/site_robot.json
++++ b/mobile/test/fixtures/site_robot.json
+@@ -28,6 +28,10 @@
+       "cover": {
+         "state": "off"
+       },
++      "fault_ack": {
++        "items": "",
++        "latched": false
++      },
+       "goto": {
+         "autonomy": "autonomous",
+         "max_speed_mps": 1.0,
+diff --git a/mobile/test/fixtures/site_robot_busy.json b/mobile/test/fixtures/site_robot_busy.json
+index c3c00327..8a24fff6 100644
+--- a/mobile/test/fixtures/site_robot_busy.json
++++ b/mobile/test/fixtures/site_robot_busy.json
+@@ -28,6 +28,10 @@
+       "cover": {
+         "state": "off"
+       },
++      "fault_ack": {
++        "items": "",
++        "latched": false
++      },
+       "goto": {
+         "autonomy": "autonomous",
+         "max_speed_mps": 1.0,
+diff --git a/mobile/test/fixtures/site_robots.json b/mobile/test/fixtures/site_robots.json
+index 5901db85..3d4d917c 100644
+--- a/mobile/test/fixtures/site_robots.json
++++ b/mobile/test/fixtures/site_robots.json
+@@ -32,6 +32,10 @@
+           "cover": {
+             "state": "off"
+           },
++          "fault_ack": {
++            "items": "",
++            "latched": false
++          },
+           "goto": {
+             "autonomy": "autonomous",
+             "max_speed_mps": 1.0,
 -- 
 2.34.1
 

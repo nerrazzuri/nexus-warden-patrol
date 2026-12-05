@@ -1,0 +1,55 @@
+# RESEARCH ONLY (E-B02-LIO-01 v2): as fastlio_rslidar96.yaml, but lidar->IMU extrinsic taken read-only from
+# deploy/superlio/nexwar.yaml lio.extrinsic.lidar_imu (column-major there; written row-major here, FAST-LIO reads
+# row-major, p_imu = R p_lidar + T). The built-in IMU shares frame_id rslidar_head but its axes differ by ~180 deg.
+# Not tuned otherwise.
+/**:
+  ros__parameters:
+    feature_extract_enable: false
+    point_filter_num: 4
+    max_iteration: 3
+    filter_size_surf: 0.5
+    filter_size_map: 0.5
+    cube_side_length: 1000.0
+    runtime_pos_log_enable: false
+    map_file_path: /dev/null
+    common:
+      lid_topic: /fl/points
+      imu_topic: /fl/imu
+      time_sync_en: false
+      time_offset_lidar_to_imu: 0.0
+    preprocess:
+      lidar_type: 2
+      scan_line: 96
+      scan_rate: 10
+      timestamp_unit: 0
+      blind: 0.5
+    mapping:
+      acc_cov: 0.1
+      gyr_cov: 0.1
+      b_acc_cov: 0.0001
+      b_gyr_cov: 0.0001
+      fov_degree: 360.0
+      det_range: 100.0
+      extrinsic_est_en: false
+      extrinsic_T:
+      - 0.004279
+      - 0.004176
+      - -0.004436
+      extrinsic_R:
+      - -0.017043
+      - -0.999855
+      - 0.00039
+      - -0.999836
+      - 0.017041
+      - -0.006199
+      - 0.006192
+      - -0.000495
+      - -0.999981
+    publish:
+      path_en: false
+      scan_publish_en: false
+      dense_publish_en: false
+      scan_bodyframe_pub_en: false
+    pcd_save:
+      pcd_save_en: false
+      interval: -1
