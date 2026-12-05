@@ -142,3 +142,27 @@ def test_db3_直接读_不要ROS(tmp_path):
     assert len(got["/front_lidar"]) == 30 and "/front_lidar/imu" not in got
     m = FM.match(got["/front_lidar"], got["/nexwar_loc/lio/odom"])
     assert m["skipped"] == 2 and m["skip_runs"] == 1
+
+
+def test_用户1205_回放帧完整性_按录包元数据数_不够或数不出来都带invalid(tmp_path):
+    def meta(d, topic, n):
+        d.mkdir()
+        (d / "metadata.yaml").write_text(f"    - topic_metadata:\n        name: {topic}\n"
+                                         f"        type: t\n      message_count: {n}\n"
+                                         "    - topic_metadata:\n        name: /front_lidar/imu\n"
+                                         "      message_count: 99999\n")
+        return d
+    bag = meta(tmp_path / "bag", "/front_lidar", 846)
+    assert "invalid" not in FM.integrity(bag, meta(tmp_path / "a", "/lio/odom", 833))   # 98.5%
+    bad = FM.integrity(bag, meta(tmp_path / "b", "/lio/odom", 261))                     # 修复前
+    assert "30.9%" in bad["invalid"]
+    assert "UNKNOWN" in FM.integrity(bag, tmp_path / "没有")["invalid"]
+    assert FM.meta_count(bag, "/front_lidar") == 846          # 不会数成 /front_lidar/imu
+
+
+def test_帧完整性要求_工具和定位包同一个值():
+    spec = importlib.util.spec_from_file_location(
+        "sl", ROOT / "packages/localizer/src/nexwar_localizer/superlio.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m.REPLAY_MIN_FRAME_RATIO == FM.MIN_FRAME_RATIO

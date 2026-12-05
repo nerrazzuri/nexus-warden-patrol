@@ -167,6 +167,12 @@ def bag_count(bag: Path, topic: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+#: 回放产物的帧完整性要求:位姿输出 / 录包雷达帧数(代理指标,分不开没收到和没处理)。不到的图在
+#: ``build.json`` 里标待复核、实验判 INVALID(用户 12-05)。暂定,跟 ``tools/lio_frame_match.py``
+#: 的 ``MIN_FRAME_RATIO`` 同值。
+REPLAY_MIN_FRAME_RATIO = 0.95
+
+
 def note_frames(work: Path, bag: Path, out: Path) -> dict[str, Any]:
     """回放完:录包里的雷达帧数、录到的位姿数,补进 :data:`TRANSPORT_FILE`(帧完整性跟着图走)。
 
@@ -178,8 +184,13 @@ def note_frames(work: Path, bag: Path, out: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         note = {}
     lidar, odom = bag_count(bag, LIDAR_TOPIC), bag_count(out, "/lio/odom")
-    note["frames"] = {"lidar": lidar, "odom": odom,
-                      "ratio": round(odom / lidar, 4) if lidar and odom is not None else None}
+    ratio = round(odom / lidar, 4) if lidar and odom is not None else None
+    note["frames"] = {"lidar": lidar, "odom": odom, "ratio": ratio,
+                      "min_ratio": REPLAY_MIN_FRAME_RATIO}
+    note["integrity"] = ("ok" if ratio is not None and ratio >= REPLAY_MIN_FRAME_RATIO else
+                         "待复核:" + ("帧数 UNKNOWN" if ratio is None else
+                                     f"位姿输出只有录包雷达帧的 {ratio:.1%}"
+                                     f"(要求 ≥ {REPLAY_MIN_FRAME_RATIO:.0%})"))
     f.write_text(json.dumps(note, ensure_ascii=False) + "\n", encoding="utf-8")
     return note
 

@@ -121,3 +121,42 @@ def test_回放只用最快那一档的核_大小核机器不落到小核():
     khz = {i: 5_300_000 for i in range(16)} | {i: 4_200_000 for i in range(16, 28)}
     assert mr.fast_cpus(khz) == list(range(16))
     assert mr.fast_cpus({0: 3_000_000, 1: 2_950_000}) == [0, 1]
+
+
+def _meta(d: Path, topic: str, n: int) -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "metadata.yaml").write_text(f"    - topic_metadata:\n        name: {topic}\n"
+                                     f"        type: x\n      message_count: {n}\n")
+    return d
+
+
+def test_用户1205_帧完整性不够_这个包作废_比较不算变差也不算持平(tmp_path: Path):
+    bag = _meta(tmp_path / "bag", "/front_lidar", 3591)
+    m: dict = {"traj": {"start_end_m": 0.5}}
+    mr.add_integrity(m, bag, _meta(tmp_path / "lio", "/lio/odom", 2916), None)   # 81.2%:M01
+    assert "81.2%" in m["integrity"]["invalid"]
+    base = {"mall3": {"traj": {"start_end_m": 0.1}}}
+    rows = mr.compare(base, {"mall3": m})
+    assert all(r.get("invalid") and not r["worse"] for r in rows)
+    assert "作废不比 1 个包" in mr.compare_md(rows)
+    assert "作废" in mr.report_md({"mall3": m})
+    ok: dict = {}
+    mr.add_integrity(ok, bag, _meta(tmp_path / "lio2", "/lio/odom", 3584), None)  # M04
+    assert "invalid" not in ok["integrity"] and ok["integrity"]["ratio"] == 0.9981
+
+
+def test_用户1205_回放定位的帧不够_定位结果作废(tmp_path: Path):
+    bag = _meta(tmp_path / "bag", "/front_lidar", 1000)
+    m: dict = {"replay": {"trusted": 1.0}}
+    mr.add_integrity(m, bag, _meta(tmp_path / "lio", "/lio/odom", 990),
+                     _meta(tmp_path / "rp", "/lio/odom", 400))
+    assert "invalid" not in m["integrity"] and "40.0%" in m["replay"]["invalid"]
+
+
+def test_用户1205_所有代码版本用同一份传输_共享内存不够就不给并说明(tmp_path: Path, monkeypatch):
+    env, why = mr.transport_env(tmp_path)
+    if env:
+        assert (tmp_path / "fastdds_offline.xml").read_text().count("SHM") == 1
+        assert env["FASTRTPS_DEFAULT_PROFILES_FILE"] == str(tmp_path / "fastdds_offline.xml")
+    else:
+        assert why.startswith("default")

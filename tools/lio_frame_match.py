@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
+import re
 import statistics as st
 import struct
 import sys
@@ -30,6 +31,12 @@ from pathlib import Path
 
 #: 位姿时刻对雷达时刻,差这么多(秒,扣掉中位偏差后)以内算同一帧。雷达 10 Hz,半个周期以内。
 MATCH_TOL_S = 0.03
+#: 回放产物的帧完整性要求(用户 12-05:没达到预先定的要求 → 实验 INVALID、地图待复核,
+#: 不悄悄当正式基线)。
+#: 量的是「位姿输出数 / 录包雷达帧数」—— **代理指标**:分不开「订阅没收到」和「收到没处理」,也含
+#: Super-LIO 起步前不出位姿的几帧;不是逐帧证据。暂定 0.95:修复前建图 81%、B02 31–48%,修复后 12 遍
+#: 最低 98.4%。跟 ``nexwar_localizer.superlio.REPLAY_MIN_FRAME_RATIO`` 同值(测试核)。
+MIN_FRAME_RATIO = 0.95
 #: 相邻两帧隔了超过这么多个周期算断档。
 GAP_PERIODS = 1.5
 #: 连续漏这么多帧以上算「停」(重启、等初值、重定位中):不在跟踪,跟「运行中漏帧」分开数。
@@ -112,6 +119,31 @@ def match(lidar: Sequence[float], odom: Sequence[float]) -> dict:
             if running > 0 else None,
             "skip_runs_first": " ".join(f"{a - lo:.1f}s×{int(k)}" for a, _, k in runs[:30]),
             "window_s": round(hi - lo, 1)}
+
+
+def meta_count(bag: Path, topic: str) -> int | None:
+    """录包 ``metadata.yaml`` 里这个话题的消息数(不读包);读不到是 None。"""
+    try:
+        text = (Path(bag) / "metadata.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.search(r"name: " + re.escape(topic) + r"\n(?:.*\n){0,12}?\s*message_count: (\d+)", text)
+    return int(m.group(1)) if m else None
+
+
+def integrity(bag: Path, lio_bag: Path, *, lidar: str = "/front_lidar",
+              odom: str = "/lio/odom") -> dict:
+    """回放用的录包 vs 回放输出:位姿输出 / 录包雷达帧数,跟 :data:`MIN_FRAME_RATIO` 比。
+    不跟被测代码走(老代码的产物也能核);不够或数不出来都带 ``invalid``。"""
+    n_lidar, n_odom = meta_count(bag, lidar), meta_count(lio_bag, odom)
+    ratio = round(n_odom / n_lidar, 4) if n_lidar and n_odom is not None else None
+    d: dict = {"bag_lidar": n_lidar, "odom_out": n_odom, "ratio": ratio,
+               "min_ratio": MIN_FRAME_RATIO, "what": "位姿输出数 / 录包雷达帧数(代理指标)"}
+    if ratio is None:
+        d["invalid"] = f"帧数 UNKNOWN({lidar} 或 {odom} 在 metadata 里没有)"
+    elif ratio < MIN_FRAME_RATIO:
+        d["invalid"] = f"位姿输出只有录包雷达帧的 {ratio:.1%}(要求 ≥ {MIN_FRAME_RATIO:.0%})"
+    return d
 
 
 def read(bag: Path, topics: Sequence[str]) -> dict[str, list[float]]:

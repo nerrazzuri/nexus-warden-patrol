@@ -239,14 +239,58 @@ def get(d: dict[str, Any], path: str) -> Any:
     return d
 
 
+def _frame_match() -> Any:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lio_frame_match",
+                                                  Path(__file__).with_name("lio_frame_match.py"))
+    m = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(m)
+    return m
+
+
+def add_integrity(m: dict[str, Any], bag: Path, build_lio: Path, replay_lio: Path | None) -> None:
+    """建图 / 回放定位用的 Super-LIO 输出 vs 录包:帧完整性不够的标作废,不进比较(用户 12-05)。"""
+    fm = _frame_match()
+    m["integrity"] = fm.integrity(bag, build_lio)
+    if replay_lio is not None and (replay_lio / "metadata.yaml").exists():
+        ri = fm.integrity(bag, replay_lio)
+        if ri.get("invalid") and not get(m, "replay.invalid"):
+            m["replay"] = {"invalid": f"回放定位帧完整性不够:{ri['invalid']},作废", "frames": ri}
+
+
+#: 回放用的传输:跑之前在 ``_run`` 里定好,建图、回放定位、所有被测代码版本都用同一份(用户 12-05:
+#: 修复前的代码只设域就走默认 UDP,建图丢约 2 成帧;回归台自己给,两份代码才是同一个传输)。
+_TRANSPORT_ENV: dict[str, str] = {}
+
+
+def transport_env(out: Path) -> tuple[dict[str, str], str]:
+    """跑回归这台机器能用共享内存就写一份 FastDDS 配置(内容取本仓库 superlio 的),否则不给并说明。"""
+    import importlib.util
+    src = Path(__file__).resolve().parents[1] / "packages/localizer/src/nexwar_localizer/superlio.py"
+    spec = importlib.util.spec_from_file_location("_regress_superlio", src)
+    S = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(S)
+    if S.shm_free() < S.OFFLINE_SHM_NEED * 4:
+        return {}, f"default(/dev/shm 只剩 {S.shm_free() // 2**20} MB,不够 4 路回放;靠帧完整性核)"
+    xml = out / "fastdds_offline.xml"
+    xml.write_text(S.OFFLINE_FASTDDS_XML, encoding="utf-8")
+    return ({"RMW_IMPLEMENTATION": "rmw_fastrtps_cpp", "FASTRTPS_DEFAULT_PROFILES_FILE": str(xml)},
+            f"shm-64MB({xml})")
+
+
 def compare(base: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
     """两次的结果(包名 → 指标)→ 每包每项:基准、新、变差没有。缺的不判。"""
     rows = []
     for name in sorted(set(base) | set(new)):
+        bad = (get(base.get(name, {}), "integrity.invalid")
+               or get(new.get(name, {}), "integrity.invalid"))
         for path, sign, tol in CHECKS:
             a, b = get(base.get(name, {}), path), get(new.get(name, {}), path)
-            worse = (a is not None and b is not None and sign * (b - a) > tol)
-            rows.append({"bag": name, "metric": path, "base": a, "new": b, "worse": worse})
+            worse = (not bad and a is not None and b is not None and sign * (b - a) > tol)
+            rows.append({"bag": name, "metric": path, "base": a, "new": b, "worse": worse,
+                         **({"invalid": bad} if bad else {})})
     return rows
 
 
@@ -254,7 +298,8 @@ def report_md(results: dict[str, Any]) -> str:
     cols = [("回到起点 m", "traj.start_end_m"), ("同处高度差 中位/最大 m", "traj.same_place_dz"),
             ("高度起伏 m", "traj.z_span_m"), ("地面倾角 中位/p90°", "ground.tilt_deg"),
             ("摆平", "level"), ("空地/障碍/未知/路沿", "grid"), ("定位可信", "replay.trusted"),
-            ("定位误差 p50/p95 m", "replay.error"), ("跳变", "replay.jumps")]
+            ("定位误差 p50/p95 m", "replay.error"), ("跳变", "replay.jumps"),
+            ("帧完整性", "integrity")]
     lines = ["| 包 | " + " | ".join(c for c, _ in cols) + " |", "|---" * (len(cols) + 1) + "|"]
     for name, m in sorted(results.items()):
         if "error" in m:
@@ -274,6 +319,8 @@ def report_md(results: dict[str, Any]) -> str:
                 v = f"{v['free']} / {v['occupied']} / {v['unknown']} / {v['curb']}"
             elif p == "replay.error" and v:
                 v = f"{v['p50']} / {v['p95']}"
+            elif p == "integrity" and v:
+                v = f"作废:{v['invalid']}" if v.get("invalid") else f"{v['ratio']:.1%}"
             elif p == "replay.trusted" and v is not None:
                 v = f"{v:.0%}"
             elif p.startswith("replay.") and get(m, "replay.invalid"):
@@ -285,13 +332,15 @@ def report_md(results: dict[str, Any]) -> str:
 
 def compare_md(rows: list[dict[str, Any]]) -> str:
     bad = [r for r in rows if r["worse"]]
-    out = [f"变差 {len(bad)} 项" + ("" if bad else "(全部持平或变好)"), "",
+    inv = sorted({r["bag"] for r in rows if r.get("invalid")})
+    out = [f"变差 {len(bad)} 项" + ("" if bad else "(全部持平或变好)")
+           + (f";作废不比 {len(inv)} 个包(帧完整性不够):{'、'.join(inv)}" if inv else ""), "",
            "| 包 | 指标 | 基准 | 新 | |", "|---|---|---|---|---|"]
     for r in rows:
         if r["base"] is None and r["new"] is None:
             continue
-        out.append(f"| {r['bag']} | {r['metric']} | {r['base']} | {r['new']} | "
-                   f"{'⚠ 变差' if r['worse'] else ''} |")
+        flag = "作废" if r.get("invalid") else ("⚠ 变差" if r["worse"] else "")
+        out.append(f"| {r['bag']} | {r['metric']} | {r['base']} | {r['new']} | {flag} |")
     return "\n".join(out) + "\n"
 
 
@@ -324,7 +373,7 @@ def _job(i: int, spec: dict[str, Any], out: Path, code: Path, cores: str, sroot:
     d.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PYTHONPATH": _pythonpath(code) + ":" + os.environ.get("PYTHONPATH", ""),
            "ROS_DOMAIN_ID": str(DOMAIN0 + i + int(cores.replace(",", "-").split("-")[0])),
-           "NEXWAR_SUPERLIO_ROOT": sroot, "PYTHONDONTWRITEBYTECODE": "1"}
+           "NEXWAR_SUPERLIO_ROOT": sroot, "PYTHONDONTWRITEBYTECODE": "1", **_TRANSPORT_ENV}
     head = ["-m", "nexwar_localizer.tools"]
     if site:
         return _site_job(spec, d, env, cores, py, lio_from)
@@ -389,7 +438,7 @@ def _replay_job(i: int, spec: dict[str, Any], out: Path, code: Path, cores: str,
     x, y, yaw = _first_pose_2d(d / "map", d / "map.work", code)
     env = {**os.environ, "PYTHONPATH": _pythonpath(code) + ":" + os.environ.get("PYTHONPATH", ""),
            "ROS_DOMAIN_ID": str(DOMAIN0 + i + int(cores.replace(",", "-").split("-")[0])),
-           "NEXWAR_SUPERLIO_ROOT": sroot, "PYTHONDONTWRITEBYTECODE": "1"}
+           "NEXWAR_SUPERLIO_ROOT": sroot, "PYTHONDONTWRITEBYTECODE": "1", **_TRANSPORT_ENV}
     cmd = ["taskset", "-c", cores, py, "-m", "nexwar_localizer.tools", "replay",
            "--bag", spec["bag"], "--prior", str(d / "map"), f"--init={x},{y},{yaw}",
            "--out", str(d / "replay"), "--engine", "superlio", "--superlio-root", sroot,
@@ -411,6 +460,10 @@ def _run(a: argparse.Namespace) -> int:
     o = a.core_offset
     cores = [f"{o + i * per}-{o + i * per + per - 1}" for i in range(len(bags))]
     t0 = time.monotonic()
+    env, transport = transport_env(a.out)
+    _TRANSPORT_ENV.clear()
+    _TRANSPORT_ENV.update(env)
+    print(f"回放传输(所有代码版本同一份):{transport}")
     old = a.out / "results.json"                 # 同一份代码分几次跑(--only):结果并进一张表
     prev = json.loads(old.read_text()) if old.exists() else {}
     if prev and prev.get("rev") != rev:
@@ -445,13 +498,21 @@ def _run(a: argparse.Namespace) -> int:
     for b in bags:
         name = b["name"]
         d = a.out / name
-        results[name] = ({"error": failed[name]} if name in failed else
-                         bag_metrics(d / "map", d / "map.work",
-                                     None if a.no_replay else d / "replay"))
+        if name in failed:
+            results[name] = {"error": failed[name]}
+            continue
+        results[name] = bag_metrics(d / "map", d / "map.work",
+                                    None if a.no_replay else d / "replay")
+        lio = d / "map.work" / "lio_bag"
+        if not (lio / "metadata.yaml").exists() and a.lio_from:
+            lio = a.lio_from / name / "map.work" / "lio_bag"
+        add_integrity(results[name], Path(b["bag"]), lio,
+                      None if a.no_replay else d / "replay" / "lio_bag")
     if old.exists():                             # 别的 --only 同时在跑:写之前再并一次
         results = {**json.loads(old.read_text()).get("bags", {}), **results}
     summary = {"code": str(code), "rev": rev, "wall_s": round(time.monotonic() - t0),
                "lio_from": str(a.lio_from) if a.lio_from else None, "site": a.site,
+               "transport": transport,
                "bags": results}
     (a.out / "results.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
     path = "站点打包" if a.site else "录包建图"

@@ -421,6 +421,8 @@ def _note_replay(work: Path) -> None:
     print(f"回放传输:{note.get('transport')}(域 {note.get('domain')});雷达 {fr.get('lidar')} 帧、"
           f"位姿 {fr.get('odom')} 条、比例 {fr.get('ratio')}"
           + (f";{note['why']}" if note.get("why") else ""))
+    if note.get("integrity", "ok") != "ok":
+        print(f"⚠ 这张图{note['integrity']}:build.json 里记着,不能悄悄当正式基线(用户 12-05)")
 
 
 def _calibrate(a: argparse.Namespace) -> int:

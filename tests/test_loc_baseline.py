@@ -258,3 +258,15 @@ def test_用户1205_AB只比代码_复用同一份SuperLIO输出(tmp_path, monke
     assert (work / "lio_bag" / "metadata.yaml").read_text() == "x"
     with pytest.raises(FileNotFoundError):
         B._lio_from("B03", tmp_path / "w" / "B03" / "repeat-01")
+
+
+def test_用户1205_同一份SuperLIO输出_哈希跟着走(tmp_path):
+    d = tmp_path / "lio_bag"
+    d.mkdir()
+    (d / "lio_bag_0.db3").write_bytes(b"abc")
+    (d / "metadata.yaml").write_text("不算进哈希")
+    h = B._dir_sha256(d)
+    (d / "metadata.yaml").write_text("改了也一样")
+    assert B._dir_sha256(d) == h
+    (d / "lio_bag_0.db3").write_bytes(b"abd")
+    assert B._dir_sha256(d) != h

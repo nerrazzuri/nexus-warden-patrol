@@ -594,6 +594,27 @@ def _lio_from(case_id: str, work: Path) -> Path | None:
     return src
 
 
+def _frame_match() -> Any:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lio_frame_match",
+                                                  Path(__file__).with_name("lio_frame_match.py"))
+    m = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(m)
+    return m
+
+
+def _dir_sha256(d: Path) -> str:
+    """录包目录里数据文件(db3 / mcap)按名字排序连起来的 sha256:同一份 Super-LIO 输出的身份。"""
+    h = hashlib.sha256()
+    for f in sorted([*d.glob("*.db3"), *d.glob("*.mcap")]):
+        h.update(f.name.encode())
+        with f.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    return h.hexdigest()
+
+
 def run_chain(c: Case, store: Path, work: Path) -> Outcome:
     """实验 B:真实录包走 Super-LIO → 定位核心 → 代理。只回放被测的这几层,覆盖范围写进结果。"""
     p = c.params
@@ -661,6 +682,13 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
     frames = tools._replay_superlio(ns)
     if not frames:
         return Outcome(c.id, "INVALID", None, {}, "Super-LIO 没出位姿")
+    # 帧完整性(用户 12-05):不够的这一遍不算,不看行为;跟被测代码版本无关地核
+    integ = _frame_match().integrity(got["bag"], work / "lio_bag",
+                                     lidar=p.get("lidar_topic", "/front_lidar"))
+    integ["lio_bag_sha256"] = _dir_sha256(work / "lio_bag")
+    if integ.get("invalid"):
+        return Outcome(c.id, "INVALID", None, {"frame_integrity": integ},
+                       f"回放帧完整性不够:{integ['invalid']}")
     fcfg = Frames.load(got["prior"] / FRAMES_FILE)
     msgs = replay.simulate(frames, fcfg, init, quality=SLIO_QUALITY)
     odom: Odom = []
@@ -697,6 +725,7 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
         "frames": len(frames), "engine": "superlio", "quality_scale": "SLIO_QUALITY",
         "superlio_root": str(root), "superlio_config_sha256": cfg_sha,
         "superlio_output_from": str(lio_from) if lio_from is not None else "这一遍自己跑",
+        "frame_integrity": integ,
         "superlio_nodes_sha256": nodes, "field_exact": exact,
         "odom": "odom_tum" if odom else "absent", "odom_mode_configured": configured,
         "odom_mode_source": "manifest" if p.get("odom_mode") in ("on", "off") else "inferred",
