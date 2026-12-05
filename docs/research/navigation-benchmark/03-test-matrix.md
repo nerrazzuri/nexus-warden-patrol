@@ -40,15 +40,15 @@
 | E-B04-EXTRA | B04 | 离线再分析 | — | B04 已有结果 | 路径形状指标；无路原因（已证明不可达 / 没找到 / 超时）；oracle 与 route_check 口径 | 6 个规划器 | 见 `work/b04-extra.md` | **DONE**：生产 lattice 无路 193 次中 143 次超 3 s（代理记超时）；144/144 不可达目标会按「未查」派给 Nav2 |
 | E-B05-CL-01 | B05/B08 | L2 | A/C/E | 仓库 `tools/navbench.py` 的 15 个场景 + 研究补充 8 个（起步侧面有人、两侧箱子、L 形拐角、迎面来人、封路改道、U 形、窄巷倒出） | 闭环局部规划与避障：每种盲带策略下的碰撞、完成率、停车 | 生产 Nav2（MPPI→RPP）+ 生产代理桥 / 守卫；盲带 legacy / strict / sealed / legacy+SF9 修复 | 碰撞（硬）、完成率、用时、停车次数 | **PROVISIONAL**：legacy、strict 完成（负载无记录）；sealed 在高负载下完成；sf9fix 变体 13:56 停掉。全部要在低负载下重跑后才进排名 |
 | E-B06-PROF-01 | B06 | OA | — | 代码 | 能力参数在各模块的取值一致性（约 13 处） | — | 列出冲突对 | 审计已做（`work/audit-B01-B06.md` §3.2），待整理成表 |
-| E-B07-REC-01 | B07 | L2 | A | 真实地图死胡同 / 窄道 | 恢复梯子在原因不同的卡住场景下的选择与次数上限 | 生产 `Nav2NavBackend` + 仿真 HAL | 是否超过「同动作 3 次」；是否按原因换策略 | NOT_RUN |
+| E-B07-REC-01 | B07 | L2 | A | 真实地图死胡同 / 窄道 | 恢复梯子在原因不同的卡住场景下的选择与次数上限 | 生产 `Nav2NavBackend` + 仿真 HAL | 是否超过「同动作 3 次」；是否按原因换策略 | 由「改版」取代 |
 | E-B08-STOP-01 | B08 | OA | — | 代码参数 + 真机记录 | 占位刹车参数下，1.0 m/s 的停车包络与实测 0.31 m/s 外推的差距 | 解析计算 | 报差距；**不改阈值** | **DONE** |
 | E-B09-FI-01 | B09/B08 | CI-1 + 仿真 HAL | — | 合成 | 故障注入矩阵：断流、旧时间戳、钟跳、杀进程、SDK 致命故障、控制权被抢 | 现有测试 + 补缺 | 每格：是否停、多久停、是否锁存 | **第一版 DONE**（`work/fi-matrix.md`）：15 格中 11 格有测试且通过；**F8 SDK 致命故障端到端不中止（FAIL）**；杀 Nav2、事件循环卡顿 NOT_RUN |
 | E-B01-SEG-01 (v3) | B01 | L1 | A/C/D | 1105-AVOIDP1、1105-PEOPLE、1120-NARROW；另用 HALL-IN 的 frames 重跑 AVOIDP1，做外参敏感性对照 | 地面分割 / 障碍分类：生产、Patchwork++ 1.4.1（原版）、局部最低点（**代理**） | 生产 | 构造真值（射线一致插入）；只统计新出现的占用格；「干净摆放」子集 | 运行中（v1 INVALID，v2 有混淆） |
 | E-B06-ELEV-01 | B06/B01 | L1 | A/C | 1120-PATROL3（160 m）、1105-ROUTE2（81 m），用现场 LIO 实时位姿 | elevation_mapping_cupy（上游 GPU 原版）对比生产逐帧分类 | 生产 | 构造真值：路线上世界坐标固定的物体 | **完成**（`work/stage3-round1-results.md`） |
 | E-B02-RELOC-01 (v2) | B02 | L1（离线） | A/C | 5 张图的虚拟扫描，查询位置不在网格上 | R01–R06（含原版 Scan Context、KISS-Matcher） | R01 | 按构造已知 | **DONE**：R06 多候选 + 统一校验 38–40/40；τ ≥ 0.8 无误接受（0/40 的 95% 上界约 8.8%）；虚拟扫描，乐观上界；3 张图待复核基线 |
-| E-B05-CTRL-01 | B05 | L2 | A/C/E | navbench 25 个场景 | 生产 / MPPI / RPP / DWB / RotationShim + RPP / Graceful；带守卫和不带守卫两组 | 生产 | 闭环（构造世界） | 待跑（低负载）；生产对照要把自研 `planned` 导航和 Nav2 MPPI→RPP 分开列 |
-| E-B08-CM-01 | B08 | L2 | A/C/E | 同上 | Nav2 Collision Monitor，加或不加代理守卫 | 生产守卫 | 同上 | **PROVISIONAL**：guard 在高负载下完成，noguard 13:56 停掉；低负载重跑 |
-| E-B07-REC-01（改版） | B07 | L2 | A | 10 个需要脱困的场景 | 代理恢复链消融（在内存里改常量） | 生产 | 同上 | 待跑 |
+| E-B05-CTRL-01 | B05 | L2 | A/C/E | navbench 25 个场景 | 生产 / MPPI / RPP / DWB / RotationShim + RPP / Graceful；带守卫和不带守卫两组 | 生产 | 闭环（构造世界） | **DONE**（12-05 低负载）：带守卫 prod 65/72，候选 61–64，planned 53；不带守卫 55–61；Graceful 带守卫可复现 `bad_alloc`；见 `work/closed-loop-tables-20261205.md` |
+| E-B08-CM-01 | B08 | L2 | A/C/E | 同上 | Nav2 Collision Monitor，加或不加代理守卫 | 生产守卫 | 同上 | **DONE**（r2 低负载）：带守卫 65/72，不带守卫 58/72；与 prod 差别在噪声内 |
+| E-B07-REC-01（改版） | B07 | L2 | A | 10 个需要脱困的场景 | 代理恢复链消融（在内存里改常量） | 生产 | 同上 | **DONE**（12-05 重跑）：23–27/30，差别在噪声内；放弃时间约 65 s → 约 35 s |
 | E-B10-EVD-01 | B10 | OA | — | 合成目录（无真实口令） | 证据工具脱敏、缺失检测、大文件 | `tools/nexwar_evidence.py` | 复现 R3/R4；内存峰值 | NOT_RUN |
 | E-B11-MISSION-01 | B11 | L2 | A/C | 真实地图 + 示例巡逻任务 | 站点 → 代理（仿真 HAL）→ Nav2 → 运动学仿真整趟 | build 39 配置 | 完成率、接管、碰撞（硬）、与合成 1000 例口径对照 | NOT_RUN（依赖 E-B05 仿真器） |
 

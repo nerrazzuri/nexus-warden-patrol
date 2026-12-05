@@ -178,3 +178,25 @@
 - **实测（仿真）：** 自研规划器在 0.85–1.2 m 的门和走廊上直接拒绝出发，明显偏保守。B04 中 Smac Lattice 在真实地图上的目标接受率是 284/288，但那是另一组场景，不能直接比；同场景的 Nav2 对照等 E-B05-CTRL-01 跑完再下结论。规划拒绝是「安全拒绝」，不是碰撞；但它限制了可用性。
 - 和 Nav2 控制器各列的对比，要等 E-B05-CTRL-01 低负载跑完（12-05 14:22 被宿主停掉，见作废记录）。
 - 不能用守卫拦下的次数给控制器本身打安全分。
+
+## 12-05 低负载闭环批次（E-B05-CTRL-01、E-B08-CM-01r2、E-B01-STVL-01、E-B07-REC-01、E-B05-CL-01 r2；L2 仿真，LAB_VERIFIED）
+
+- 完整表：`closed-loop-tables-20261205.md`（自动生成，含每场景结果、Nav2 超时拍、回退运行数）。所有有效列的回退运行数都是 0；作废批次见 `stage3-candidate-matrix.md` §3。
+- 复现噪声：同一配置（prod 带守卫 vs r2 strict）两次独立运行合计都是 65/72，单场景最多差 1/3（l_corner、oncoming_person）。
+
+| 组 | 合计 /72（行进中碰撞 / 停着被撞） |
+|---|---|
+| 带守卫 | planned 53（1/0）；prod 65（3/0）；MPPI 63（2/0）；DWB 64（1/1）；RotationShim+RPP 62（0/1）；RPP 61（0/1）；Graceful 61（0/1）；CM 65（3/0）；STVL 67（1/1） |
+| 不带守卫（仅仿真） | prod 59（11/0）；MPPI 61（9/0）；DWB 61（7/0）；RPP 55（9/0）；Shim 55（9/0）；Graceful 55（8/1）；CM 58（8/3）；STVL 58（12/0） |
+| 盲带 r2（Nav2 prod） | strict 65（1/1）；legacy 61（6/3）；sealed 63（2/1）；legacy + SF9 修复 66（1/3） |
+| 恢复消融 /30 | prod 23；noladder 26；no_uturn 24；no_edge 25；fast10 27（全部无碰撞） |
+
+- 控制器专有失败：RPP / Shim 在 long_route_90s、narrow_backout 0/3；DWB 在 roadnet_L 0/3；Graceful 带守卫在 goal_ahead_near 种子 2001 两次报 `std::bad_alloc`（第 1 次进程退出，作废）。
+- 用时中位（带守卫、成功运行）：DWB 16.7 s、prod 21.3、MPPI 21.4、RPP 28.5、Shim 30.0、Graceful 31.5。
+- **第一轮建议**：控制器保留 prod；替换候选 DEFER；STVL / CM DEFER（差别在噪声内）；恢复梯队证据不足；SF9 修复在闭环里 sf9 场景 1/6 → 6/6。详见 `研究线阶段汇报-20261205.md`。
+- **未记录的指标**：危险命令、误拦、振荡、倒车、转向、接管（下一轮补逐拍记录）。
+
+## 外参扰动与 LIO（本轮新增）
+
+- E-B01-EXT-01：见 `b01-ext-sweep.md`。±2° / ±5 cm 内没有超出 RANSAC 噪声底的单调敏感；逐帧 RANSAC 换种子本身就让 low15@3m 波动 6–12 个百分点。
+- E-B02-LIO-01：见 `b02-lio-results.md`（PROVISIONAL，只有一致性代理）。
