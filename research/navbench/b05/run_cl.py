@@ -55,6 +55,9 @@ def main():
                     help="planned = Nexus Warden's own planned navigation (no Nav2); reviewed 12-05: list it separately")
     ap.add_argument("--no-guard", action="store_true",
                     help="research: agent guard always says ok (controller's own behaviour; NOT a safe config)")
+    ap.add_argument("--metrics", action="store_true",
+                    help="R-METRIC: per-tick raw/sent/executed command log + independent geometric judge "
+                         "(observe only; metrics.py); ticks saved next to --json as .ticks.json.gz")
     a = ap.parse_args()
     _domain_lock()
     src = Path(a.src).resolve()
@@ -103,6 +106,10 @@ def main():
                         res.extra["late_ticks"] = res.extra.get("late_ticks", 0) + 1
                     res.extra["active_ticks"] = res.extra.get("active_ticks", 0) + 1
 """
+        if a.metrics:      # R-METRIC: Nav2 response wall time per tick (desktop; not Orin)
+            patches[k] = ("                    _w0 = time.monotonic()\n" + patches[k] +
+                          "                    res.extra.setdefault(\"nav2_wait_ms\", []).append("
+                          "round((time.monotonic() - _w0) * 1000, 1))\n")
     for k, v in patches.items():
         code = code.replace(k, v)
     nb = types.ModuleType("navbench")
@@ -156,12 +163,32 @@ def main():
     nb.load.__defaults__ = (tmp,)          # load(path=SCENARIOS) bound its default at def time
 
     orig_run = nb.run_planned
+    ticks_out = {}
+    if a.metrics:
+        sys.path.insert(0, str(HERE))
+        import metrics as M
+        M.install(toa)
 
     async def run(sc, defaults, seed, backend="planned"):
         stand["s"] = float(sc.get("stand_s", 0.0))
-        return await orig_run(sc, defaults, seed, backend=backend)
+        if not a.metrics:
+            return await orig_run(sc, defaults, seed, backend=backend)
+        M.CUR["want"], M.CUR["rec"] = (sc, backend), None
+        try:
+            res = await orig_run(sc, defaults, seed, backend=backend)
+        finally:
+            M.CUR["want"] = None
+        rec = M.CUR.pop("rec", None)
+        M.CUR["rec"] = None
+        if rec is not None:
+            res.extra["m"] = rec.summary(res)
+            ticks_out[f"{sc['name']}#{seed}"] = rec.ticks
+        return res
     nb.run_planned = run
     nb.BACKENDS["nav2"] = lambda sc, d, seed: run(sc, d, seed, backend="nav2")
+    # 12-05 stage 4: the planned backend was still bound to the ORIGINAL run_planned (BACKENDS dict built at import),
+    # so stand_s (sf9 scenarios) and any wrapper were silently skipped for --backend planned. Fixed here.
+    nb.BACKENDS["planned"] = lambda sc, d, seed: run(sc, d, seed, backend="planned")
 
     only = {s for s in a.only.split(",") if s} or None
     t0 = time.time()
@@ -180,7 +207,12 @@ def main():
            "navbench_research_patches": patches,
            "params": a.params or "deploy/nav2/params.yaml", "overlay": a.overlay, "no_guard": a.no_guard, "overrides": overrides, "launch": a.launch or "deploy/nav2/nexwar_nav2.launch.py",
            "robot": nb.ROBOT, "rows": rows, "results": [asdict(r) for r in results]}
+    out["metrics"] = a.metrics
     Path(a.json).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str))
+    if a.metrics:
+        import gzip
+        with gzip.open(str(Path(a.json).with_suffix(".ticks.json.gz")), "wt", encoding="utf-8") as f:
+            json.dump(ticks_out, f, ensure_ascii=False, default=str)
 
 
 if __name__ == "__main__":
