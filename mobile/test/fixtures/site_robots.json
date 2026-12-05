@@ -32,6 +32,10 @@
           "cover": {
             "state": "off"
           },
+          "fault_ack": {
+            "items": "",
+            "latched": false
+          },
           "goto": {
             "autonomy": "autonomous",
             "max_speed_mps": 1.0,
