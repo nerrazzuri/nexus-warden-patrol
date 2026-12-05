@@ -57,11 +57,11 @@ def 生产策略(monkeypatch):
 
 def test_锁存_文件不存在_按锁着_并落盘(tmp_path, 生产策略):
     fl = FaultLatch(tmp_path / FILE_NAME, now_ms=_钟())
-    assert fl.latched and "不存在" in fl.latched and fl.gen == 1
+    assert fl.latched and "不存在" in fl.latched and fl.gen >= fault_latch.BAD_LOAD_GEN_BASE
     d = json.loads((tmp_path / FILE_NAME).read_text(encoding="utf-8"))
-    assert d["latched"] == fl.latched and d["gen"] == 1
+    assert d["latched"] == fl.latched and d["gen"] == fl.gen
     again = FaultLatch(tmp_path / FILE_NAME, now_ms=_钟())
-    assert again.latched == fl.latched and again.gen == 1, "重启读回同一个锁存"
+    assert again.latched == fl.latched and again.gen == fl.gen, "重启读回同一个锁存"
 
 
 @pytest.mark.parametrize("内容", [
@@ -276,3 +276,52 @@ async def test_端到端_能力里报锁存世代_存储错误_故障来源(台)
     fa = t.rt._extra_tasks()["fault_ack"]
     assert fa["latched"] and fa["gen"] == t.rt.fault_latch.gen and fa["source"] == "fresh"
     assert fa["store_error"] == ""
+
+
+# ------------------------------------------------------------ DEV-42 反例审查补的
+
+def test_DEV42_文件丢了重锁_世代不从1数_丢之前发出的小世代确认撞不上(tmp_path, 生产策略):
+    f = tmp_path / FILE_NAME
+    fl = FaultLatch(f, now_ms=_钟())
+    fl.ack(fl.gen, by="装机")
+    fl.latch("左前腿过流")
+    old = fl.gen                                          # 操作员看到的是这一次(小号)
+    f.unlink()                                            # 文件丢了 / 首次装机 / 被删
+    fl2 = FaultLatch(f, now_ms=_钟())
+    assert fl2.latched and fl2.gen >= fault_latch.BAD_LOAD_GEN_BASE
+    assert fl2.ack(old, by="admin").startswith("stale_gen") and fl2.latched
+    assert fl2.ack(1, by="admin").startswith("stale_gen")
+    f.write_text("{坏了")
+    fl3 = FaultLatch(f, now_ms=_钟())
+    assert fl3.gen >= fault_latch.BAD_LOAD_GEN_BASE and fl3.latched
+
+
+def test_DEV42_同一条故障又发生一次_也加世代(tmp_path):
+    fl = FaultLatch(tmp_path / FILE_NAME, now_ms=_钟())
+    fl.latch("左前腿过流")
+    g = fl.gen
+    fl.latch("左前腿过流")                                   # 还是那一次(一直在):不加
+    assert fl.gen == g
+    fl.latch("左前腿过流", new_occurrence=True)               # 消了又来
+    assert fl.gen == g + 1
+    assert json.loads((tmp_path / FILE_NAME).read_text(encoding="utf-8"))["gen"] == g + 1
+
+
+async def test_DEV42_端到端_同一条故障消了又来_操作员按上一次的世代确认_拒(台):
+    t = 台
+    await t.连()
+    t.dog.inject_fault("7", True, "左前腿过流")
+    await t.拍(3)
+    t.dog.clear_faults()
+    await t.拍(3)
+    seen = t.rt.fault_latch.gen                           # 操作员看到的
+    t.dog.inject_fault("7", True, "左前腿过流")            # 同一条,又发生了一次
+    await t.拍(2)
+    t.dog.clear_faults()
+    await t.拍(3)
+    assert t.rt.fault_latch.gen > seen
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": seen, "by": "admin"}, "a9", t.c))
+    await t.拍(1)
+    a = _ack(t.ears)
+    assert a["result"] == "rejected" and a["reason"].startswith("stale_gen"), a
+    assert t.rt.fault_latch.latched

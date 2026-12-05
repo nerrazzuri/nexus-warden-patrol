@@ -2126,8 +2126,11 @@ class AgentRuntime:
         致命故障在 → ``fatal``(同时锁存);消了但没人确认 → ``latched``;
         读不到 / 过期 → ``unknown``。"""
         kind, txt = self._device_fault_state()
+        # DEV-42:从「没致命故障」变成「有」= 新的一次发生,同样内容也加世代(操作员看到的是上一次)
+        fresh = kind == "fatal" and getattr(self, "_fatal_prev", None) != "fatal"
+        self._fatal_prev = kind
         if kind == "fatal":
-            self.fault_latch.latch(txt)                   # 先落盘;写不进去内存里也锁着
+            self.fault_latch.latch(txt, new_occurrence=fresh)   # 先落盘;写不进去内存里也锁着
             return kind, txt
         if self.fault_latch.latched is not None:
             return "latched", self.fault_latch.latched

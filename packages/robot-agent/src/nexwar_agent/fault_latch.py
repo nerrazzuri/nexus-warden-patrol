@@ -14,6 +14,13 @@
 来了新故障、或者别人已经确认过)就拒,防止确认竞态把没看过的新故障一起放掉。
 
 **先落盘再改内存**,写法同 ``homes.py``:临时文件、fsync、换名、fsync 目录。
+
+DEV-42 反例审查补的两条:
+
+- 文件不存在 / 坏了重新锁时,世代号**不从 1 数**:取一个 2^31 以上的随机起点。不然丢文件以前
+  (或者重启以前)发出、还没送到的确认带着小世代号,正好撞上「文件不存在」那次锁存,没人看过就解了;
+- 同一条故障**消了又来**(新的一次发生)也加世代(:meth:`latch` 的 ``new_occurrence``):操作员看到的是
+  上一次,中间又发生过一次,他的确认不该把这一次也放掉。
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +40,8 @@ VERSION = 1
 #: 核对源码里的值没被改掉(同磁盘隔离那套)。
 MISSING_POLICY = "latch"
 MISSING_WHY = "故障锁存文件不存在(首次安装或被删),确认一次当前没有致命故障后才签运动许可"
+#: 文件不存在 / 坏了重新锁时世代号的随机起点(见模块说明)
+BAD_LOAD_GEN_BASE = 1 << 31
 
 
 class FaultLatch:
@@ -80,7 +90,8 @@ class FaultLatch:
 
     def _lock_after_bad_load(self, why: str) -> None:
         log.warning("%s:按锁着处理", why)
-        self.gen += 1
+        # 世代不从 1 数(见模块说明):丢文件前后的确认撞不上
+        self.gen = max(self.gen + 1, BAD_LOAD_GEN_BASE + secrets.randbelow(BAD_LOAD_GEN_BASE))
         self.latched = why
         self._write()                     # 写不进去也锁着(store_error 记下)
 
@@ -109,9 +120,9 @@ class FaultLatch:
         self.store_error = ""
         return True
 
-    def latch(self, why: str) -> None:
-        """锁上(内容变了才加世代、落盘)。落盘失败内存里照样锁着。"""
-        if self.latched == why:
+    def latch(self, why: str, *, new_occurrence: bool = False) -> None:
+        """锁上(内容变了、或者是新的一次发生才加世代、落盘)。落盘失败内存里照样锁着。"""
+        if self.latched == why and not new_occurrence:
             return
         self.gen += 1
         self.latched = why
