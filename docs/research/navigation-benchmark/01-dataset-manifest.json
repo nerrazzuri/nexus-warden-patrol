@@ -1,0 +1,4662 @@
+{
+ "generated_at": "2026-12-05T09:07:14+08:00",
+ "generator": "Claude Code 子代理只读盘点(python yaml 读 metadata.yaml、du、ls、find -maxdepth、stat;<50MB 小文件 sha256;sqlite immutable 只读 11-05 各包首条消息头)",
+ "rules": [
+  "只读:未删除 / 移动 / 改名 / touch / 写入任何数据目录,未改元数据",
+  ">1 GB 文件不算 sha256;沿用文档 / 冻结清单里的已记录哈希并注明来源,否则 NOT_COMPUTED",
+  "只对 <50 MB 小文件算 sha256(metadata.yaml、地图 yaml/pgm/pcd/json、tum、json)",
+  "未运行 ros2 bag play,未启动 ROS 节点,未向外部服务发送任何内容",
+  "git worktree 只读其 runs/ 目录",
+  "切分规则:不同场地 / 日期 / 路线进不同 split;同一包只进一个 split;12-03 POC 数据只进 DEV"
+ ],
+ "disks": {
+  "/ (nvme1n1p6, 含 /home)": {
+   "size": "223 GiB",
+   "free": "13.7 GiB"
+  },
+  "/media/liang/E": {
+   "size": "237 GiB",
+   "free": "55.5 GiB"
+  },
+  "/media/liang/New Volume": {
+   "size": "514 GiB",
+   "free": "40.4 GiB"
+  },
+  "/media/liang/0C6A59446A592C28": {
+   "size": "417 GiB",
+   "free": "87.6 GiB"
+  }
+ },
+ "odd_definitions": {
+  "A": "室内结构化",
+  "B": "工业",
+  "C": "室外结构化",
+  "D": "室外非结构化",
+  "E": "高动态",
+  "F": "低质量感知",
+  "unknown": "文档 / 路径无法判断"
+ },
+ "split_summary": {
+  "DEV": [
+   "SD1203-FULL",
+   "SD1203-SMALL",
+   "SD1203-B02",
+   "TG1117-LIO",
+   "MALL3-1102-LIO",
+   "OFFICE1-1102-ODOM",
+   "LOCIMPL-B02-REPLAYS",
+   "PATROL-LOCAB-LIO"
+  ],
+  "CAL": [
+   "C40221-1120-FOV",
+   "C40221-1120-NARROW",
+   "C40221-1120-PATROL3"
+  ],
+  "VALIDATION": [
+   "C40221-1105-AVOIDP1",
+   "C40221-1105-AVOIDR2",
+   "C40221-1105-PLAZA",
+   "C40221-1105-PEOPLE-THERMAL",
+   "C40221-1105-PEOPLE-W74"
+  ],
+  "ACCEPTANCE": [],
+  "ACCEPTANCE_note": "本地无合格数据;建议 12-07 L1/L2 ACC 组",
+  "N/A": [
+   "SIM-NAV-ORACLE-1109"
+  ]
+ },
+ "datasets": [
+  {
+   "path": "/media/liang/E/nexwar-bags-2026-12-03/nav-20261203-145355",
+   "size_bytes": 94181348521,
+   "size": "87.7 GiB",
+   "storage": "db3(sqlite3;metadata 的 storage_identifier 为空,按文件后缀判断)",
+   "rosbag2_version": 5,
+   "compression": "none",
+   "start_utc": "2026-12-03T06:53:56Z",
+   "end_utc": "2026-12-03T07:29:03Z",
+   "start_local_+08": "2026-12-03T14:53:56+08:00",
+   "end_local_+08": "2026-12-03T15:29:03+08:00",
+   "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+   "duration_s": 2106.987,
+   "message_count": 1947358,
+   "topics": [
+    {
+     "name": "/cmd_vel",
+     "type": "geometry_msgs/msg/Twist",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/front_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 20884,
+     "rate_hz": 9.91
+    },
+    {
+     "name": "/front_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 420206,
+     "rate_hz": 199.43
+    },
+    {
+     "name": "/imu_driver/imu_central",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/meb/pred_path",
+     "type": "nav_msgs/msg/Path",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/navigation_cmd",
+     "type": "robots_dog_msgs/msg/NavigationCmd",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/nexwar_loc/lio/imu/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 354588,
+     "rate_hz": 168.29
+    },
+    {
+     "name": "/nexwar_loc/lio/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 17728,
+     "rate_hz": 8.41
+    },
+    {
+     "name": "/nexwar_loc/lio/robo/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 354582,
+     "rate_hz": 168.29
+    },
+    {
+     "name": "/nexwar_loc/mavros/vision_pose/pose",
+     "type": "geometry_msgs/msg/PoseStamped",
+     "count": 17728,
+     "rate_hz": 8.41
+    },
+    {
+     "name": "/odom/current_pose",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 59984,
+     "rate_hz": 28.47
+    },
+    {
+     "name": "/odom/mc_odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 101970,
+     "rate_hz": 48.4
+    },
+    {
+     "name": "/rear_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 20695,
+     "rate_hz": 9.82
+    },
+    {
+     "name": "/rear_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 420242,
+     "rate_hz": 199.45
+    },
+    {
+     "name": "/robot_roamerx/is_in_nav_control",
+     "type": "std_msgs/msg/Bool",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/tf",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 77712,
+     "rate_hz": 36.88
+    },
+    {
+     "name": "/tf_static",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 59986,
+     "rate_hz": 28.47
+    },
+    {
+     "name": "/uni_best_nav",
+     "type": "robots_dog_msgs/msg/UniBestNav",
+     "count": 21053,
+     "rate_hz": 9.99
+    }
+   ],
+   "sensors": {
+    "front_lidar": "present",
+    "rear_lidar": "present",
+    "front_lidar_imu": "present",
+    "rear_lidar_imu": "present",
+    "central_imu(/imu_driver/imu_central)": "registered_0_msgs",
+    "mc_odom(/odom/mc_odom)": "present",
+    "current_pose(/odom/current_pose)": "present",
+    "cmd_vel": "registered_0_msgs",
+    "cmd_vel_nav": "absent",
+    "tf": "present",
+    "tf_static": "present",
+    "cameras": "absent",
+    "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+   },
+   "hashes": [
+    {
+     "file": "nav-20261203-145355_0.db3",
+     "sha256": "d7bac73635b0a35cf1039f721c184bddcbfe516e3e9f0f1ba9353ad8008cae86",
+     "source": "recorded: /home/liang/nexwar-bags/2026-12-03/sha256-88g-desktop.txt 与 sha256-88g-laptop.txt(两端一致);POC 文档 0.6。本次未重算(>1GB)"
+    },
+    {
+     "file": "metadata.yaml",
+     "sha256": "07d2b839d59761ab87b4628f28f775dca408b49303b679011899993e3cf5e7c1",
+     "source": "recorded(同上)+ 本次重算一致"
+    }
+   ],
+   "id": "SD1203-FULL",
+   "kind": "raw_field",
+   "site": "Sime Darby(马来西亚,12-03 POC 演讲会现场)",
+   "date": "2026-12-03",
+   "robot_id": "C40221(推断:Orin homes.json 含 office/mall/plaza-c40221 全部历史图,现场 Wi-Fi XG2WIFI_C40221;文档未逐字写明)",
+   "odd": {
+    "class": [
+     "C",
+     "A",
+     "E?"
+    ],
+    "basis": "POC-1203-演讲会-路上画面.md:起点到舞台「远,室外进室内,中间墙多、转弯多」;地图 build.json 路沿格 85163 → 室外结构化 + 室内;演讲会现场人多(E 为推断)"
+   },
+   "purpose": "POC 自主巡逻 / 故障取证原包(冻结)",
+   "known_events": [
+    "14:55:28 巡逻「临时路线13点」受理(图 20261203-1-dn1);14:55:57–14:58:19 定位丢(off_map)",
+    "14:58:14/27/41 遥控接管 ×3",
+    "15:03:33–15:04:40 loc_wrong_solution ×5,位置约 (-46,-12);15:04–15:08 全图找位置连续被拒(歧义 0.47/0.44)",
+    "15:11:49、15:12:18 人给位置 (-1.0,-0.91,0.14) → 15:13:14 loc_not_found(B02 切片即此段)",
+    "15:13:38–15:17:40 控制权在厂家 App 端,Orin 接管被拒;15:13:47–15:14:03 手动约 5 m、15:14:54–15:15:05 手动约 4.6 m(74 条 Move 全部来自 [robot_remote])",
+    "15:14:04.459 Super-LIO 断档约 49 s 后重新输出并立即发散(三维最大约 16 km);录包里没有「55 万」",
+    "15:14:06 操作员切图到 20261202-1-dn1-dn1-dn1-dn1(map-2);15:17:08 在 map-2 人给位置;15:18:59 起 nav_blocked",
+    "前雷达录包链路缺帧约 1.6%(86 s 缺 14 帧,现场卡 L1L2);/robot_control_server/nav_pose 没录上;定位桥/定位器状态不在包里(不走 ROS)",
+    "时刻均为站点钟/录包接收钟(+08)"
+   ],
+   "clock": {
+    "header_clock": "RK3588 厂家板钟(雷达、雷达 IMU、/odom/mc_odom、/odom/current_pose 消息头同一个钟)",
+    "header_minus_receive_s": -19880142.9,
+    "source": "docs/定位后端离线对照-计划.md §0(tools/bag_slice.py 抽查 B02 切片首帧);本次只读复核切片首帧:/odom/mc_odom 与 /front_lidar/imu 均 19,880,142.9 s",
+    "related": "厂家板 12-04 实测比真实时间慢 19,880,141 s(POC 文档 0.5);Orin 比站点钟慢约 0.66 s(推算);雷达点时间戳由驱动按消息头合成,真实采样时差从包里看不出",
+    "receive_clock": "录包机 = Orin 系统钟(88G 原包);L1/L2 起改为笔记本录包"
+   },
+   "related_maps": [
+    "MAP-SD1203-1(20261203-1-dn1)",
+    "MAP-SD1202-1(20261202-1-dn1-dn1-dn1-dn1,map-2)"
+   ],
+   "ground_truth": "none found(无 RTK、无测量点、无标记;build.json geo「录包里没有 RTK 解」;MOLA/Super-LIO 在 B02 段一致收敛到 A 点 (-0.82,-5.83) 也不是真值)",
+   "split": "DEV",
+   "split_reason": "12-03 POC 数据已大量用于排障(H1–H5、B01–B03、E00–E04),规则要求只进 DEV",
+   "sidecar_evidence": {
+    "path": "/home/liang/nexwar-bags/2026-12-03/field-diag",
+    "size": "567.6 MiB",
+    "contents": "录包日志 nav-20261203-145355.log、站点 site.db 副本与 robot-logs 三批(08:14/10:20/15:06)、厂家板 robot-launch-log(robot_remote/motion_control/robot_control_server)、12-02 journal、L0 只读记录、两张地图",
+    "recorded_hashes": "robot_remote.stdout 8312df5f…a027、motion_control.stdout 92d8bbfe…da39、robot_control_server.stdout 4ed5b4ef…a9c1(POC 文档 0.5,只有缩写);site.db 副本 5a5a423e…6f6f3f"
+   },
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B02",
+     "B03",
+     "B04",
+     "B05",
+     "B08",
+     "B09",
+     "B10"
+    ],
+    "notes": "B05 只有原始点云、无 costmap;B08/B09/B10 需配合 field-diag(site.db、厂家板日志、robot-logs 到 15:06);/cmd_vel 0 条、中心 IMU 0 条"
+   },
+   "capabilities": {
+    "B": [
+     "B01",
+     "B02",
+     "B03",
+     "B08",
+     "B09",
+     "B10",
+     "B11"
+    ],
+    "notes": "B05 只有原始点云、无 costmap;B08/B09/B10 需配合 field-diag(site.db、厂家板日志、robot-logs 到 15:06);/cmd_vel 0 条、中心 IMU 0 条"
+   }
+  },
+  {
+   "path": "/home/liang/nexwar-bags/2026-12-03/DERIVED_PARTIAL/nav-20261203-small",
+   "size_bytes": 1080463770,
+   "size": "1.0 GiB",
+   "storage": "db3(sqlite3)",
+   "rosbag2_version": 5,
+   "compression": "none",
+   "start_utc": "2026-12-03T06:53:56Z",
+   "end_utc": "2026-12-03T07:29:03Z",
+   "start_local_+08": "2026-12-03T14:53:56+08:00",
+   "end_local_+08": "2026-12-03T15:29:03+08:00",
+   "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+   "duration_s": 2106.987,
+   "message_count": 1905779,
+   "topics": [
+    {
+     "name": "/cmd_vel",
+     "type": "geometry_msgs/msg/Twist",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/front_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 420206,
+     "rate_hz": 199.43
+    },
+    {
+     "name": "/imu_driver/imu_central",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/meb/pred_path",
+     "type": "nav_msgs/msg/Path",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/navigation_cmd",
+     "type": "robots_dog_msgs/msg/NavigationCmd",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/nexwar_loc/lio/imu/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 354588,
+     "rate_hz": 168.29
+    },
+    {
+     "name": "/nexwar_loc/lio/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 17728,
+     "rate_hz": 8.41
+    },
+    {
+     "name": "/nexwar_loc/lio/robo/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 354582,
+     "rate_hz": 168.29
+    },
+    {
+     "name": "/nexwar_loc/mavros/vision_pose/pose",
+     "type": "geometry_msgs/msg/PoseStamped",
+     "count": 17728,
+     "rate_hz": 8.41
+    },
+    {
+     "name": "/odom/current_pose",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 59984,
+     "rate_hz": 28.47
+    },
+    {
+     "name": "/odom/mc_odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 101970,
+     "rate_hz": 48.4
+    },
+    {
+     "name": "/rear_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 420242,
+     "rate_hz": 199.45
+    },
+    {
+     "name": "/robot_roamerx/is_in_nav_control",
+     "type": "std_msgs/msg/Bool",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/tf",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 77712,
+     "rate_hz": 36.88
+    },
+    {
+     "name": "/tf_static",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 59986,
+     "rate_hz": 28.47
+    },
+    {
+     "name": "/uni_best_nav",
+     "type": "robots_dog_msgs/msg/UniBestNav",
+     "count": 21053,
+     "rate_hz": 9.99
+    }
+   ],
+   "sensors": {
+    "front_lidar": "absent",
+    "rear_lidar": "absent",
+    "front_lidar_imu": "present",
+    "rear_lidar_imu": "present",
+    "central_imu(/imu_driver/imu_central)": "registered_0_msgs",
+    "mc_odom(/odom/mc_odom)": "present",
+    "current_pose(/odom/current_pose)": "present",
+    "cmd_vel": "registered_0_msgs",
+    "cmd_vel_nav": "absent",
+    "tf": "present",
+    "tf_static": "present",
+    "cameras": "absent",
+    "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+   },
+   "hashes": [
+    {
+     "file": "nav-20261203-small_0.db3",
+     "sha256": "a26cf729e11b381bc3bb0fbfbc2071f4a6405bf22d042c17a9a66d5d33a23d1e",
+     "source": "recorded: field-diag/SHA256-local-20261203.txt;docs/2026-12-03-H3-初步时间线.md(笔记本/台式机两端一致)。本次未重算(>1GB)"
+    },
+    {
+     "file": "metadata.yaml",
+     "sha256": "088a076d06df88514ac0e2d3ca12468a16b3d4d7303654f102c1ed7cd9140644",
+     "source": "recorded(同上)+ 本次重算一致"
+    }
+   ],
+   "id": "SD1203-SMALL",
+   "kind": "derived_partial(去掉两路雷达点云的瘦身包,源 = SD1203-FULL 全时段)",
+   "site": "Sime Darby(马来西亚,12-03 POC 演讲会现场)",
+   "date": "2026-12-03",
+   "robot_id": "C40221(推断:Orin homes.json 含 office/mall/plaza-c40221 全部历史图,现场 Wi-Fi XG2WIFI_C40221;文档未逐字写明)",
+   "odd": {
+    "class": [
+     "C",
+     "A",
+     "E?"
+    ],
+    "basis": "POC-1203-演讲会-路上画面.md:起点到舞台「远,室外进室内,中间墙多、转弯多」;地图 build.json 路沿格 85163 → 室外结构化 + 室内;演讲会现场人多(E 为推断)"
+   },
+   "purpose": "POC 取证瘦身包(笔记本 12-03 15:33 生成,ros2 bag convert,配置 field-diag/small.yaml)",
+   "known_events": [
+    "同 SD1203-FULL;没有点云,只能看位姿 / 里程 / IMU / tf"
+   ],
+   "clock": {
+    "header_clock": "RK3588 厂家板钟(雷达、雷达 IMU、/odom/mc_odom、/odom/current_pose 消息头同一个钟)",
+    "header_minus_receive_s": -19880142.9,
+    "source": "docs/定位后端离线对照-计划.md §0(tools/bag_slice.py 抽查 B02 切片首帧);本次只读复核切片首帧:/odom/mc_odom 与 /front_lidar/imu 均 19,880,142.9 s",
+    "related": "厂家板 12-04 实测比真实时间慢 19,880,141 s(POC 文档 0.5);Orin 比站点钟慢约 0.66 s(推算);雷达点时间戳由驱动按消息头合成,真实采样时差从包里看不出",
+    "receive_clock": "录包机 = Orin 系统钟(88G 原包);L1/L2 起改为笔记本录包"
+   },
+   "related_maps": [
+    "MAP-SD1203-1",
+    "MAP-SD1202-1"
+   ],
+   "ground_truth": "none found",
+   "split": "DEV",
+   "split_reason": "派生自 SD1203-FULL,同源同 split",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B03",
+     "B04",
+     "B08",
+     "B09"
+    ],
+    "notes": "无点云 → 不能做 B02 重定位 / B05 感知;适合时间线与 Super-LIO 输出发散分析"
+   },
+   "capabilities": {
+    "B": [
+     "B02",
+     "B03",
+     "B08",
+     "B09",
+     "B10"
+    ],
+    "notes": "无点云 → 不能做 B02 重定位 / B05 感知;适合时间线与 Super-LIO 输出发散分析"
+   }
+  },
+  {
+   "path": "/home/liang/nexwar-bags/2026-12-03/slices/b02-151149",
+   "size_bytes": 3747628164,
+   "size": "3.5 GiB",
+   "storage": "db3(sqlite3)",
+   "rosbag2_version": 5,
+   "compression": "none",
+   "start_utc": "2026-12-03T07:11:49Z",
+   "end_utc": "2026-12-03T07:13:14Z",
+   "start_local_+08": "2026-12-03T15:11:49+08:00",
+   "end_local_+08": "2026-12-03T15:13:14+08:00",
+   "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+   "duration_s": 85.998,
+   "message_count": 48327,
+   "topics": [
+    {
+     "name": "/cmd_vel",
+     "type": "geometry_msgs/msg/Twist",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/front_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 846,
+     "rate_hz": 9.84
+    },
+    {
+     "name": "/front_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 17116,
+     "rate_hz": 199.03
+    },
+    {
+     "name": "/imu_driver/imu_central",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/meb/pred_path",
+     "type": "nav_msgs/msg/Path",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/navigation_cmd",
+     "type": "robots_dog_msgs/msg/NavigationCmd",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/nexwar_loc/lio/imu/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 11,
+     "rate_hz": 0.13
+    },
+    {
+     "name": "/nexwar_loc/lio/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 1,
+     "rate_hz": 0.01
+    },
+    {
+     "name": "/nexwar_loc/lio/robo/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 11,
+     "rate_hz": 0.13
+    },
+    {
+     "name": "/nexwar_loc/mavros/vision_pose/pose",
+     "type": "geometry_msgs/msg/PoseStamped",
+     "count": 1,
+     "rate_hz": 0.01
+    },
+    {
+     "name": "/odom/current_pose",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 2465,
+     "rate_hz": 28.66
+    },
+    {
+     "name": "/odom/mc_odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 4151,
+     "rate_hz": 48.27
+    },
+    {
+     "name": "/rear_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 819,
+     "rate_hz": 9.52
+    },
+    {
+     "name": "/rear_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 17115,
+     "rate_hz": 199.02
+    },
+    {
+     "name": "/robot_roamerx/is_in_nav_control",
+     "type": "std_msgs/msg/Bool",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/tf",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 2466,
+     "rate_hz": 28.68
+    },
+    {
+     "name": "/tf_static",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 2465,
+     "rate_hz": 28.66
+    },
+    {
+     "name": "/uni_best_nav",
+     "type": "robots_dog_msgs/msg/UniBestNav",
+     "count": 860,
+     "rate_hz": 10.0
+    }
+   ],
+   "sensors": {
+    "front_lidar": "present",
+    "rear_lidar": "present",
+    "front_lidar_imu": "present",
+    "rear_lidar_imu": "present",
+    "central_imu(/imu_driver/imu_central)": "registered_0_msgs",
+    "mc_odom(/odom/mc_odom)": "present",
+    "current_pose(/odom/current_pose)": "present",
+    "cmd_vel": "registered_0_msgs",
+    "cmd_vel_nav": "absent",
+    "tf": "present",
+    "tf_static": "present",
+    "cameras": "absent",
+    "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+   },
+   "hashes": [
+    {
+     "file": "b02-151149_0.db3",
+     "sha256": "76bc967f62a4503b688026af2d79fa8070cc12c3ed23a657a423b18a0a32ca74",
+     "source": "recorded: tools/loc_baseline_cases.json B02.bag_sha256(未写明是 .db3 还是目录清单哈希)。本次未重算(>1GB)"
+    },
+    {
+     "file": "metadata.yaml",
+     "sha256": "1f36b67938ea2b4c3f7c6bdd43d72ee48f735d090f54e645433bf56e923c7d63",
+     "source": "computed 2026-12-05"
+    },
+    {
+     "file": "../b02-151149.mc_odom.tum",
+     "sha256": "528cd85613b98dd878c8574ae2df816bc03748b5aa9bf00502096f7021935325",
+     "source": "recorded: loc_baseline_cases.json odom_tum_sha256 + 本次重算一致(消息头钟)"
+    },
+    {
+     "file": "../b02-151149.mc_odom.recv-clock.tum",
+     "sha256": "2eab74b7024fe90388a9669fd72937a3032fc7071919fcdfac61cc0c982f8afb",
+     "source": "computed 2026-12-05(接收钟版本)"
+    },
+    {
+     "file": "../superlio-build39-7ef68c0e.yaml",
+     "sha256": "59f18e0bea35fe767e38ce982a3b4d8a5d128452dcb4b334d7a90184ab35e824",
+     "source": "computed 2026-12-05;与 wt-locimpl loc-backend env.txt「sha=59f18e0bea35」一致"
+    }
+   ],
+   "id": "SD1203-B02",
+   "kind": "derived_slice(源 = SD1203-FULL 接收时刻 15:11:49–15:13:15,tools/bag_slice.py)",
+   "site": "Sime Darby(马来西亚,12-03 POC 演讲会现场)",
+   "date": "2026-12-03",
+   "robot_id": "C40221(推断:Orin homes.json 含 office/mall/plaza-c40221 全部历史图,现场 Wi-Fi XG2WIFI_C40221;文档未逐字写明)",
+   "odd": {
+    "class": [
+     "C",
+     "A",
+     "E?"
+    ],
+    "basis": "POC-1203-演讲会-路上画面.md:起点到舞台「远,室外进室内,中间墙多、转弯多」;地图 build.json 路沿格 85163 → 室外结构化 + 室内;演讲会现场人多(E 为推断)"
+   },
+   "purpose": "实验 B / B02 用例:人给位置后「差 1.7 m」段;定位后端离线对照(Super-LIO vs MOLA)",
+   "known_events": [
+    "机器人全程静止;人给初值 (-1.0,-0.91,0.14),地图 20261203-1-dn1",
+    "MOLA 扫初值发现两个相距 6 m、朝向相同的稳定解 A(-0.93,-5.79,5°)/B(-1.69,0.20,4.5°) → 定位歧义",
+    "Super-LIO ICP 分数 0.25–0.58 全被 1.5 门槛放行;高度 ±0.3 m / 俯仰 −3° 即发散",
+    "台式机回放曾因 ROS_LOCALHOST_ONLY + rmem 208KB 丢帧,955ce1ff 前的 Super-LIO 回放作废"
+   ],
+   "clock": {
+    "header_clock": "RK3588 厂家板钟(雷达、雷达 IMU、/odom/mc_odom、/odom/current_pose 消息头同一个钟)",
+    "header_minus_receive_s": -19880142.9,
+    "source": "docs/定位后端离线对照-计划.md §0(tools/bag_slice.py 抽查 B02 切片首帧);本次只读复核切片首帧:/odom/mc_odom 与 /front_lidar/imu 均 19,880,142.9 s",
+    "related": "厂家板 12-04 实测比真实时间慢 19,880,141 s(POC 文档 0.5);Orin 比站点钟慢约 0.66 s(推算);雷达点时间戳由驱动按消息头合成,真实采样时差从包里看不出",
+    "receive_clock": "录包机 = Orin 系统钟(88G 原包);L1/L2 起改为笔记本录包"
+   },
+   "related_maps": [
+    "MAP-SD1203-1"
+   ],
+   "ground_truth": "none found(A 点是两个后端一致的解,不是真值)",
+   "split": "DEV",
+   "split_reason": "12-03 同源;已反复用于调试(E00–E04)",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B02",
+     "B03",
+     "B04",
+     "B08"
+    ],
+    "notes": "定位后端对照的固定输入;只能比「发不发散 / 重复性 / 是否照初值收敛」"
+   },
+   "capabilities": {
+    "B": [
+     "B02",
+     "B03",
+     "B08",
+     "B09",
+     "B10"
+    ],
+    "notes": "定位后端对照的固定输入;只能比「发不发散 / 重复性 / 是否照初值收敛」"
+   }
+  },
+  {
+   "id": "C40221-1105-AVOIDP1",
+   "kind": "raw_field(lidar 包 + nav 包两个同步录包;为原包 avoid-patrol1-144720 的 14:55:30–15:02:30 剪辑)",
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/avoid-patrol1-cut-145530-150230",
+   "size_bytes": 18982961164,
+   "size": "17.7 GiB",
+   "sub_bags": {
+    "lidar": {
+     "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/avoid-patrol1-cut-145530-150230/lidar",
+     "size_bytes": 18646990296,
+     "size": "17.4 GiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-05T06:55:30Z",
+     "end_utc": "2026-11-05T07:02:29Z",
+     "start_local_+08": "2026-11-05T14:55:30+08:00",
+     "end_local_+08": "2026-11-05T15:02:29+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 419.996,
+     "message_count": 250121,
+     "topics": [
+      {
+       "name": "/front_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 4107,
+       "rate_hz": 9.78
+      },
+      {
+       "name": "/front_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 83775,
+       "rate_hz": 199.47
+      },
+      {
+       "name": "/laser_scan",
+       "type": "sensor_msgs/msg/LaserScan",
+       "count": 4109,
+       "rate_hz": 9.78
+      },
+      {
+       "name": "/nexwar_loc/lio/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 4141,
+       "rate_hz": 9.86
+      },
+      {
+       "name": "/odom/current_pose",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 12515,
+       "rate_hz": 29.8
+      },
+      {
+       "name": "/odom/mc_odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 20340,
+       "rate_hz": 48.43
+      },
+      {
+       "name": "/pers/state",
+       "type": "robots_dog_msgs/msg/PerceptionState",
+       "count": 4103,
+       "rate_hz": 9.77
+      },
+      {
+       "name": "/polygons",
+       "type": "robots_dog_msgs/msg/RectangleArray",
+       "count": 0,
+       "rate_hz": 0.0
+      },
+      {
+       "name": "/rear_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 4148,
+       "rate_hz": 9.88
+      },
+      {
+       "name": "/rear_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 83712,
+       "rate_hz": 199.32
+      },
+      {
+       "name": "/tf",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 16656,
+       "rate_hz": 39.66
+      },
+      {
+       "name": "/tf_static",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 12515,
+       "rate_hz": 29.8
+      }
+     ],
+     "sensors": {
+      "front_lidar": "present",
+      "rear_lidar": "present",
+      "front_lidar_imu": "present",
+      "rear_lidar_imu": "present",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "present",
+      "current_pose(/odom/current_pose)": "present",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "absent",
+      "tf": "present",
+      "tf_static": "present",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+     },
+     "hashes": [
+      {
+       "file": "lidar/lidar_0.db3",
+       "sha256": "8d3b1ae3125c9ec07e61af1405b312fdf51855cc571e90d19e098479a2306d18",
+       "source": "recorded: 同目录 SHA256SUMS(11-05 19:05)。本次未重算"
+      },
+      {
+       "file": "lidar/metadata.yaml",
+       "sha256": "56077c5ffd64511b214af3b3d18717a83209d051ad9a8fd9326288311a63f60b",
+       "source": "recorded SHA256SUMS + 本次重算一致"
+      }
+     ]
+    },
+    "nav": {
+     "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/avoid-patrol1-cut-145530-150230/nav",
+     "size_bytes": 335970868,
+     "size": "320.4 MiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-05T06:55:30Z",
+     "end_utc": "2026-11-05T07:02:29Z",
+     "start_local_+08": "2026-11-05T14:55:30+08:00",
+     "end_local_+08": "2026-11-05T15:02:29+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 419.899,
+     "message_count": 17412,
+     "topics": [
+      {
+       "name": "/cmd_vel_nav",
+       "type": "geometry_msgs/msg/Twist",
+       "count": 1040,
+       "rate_hz": 2.48
+      },
+      {
+       "name": "/global_costmap/costmap",
+       "type": "nav_msgs/msg/OccupancyGrid",
+       "count": 307,
+       "rate_hz": 0.73
+      },
+      {
+       "name": "/local_costmap/costmap",
+       "type": "nav_msgs/msg/OccupancyGrid",
+       "count": 769,
+       "rate_hz": 1.83
+      },
+      {
+       "name": "/nexwar/obs_free",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 3633,
+       "rate_hz": 8.65
+      },
+      {
+       "name": "/nexwar/obs_occ",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 3633,
+       "rate_hz": 8.65
+      },
+      {
+       "name": "/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 3782,
+       "rate_hz": 9.01
+      },
+      {
+       "name": "/plan",
+       "type": "nav_msgs/msg/Path",
+       "count": 62,
+       "rate_hz": 0.15
+      },
+      {
+       "name": "/speed_limit",
+       "type": "nav2_msgs/msg/SpeedLimit",
+       "count": 404,
+       "rate_hz": 0.96
+      },
+      {
+       "name": "/tf",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 3782,
+       "rate_hz": 9.01
+      }
+     ],
+     "sensors": {
+      "front_lidar": "absent",
+      "rear_lidar": "absent",
+      "front_lidar_imu": "absent",
+      "rear_lidar_imu": "absent",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "absent",
+      "current_pose(/odom/current_pose)": "absent",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "present",
+      "tf": "present",
+      "tf_static": "absent",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+     },
+     "hashes": [
+      {
+       "file": "nav/nav_0.db3",
+       "sha256": "34bb3fda723264c514c43444136d4a5813bfb76c9cdd32e9b7dbc5f00c43ec7c",
+       "source": "recorded: SHA256SUMS。本次未重算"
+      },
+      {
+       "file": "nav/metadata.yaml",
+       "sha256": "c1feff59a89a16c648f481fa3f4feba8b7afec54559d5c767f23d4f5d25c0585",
+       "source": "recorded SHA256SUMS + 本次重算一致"
+      }
+     ]
+    }
+   },
+   "site": "C40221 现场(11-05,巡逻路线 Patrol1,草坪边;具体场地名文档未写)",
+   "date": "2026-11-05",
+   "robot_id": "C40221",
+   "clock": {
+    "header_clock": "厂家板钟(推断,同 12-03 机制)",
+    "header_minus_receive_s": -19880199.0,
+    "source": "本次只读读取各包 /odom/mc_odom、/front_lidar/imu 首条消息头(sqlite immutable=1,只读一行)",
+    "related": "11-05 问题清单 #3:Orin 开机钟曾是 1970,#4:对时从未生效(chrony 只有 PPS)。录包接收钟 = Orin"
+   },
+   "purpose": "巡逻 + 避障实测(POC 分支)",
+   "known_events": [
+    "11-05 问题清单 #13:P2 草坪边误报,我们前 0.5 m 挡 317 s(厂家同时 1.8 m),「包 avoid-patrol1-144720,回放查」;已修(门槛 0.10→0.15、机头窄条自滤、后雷达拟合地面)",
+    "#15:Patrol1 第 1 点 (0.06,-1.00) 太贴墙,原地转被守卫拦,Nav2 规划不出"
+   ],
+   "related_maps": [
+    "plaza-c40221 / office-c40221 当天在用版本未在本地(见 missing)"
+   ],
+   "ground_truth": "none found",
+   "odd": {
+    "class": [
+     "C",
+     "D?"
+    ],
+    "basis": "问题清单「草坪边误报」→ 室外结构化 + 草地边缘(D 为推断)"
+   },
+   "split": "VALIDATION",
+   "split_reason": "11-05 整日一组(与 12-03 DEV、11-20 CAL 不同日期);注意本包已用于避障误报排查,对感知(B05)不是盲测",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B03",
+     "B04",
+     "B05",
+     "B06",
+     "B07"
+    ],
+    "notes": "nav 包有 costmap、obs_occ/obs_free、plan、cmd_vel_nav、speed_limit;lidar 包有 /pers/state、/laser_scan、前后雷达、两 IMU、mc_odom"
+   },
+   "capabilities": {
+    "B": [
+     "B01",
+     "B02",
+     "B03",
+     "B04",
+     "B05",
+     "B09",
+     "B10"
+    ],
+    "notes": "nav 包有 costmap、obs_occ/obs_free、plan、cmd_vel_nav、speed_limit;lidar 包有 /pers/state、/laser_scan、前后雷达、两 IMU、mc_odom"
+   }
+  },
+  {
+   "id": "C40221-1105-AVOIDR2",
+   "kind": "raw_field(lidar + nav 两包)",
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/avoid-route2-150512",
+   "size_bytes": 9655292249,
+   "size": "9.0 GiB",
+   "sub_bags": {
+    "lidar": {
+     "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/avoid-route2-150512/lidar",
+     "size_bytes": 9473658494,
+     "size": "8.8 GiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-05T07:05:13Z",
+     "end_utc": "2026-11-05T07:08:48Z",
+     "start_local_+08": "2026-11-05T15:05:13+08:00",
+     "end_local_+08": "2026-11-05T15:08:48+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 214.889,
+     "message_count": 127167,
+     "topics": [
+      {
+       "name": "/front_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 2115,
+       "rate_hz": 9.84
+      },
+      {
+       "name": "/front_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 42733,
+       "rate_hz": 198.86
+      },
+      {
+       "name": "/laser_scan",
+       "type": "sensor_msgs/msg/LaserScan",
+       "count": 2106,
+       "rate_hz": 9.8
+      },
+      {
+       "name": "/nexwar_loc/lio/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 2130,
+       "rate_hz": 9.91
+      },
+      {
+       "name": "/odom/current_pose",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 6195,
+       "rate_hz": 28.83
+      },
+      {
+       "name": "/odom/mc_odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 10414,
+       "rate_hz": 48.46
+      },
+      {
+       "name": "/pers/state",
+       "type": "robots_dog_msgs/msg/PerceptionState",
+       "count": 2103,
+       "rate_hz": 9.79
+      },
+      {
+       "name": "/polygons",
+       "type": "robots_dog_msgs/msg/RectangleArray",
+       "count": 0,
+       "rate_hz": 0.0
+      },
+      {
+       "name": "/rear_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 2079,
+       "rate_hz": 9.67
+      },
+      {
+       "name": "/rear_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 42771,
+       "rate_hz": 199.04
+      },
+      {
+       "name": "/tf",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 8325,
+       "rate_hz": 38.74
+      },
+      {
+       "name": "/tf_static",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 6196,
+       "rate_hz": 28.83
+      }
+     ],
+     "sensors": {
+      "front_lidar": "present",
+      "rear_lidar": "present",
+      "front_lidar_imu": "present",
+      "rear_lidar_imu": "present",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "present",
+      "current_pose(/odom/current_pose)": "present",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "absent",
+      "tf": "present",
+      "tf_static": "present",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+     },
+     "hashes": [
+      {
+       "file": "lidar/lidar_0.db3",
+       "sha256": "NOT_COMPUTED",
+       "source": ">1GB,无已记录哈希"
+      },
+      {
+       "file": "lidar/metadata.yaml",
+       "sha256": "59af9e0decebeaa0a6f0bbecff6fac833a0f1b9f24382ba536d918354c26e1a3",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    },
+    "nav": {
+     "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/avoid-route2-150512/nav",
+     "size_bytes": 181633755,
+     "size": "173.2 MiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-05T07:05:15Z",
+     "end_utc": "2026-11-05T07:08:48Z",
+     "start_local_+08": "2026-11-05T15:05:15+08:00",
+     "end_local_+08": "2026-11-05T15:08:48+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 213.141,
+     "message_count": 10688,
+     "topics": [
+      {
+       "name": "/cmd_vel_nav",
+       "type": "geometry_msgs/msg/Twist",
+       "count": 2841,
+       "rate_hz": 13.33
+      },
+      {
+       "name": "/global_costmap/costmap",
+       "type": "nav_msgs/msg/OccupancyGrid",
+       "count": 166,
+       "rate_hz": 0.78
+      },
+      {
+       "name": "/local_costmap/costmap",
+       "type": "nav_msgs/msg/OccupancyGrid",
+       "count": 380,
+       "rate_hz": 1.78
+      },
+      {
+       "name": "/nexwar/obs_free",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 1706,
+       "rate_hz": 8.0
+      },
+      {
+       "name": "/nexwar/obs_occ",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 1706,
+       "rate_hz": 8.0
+      },
+      {
+       "name": "/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 1758,
+       "rate_hz": 8.25
+      },
+      {
+       "name": "/plan",
+       "type": "nav_msgs/msg/Path",
+       "count": 143,
+       "rate_hz": 0.67
+      },
+      {
+       "name": "/speed_limit",
+       "type": "nav2_msgs/msg/SpeedLimit",
+       "count": 230,
+       "rate_hz": 1.08
+      },
+      {
+       "name": "/tf",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 1758,
+       "rate_hz": 8.25
+      }
+     ],
+     "sensors": {
+      "front_lidar": "absent",
+      "rear_lidar": "absent",
+      "front_lidar_imu": "absent",
+      "rear_lidar_imu": "absent",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "absent",
+      "current_pose(/odom/current_pose)": "absent",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "present",
+      "tf": "present",
+      "tf_static": "absent",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+     },
+     "hashes": [
+      {
+       "file": "nav/nav_0.db3",
+       "sha256": "NOT_COMPUTED",
+       "source": "181 MB(>50MB 按规矩不算),无已记录哈希"
+      },
+      {
+       "file": "nav/metadata.yaml",
+       "sha256": "ad0afb19740a6969dac0bb6f6628f7416dbd85f6ceeef9e496801ce59b9bc7ba",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    }
+   },
+   "site": "C40221 现场(11-05,避障路线 2;场地未写明)",
+   "date": "2026-11-05",
+   "robot_id": "C40221",
+   "clock": {
+    "header_clock": "厂家板钟(推断,同 12-03 机制)",
+    "header_minus_receive_s": -19880199.0,
+    "source": "本次只读读取各包 /odom/mc_odom、/front_lidar/imu 首条消息头(sqlite immutable=1,只读一行)",
+    "related": "11-05 问题清单 #3:Orin 开机钟曾是 1970,#4:对时从未生效(chrony 只有 PPS)。录包接收钟 = Orin"
+   },
+   "purpose": "避障路线实测",
+   "known_events": [
+    "录包日志 lidar.log 开头「ros2: error: unrecognized arguments: sqlite3」后重录成功;无文档记录的专门事件"
+   ],
+   "related_maps": [
+    "当天在用图未在本地"
+   ],
+   "ground_truth": "none found",
+   "odd": {
+    "class": [
+     "unknown"
+    ],
+    "basis": "文档无场地描述(可能与 Patrol1 同一室外场地,未核)"
+   },
+   "split": "VALIDATION",
+   "split_reason": "11-05 组",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B03",
+     "B04",
+     "B05",
+     "B07"
+    ],
+    "notes": "同 AVOIDP1 话题集"
+   },
+   "capabilities": {
+    "B": [
+     "B01",
+     "B02",
+     "B03",
+     "B04",
+     "B05",
+     "B09",
+     "B10"
+    ],
+    "notes": "同 AVOIDP1 话题集"
+   }
+  },
+  {
+   "id": "C40221-1105-PLAZA",
+   "kind": "raw_field(lidar + nav 两包,剪辑:起点整 07:29:00Z、时长 303 s)",
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/plaza-v4-152945-cut",
+   "size_bytes": 11711435820,
+   "size": "10.9 GiB",
+   "sub_bags": {
+    "lidar": {
+     "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/plaza-v4-152945-cut/lidar",
+     "size_bytes": 11378356342,
+     "size": "10.6 GiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-05T07:29:00Z",
+     "end_utc": "2026-11-05T07:34:03Z",
+     "start_local_+08": "2026-11-05T15:29:00+08:00",
+     "end_local_+08": "2026-11-05T15:34:03+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 303.0,
+     "message_count": 153581,
+     "topics": [
+      {
+       "name": "/front_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 2540,
+       "rate_hz": 8.38
+      },
+      {
+       "name": "/front_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 51142,
+       "rate_hz": 168.79
+      },
+      {
+       "name": "/laser_scan",
+       "type": "sensor_msgs/msg/LaserScan",
+       "count": 2505,
+       "rate_hz": 8.27
+      },
+      {
+       "name": "/nexwar_loc/lio/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 2541,
+       "rate_hz": 8.39
+      },
+      {
+       "name": "/odom/current_pose",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 7927,
+       "rate_hz": 26.16
+      },
+      {
+       "name": "/odom/mc_odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 12404,
+       "rate_hz": 40.94
+      },
+      {
+       "name": "/pers/state",
+       "type": "robots_dog_msgs/msg/PerceptionState",
+       "count": 2500,
+       "rate_hz": 8.25
+      },
+      {
+       "name": "/polygons",
+       "type": "robots_dog_msgs/msg/RectangleArray",
+       "count": 0,
+       "rate_hz": 0.0
+      },
+      {
+       "name": "/rear_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 2497,
+       "rate_hz": 8.24
+      },
+      {
+       "name": "/rear_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 51129,
+       "rate_hz": 168.74
+      },
+      {
+       "name": "/tf",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 10468,
+       "rate_hz": 34.55
+      },
+      {
+       "name": "/tf_static",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 7928,
+       "rate_hz": 26.17
+      }
+     ],
+     "sensors": {
+      "front_lidar": "present",
+      "rear_lidar": "present",
+      "front_lidar_imu": "present",
+      "rear_lidar_imu": "present",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "present",
+      "current_pose(/odom/current_pose)": "present",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "absent",
+      "tf": "present",
+      "tf_static": "present",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+     },
+     "hashes": [
+      {
+       "file": "lidar/lidar_0.db3",
+       "sha256": "NOT_COMPUTED",
+       "source": ">1GB,无已记录哈希"
+      },
+      {
+       "file": "lidar/metadata.yaml",
+       "sha256": "48642af39931a8e861abaa7444ef4af75ee8cc00015a7a39540bef888e41c444",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    },
+    "nav": {
+     "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/plaza-v4-152945-cut/nav",
+     "size_bytes": 333079478,
+     "size": "317.6 MiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-05T07:29:00Z",
+     "end_utc": "2026-11-05T07:34:03Z",
+     "start_local_+08": "2026-11-05T15:29:00+08:00",
+     "end_local_+08": "2026-11-05T15:34:03+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 303.0,
+     "message_count": 11441,
+     "topics": [
+      {
+       "name": "/cmd_vel_nav",
+       "type": "geometry_msgs/msg/Twist",
+       "count": 1761,
+       "rate_hz": 5.81
+      },
+      {
+       "name": "/global_costmap/costmap",
+       "type": "nav_msgs/msg/OccupancyGrid",
+       "count": 194,
+       "rate_hz": 0.64
+      },
+      {
+       "name": "/local_costmap/costmap",
+       "type": "nav_msgs/msg/OccupancyGrid",
+       "count": 467,
+       "rate_hz": 1.54
+      },
+      {
+       "name": "/nexwar/obs_free",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 2104,
+       "rate_hz": 6.94
+      },
+      {
+       "name": "/nexwar/obs_occ",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 2104,
+       "rate_hz": 6.94
+      },
+      {
+       "name": "/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 2214,
+       "rate_hz": 7.31
+      },
+      {
+       "name": "/plan",
+       "type": "nav_msgs/msg/Path",
+       "count": 96,
+       "rate_hz": 0.32
+      },
+      {
+       "name": "/speed_limit",
+       "type": "nav2_msgs/msg/SpeedLimit",
+       "count": 287,
+       "rate_hz": 0.95
+      },
+      {
+       "name": "/tf",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 2214,
+       "rate_hz": 7.31
+      }
+     ],
+     "sensors": {
+      "front_lidar": "absent",
+      "rear_lidar": "absent",
+      "front_lidar_imu": "absent",
+      "rear_lidar_imu": "absent",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "absent",
+      "current_pose(/odom/current_pose)": "absent",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "present",
+      "tf": "present",
+      "tf_static": "absent",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+     },
+     "hashes": [
+      {
+       "file": "nav/nav_0.db3",
+       "sha256": "NOT_COMPUTED",
+       "source": "333 MB(>50MB 按规矩不算),无已记录哈希"
+      },
+      {
+       "file": "nav/metadata.yaml",
+       "sha256": "4c05fcb8977df1c2c944a2fbfd385dc1ff6710dddbc9bba1b993c043a66583fe",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    }
+   },
+   "site": "C40221 广场(plaza-c40221,地图第 4 版)",
+   "date": "2026-11-05",
+   "robot_id": "C40221",
+   "clock": {
+    "header_clock": "厂家板钟(推断,同 12-03 机制)",
+    "header_minus_receive_s": -19880199.0,
+    "source": "本次只读读取各包 /odom/mc_odom、/front_lidar/imu 首条消息头(sqlite immutable=1,只读一行)",
+    "related": "11-05 问题清单 #3:Orin 开机钟曾是 1970,#4:对时从未生效(chrony 只有 PPS)。录包接收钟 = Orin"
+   },
+   "purpose": "广场图 v4 上的巡逻 / 导航实测",
+   "known_events": [
+    "雷达 / IMU 速率偏低(前雷达 8.4 Hz、IMU 169 Hz,其他包约 9.8 Hz / 199 Hz)→ 录包链路或剪辑边界问题,未核",
+    "W75 出图提速设计用「广场那包」量出图时间(docs/W75-出图提速-设计.md:141)",
+    "真机验证 F04:11-05 广场 1.3 m 宽通道没过(后 11-24 复测通过)"
+   ],
+   "related_maps": [
+    "MAP-PLAZA-V1 / MAP-PLAZA-V2(同一广场,由 11-04 plaza-163427 建,源包在 OneDrive);plaza-c40221@4 本身不在本地"
+   ],
+   "ground_truth": "none found",
+   "odd": {
+    "class": [
+     "C"
+    ],
+    "basis": "路径名 plaza / 广场"
+   },
+   "split": "VALIDATION",
+   "split_reason": "11-05 组;与建图包(11-04)不同日",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B02",
+     "B03",
+     "B04",
+     "B05",
+     "B07"
+    ],
+    "notes": "可在 plaza v1/v2 上做跨日(11-04 建图 → 11-05 定位)回放"
+   },
+   "capabilities": {
+    "B": [
+     "B01",
+     "B02",
+     "B03",
+     "B04",
+     "B05",
+     "B09",
+     "B10"
+    ],
+    "notes": "可在 plaza v1/v2 上做跨日(11-04 建图 → 11-05 定位)回放"
+   }
+  },
+  {
+   "id": "C40221-1105-PEOPLE-THERMAL",
+   "kind": "raw_field(ROS 包 + 同步 payload.ts / thermal.ts 视频流)",
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/people-thermal-164338",
+   "size_bytes": 3082161427,
+   "size": "2.9 GiB",
+   "sub_bags": {
+    "ros": {
+     "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/people-thermal-164338/ros",
+     "size_bytes": 3067952486,
+     "size": "2.9 GiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-05T08:43:39Z",
+     "end_utc": "2026-11-05T08:44:42Z",
+     "start_local_+08": "2026-11-05T16:43:39+08:00",
+     "end_local_+08": "2026-11-05T16:44:42+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 63.46,
+     "message_count": 35901,
+     "topics": [
+      {
+       "name": "/front_camera/image_compressed",
+       "type": "sensor_msgs/msg/CompressedImage",
+       "count": 634,
+       "rate_hz": 9.99
+      },
+      {
+       "name": "/front_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 624,
+       "rate_hz": 9.83
+      },
+      {
+       "name": "/front_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 12643,
+       "rate_hz": 199.23
+      },
+      {
+       "name": "/laser_scan",
+       "type": "sensor_msgs/msg/LaserScan",
+       "count": 632,
+       "rate_hz": 9.96
+      },
+      {
+       "name": "/odom/mc_odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 3076,
+       "rate_hz": 48.47
+      },
+      {
+       "name": "/pers/state",
+       "type": "robots_dog_msgs/msg/PerceptionState",
+       "count": 632,
+       "rate_hz": 9.96
+      },
+      {
+       "name": "/polygons",
+       "type": "robots_dog_msgs/msg/RectangleArray",
+       "count": 0,
+       "rate_hz": 0.0
+      },
+      {
+       "name": "/rear_camera/image_compressed",
+       "type": "sensor_msgs/msg/CompressedImage",
+       "count": 635,
+       "rate_hz": 10.01
+      },
+      {
+       "name": "/rear_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 618,
+       "rate_hz": 9.74
+      },
+      {
+       "name": "/rear_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 12646,
+       "rate_hz": 199.28
+      },
+      {
+       "name": "/tf",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 1880,
+       "rate_hz": 29.63
+      },
+      {
+       "name": "/tf_static",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 1881,
+       "rate_hz": 29.64
+      }
+     ],
+     "sensors": {
+      "front_lidar": "present",
+      "rear_lidar": "present",
+      "front_lidar_imu": "present",
+      "rear_lidar_imu": "present",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "present",
+      "current_pose(/odom/current_pose)": "absent",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "absent",
+      "tf": "present",
+      "tf_static": "present",
+      "cameras": {
+       "/front_camera/image_compressed": 634,
+       "/rear_camera/image_compressed": 635
+      },
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+     },
+     "hashes": [
+      {
+       "file": "ros/ros_0.db3",
+       "sha256": "NOT_COMPUTED",
+       "source": ">1GB,无已记录哈希"
+      },
+      {
+       "file": "ros/metadata.yaml",
+       "sha256": "5d0df07961bd4dc522cbabf1bea52f53b407ef594945938f081d7a35e2a40c96",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    }
+   },
+   "extra_files": {
+    "payload.ts": 5423800,
+    "thermal.ts": 8779224,
+    "hash": "NOT_COMPUTED(未要求;< 50 MB 可补算)"
+   },
+   "site": "C40221 现场(11-05,场地未写明)",
+   "date": "2026-11-05",
+   "robot_id": "C40221",
+   "clock": {
+    "header_clock": "厂家板钟(推断,同 12-03 机制)",
+    "header_minus_receive_s": -19880199.0,
+    "source": "本次只读读取各包 /odom/mc_odom、/front_lidar/imu 首条消息头(sqlite immutable=1,只读一行)",
+    "related": "11-05 问题清单 #3:Orin 开机钟曾是 1970,#4:对时从未生效(chrony 只有 PPS)。录包接收钟 = Orin"
+   },
+   "purpose": "人员检测采集(W74 人员检测 / 热成像载荷),约 63 s",
+   "known_events": [
+    "前后相机 CompressedImage 各约 10 Hz;/pers/state 约 10 Hz;无 /nexwar_loc/lio/odom"
+   ],
+   "related_maps": [],
+   "ground_truth": "none found(无人员标注;是否有人工标注未找到)",
+   "odd": {
+    "class": [
+     "E"
+    ],
+    "basis": "目的为人员检测(动态目标);场地未知"
+   },
+   "split": "VALIDATION",
+   "split_reason": "11-05 组(感知验证);同日与 AVOID/PLAZA 同 split",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B05",
+     "B06"
+    ],
+    "notes": "本地唯一带相机图像的数据"
+   },
+   "capabilities": {
+    "B": [
+     "B01",
+     "B05"
+    ],
+    "notes": "本地唯一带相机图像的数据"
+   }
+  },
+  {
+   "id": "C40221-1105-PEOPLE-W74",
+   "kind": "raw_field(ROS 包 + 同步 payload.ts / thermal.ts 视频流)",
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/people-w74-160950",
+   "size_bytes": 3038107455,
+   "size": "2.8 GiB",
+   "sub_bags": {
+    "ros": {
+     "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/people-w74-160950/ros",
+     "size_bytes": 3021459580,
+     "size": "2.8 GiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-05T08:09:51Z",
+     "end_utc": "2026-11-05T08:10:55Z",
+     "start_local_+08": "2026-11-05T16:09:51+08:00",
+     "end_local_+08": "2026-11-05T16:10:55+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 63.456,
+     "message_count": 37065,
+     "topics": [
+      {
+       "name": "/front_camera/image_compressed",
+       "type": "sensor_msgs/msg/CompressedImage",
+       "count": 628,
+       "rate_hz": 9.9
+      },
+      {
+       "name": "/front_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 610,
+       "rate_hz": 9.61
+      },
+      {
+       "name": "/front_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 12570,
+       "rate_hz": 198.09
+      },
+      {
+       "name": "/laser_scan",
+       "type": "sensor_msgs/msg/LaserScan",
+       "count": 613,
+       "rate_hz": 9.66
+      },
+      {
+       "name": "/nexwar_loc/lio/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 624,
+       "rate_hz": 9.83
+      },
+      {
+       "name": "/odom/mc_odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 3055,
+       "rate_hz": 48.14
+      },
+      {
+       "name": "/pers/state",
+       "type": "robots_dog_msgs/msg/PerceptionState",
+       "count": 612,
+       "rate_hz": 9.64
+      },
+      {
+       "name": "/polygons",
+       "type": "robots_dog_msgs/msg/RectangleArray",
+       "count": 0,
+       "rate_hz": 0.0
+      },
+      {
+       "name": "/rear_camera/image_compressed",
+       "type": "sensor_msgs/msg/CompressedImage",
+       "count": 635,
+       "rate_hz": 10.01
+      },
+      {
+       "name": "/rear_lidar",
+       "type": "sensor_msgs/msg/PointCloud2",
+       "count": 612,
+       "rate_hz": 9.64
+      },
+      {
+       "name": "/rear_lidar/imu",
+       "type": "sensor_msgs/msg/Imu",
+       "count": 12554,
+       "rate_hz": 197.84
+      },
+      {
+       "name": "/tf",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 2588,
+       "rate_hz": 40.78
+      },
+      {
+       "name": "/tf_static",
+       "type": "tf2_msgs/msg/TFMessage",
+       "count": 1964,
+       "rate_hz": 30.95
+      }
+     ],
+     "sensors": {
+      "front_lidar": "present",
+      "rear_lidar": "present",
+      "front_lidar_imu": "present",
+      "rear_lidar_imu": "present",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "present",
+      "current_pose(/odom/current_pose)": "absent",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "absent",
+      "tf": "present",
+      "tf_static": "present",
+      "cameras": {
+       "/front_camera/image_compressed": 628,
+       "/rear_camera/image_compressed": 635
+      },
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+     },
+     "hashes": [
+      {
+       "file": "ros/ros_0.db3",
+       "sha256": "NOT_COMPUTED",
+       "source": ">1GB,无已记录哈希"
+      },
+      {
+       "file": "ros/metadata.yaml",
+       "sha256": "0c82b3ff72c2d59628974645577a8206a78d11f457efc6417bbd4adfcfbf1425",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    }
+   },
+   "extra_files": {
+    "payload.ts": 5936664,
+    "thermal.ts": 10705096,
+    "hash": "NOT_COMPUTED(未要求;< 50 MB 可补算)"
+   },
+   "site": "C40221 现场(11-05,场地未写明)",
+   "date": "2026-11-05",
+   "robot_id": "C40221",
+   "clock": {
+    "header_clock": "厂家板钟(推断,同 12-03 机制)",
+    "header_minus_receive_s": -19880199.0,
+    "source": "本次只读读取各包 /odom/mc_odom、/front_lidar/imu 首条消息头(sqlite immutable=1,只读一行)",
+    "related": "11-05 问题清单 #3:Orin 开机钟曾是 1970,#4:对时从未生效(chrony 只有 PPS)。录包接收钟 = Orin"
+   },
+   "purpose": "人员检测采集(W74 人员检测 / 热成像载荷),约 63 s",
+   "known_events": [
+    "前后相机 CompressedImage 各约 10 Hz;/pers/state 约 10 Hz;有 /nexwar_loc/lio/odom"
+   ],
+   "related_maps": [],
+   "ground_truth": "none found(无人员标注;是否有人工标注未找到)",
+   "odd": {
+    "class": [
+     "E"
+    ],
+    "basis": "目的为人员检测(动态目标);场地未知"
+   },
+   "split": "VALIDATION",
+   "split_reason": "11-05 组(感知验证);同日与 AVOID/PLAZA 同 split",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B05",
+     "B06"
+    ],
+    "notes": "本地唯一带相机图像的数据"
+   },
+   "capabilities": {
+    "B": [
+     "B01",
+     "B05"
+    ],
+    "notes": "本地唯一带相机图像的数据"
+   }
+  },
+  {
+   "path": "/media/liang/New Volume/D1_Max-archive/field-c40221/1120/bags/fov-1120-170709",
+   "size_bytes": 8579040675,
+   "size": "8.0 GiB",
+   "storage": "mcap",
+   "rosbag2_version": 5,
+   "compression": "none",
+   "start_utc": "2026-11-20T09:07:09Z",
+   "end_utc": "2026-11-20T09:10:21Z",
+   "start_local_+08": "2026-11-20T17:07:09+08:00",
+   "end_local_+08": "2026-11-20T17:10:21+08:00",
+   "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+   "duration_s": 192.211,
+   "message_count": 110241,
+   "topics": [
+    {
+     "name": "/front_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 1901,
+     "rate_hz": 9.89
+    },
+    {
+     "name": "/front_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 38402,
+     "rate_hz": 199.79
+    },
+    {
+     "name": "/nexwar_loc/lio/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 1910,
+     "rate_hz": 9.94
+    },
+    {
+     "name": "/odom/current_pose",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 5506,
+     "rate_hz": 28.65
+    },
+    {
+     "name": "/odom/mc_odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 9288,
+     "rate_hz": 48.32
+    },
+    {
+     "name": "/rear_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 1915,
+     "rate_hz": 9.96
+    },
+    {
+     "name": "/rear_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 38396,
+     "rate_hz": 199.76
+    },
+    {
+     "name": "/tf",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 7416,
+     "rate_hz": 38.58
+    },
+    {
+     "name": "/tf_static",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 5507,
+     "rate_hz": 28.65
+    }
+   ],
+   "sensors": {
+    "front_lidar": "present",
+    "rear_lidar": "present",
+    "front_lidar_imu": "present",
+    "rear_lidar_imu": "present",
+    "central_imu(/imu_driver/imu_central)": "absent",
+    "mc_odom(/odom/mc_odom)": "present",
+    "current_pose(/odom/current_pose)": "present",
+    "cmd_vel": "absent",
+    "cmd_vel_nav": "absent",
+    "tf": "present",
+    "tf_static": "present",
+    "cameras": "absent",
+    "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+   },
+   "hashes": [
+    {
+     "file": "fov-1120-170709_0.mcap",
+     "sha256": "NOT_COMPUTED",
+     "source": ">1GB,无已记录哈希"
+    },
+    {
+     "file": "metadata.yaml",
+     "sha256": "bf0c25917a1e6a64fc9109cd1d1076dbe67c5915f94414cd6bac64329917ca71",
+     "source": "computed 2026-12-05"
+    },
+    {
+     "file": "lidars.json",
+     "sha256": "7be2f588a5fccb6330bd4aaef3cb1cb12260df892ed8fb18c49a7ba8612acb9f",
+     "source": "computed 2026-12-05(前后雷达外参 T_front_rear)"
+    },
+    {
+     "file": "frames-main-20261120-2-dn1.json",
+     "sha256": "24b365ee75f64e33a38aec27928c63d32d078da448d096f949d443085411157c",
+     "source": "computed 2026-12-05"
+    }
+   ],
+   "id": "C40221-1120-FOV",
+   "kind": "raw_field",
+   "date": "2026-11-20",
+   "robot_id": "C40221",
+   "clock": {
+    "header_clock": "厂家板钟(推断)",
+    "header_minus_receive_s": -19880169,
+    "source": "推算:patrol3 metadata 起始(接收钟)对 wt-locimpl M01 build.json first_scan(消息头钟),±1 s;mcap 未直接读取",
+    "related": "偏差随日期变化:11-05 19,880,199 s → 11-20 ≈19,880,169 s → 12-03 19,880,142.9 s(约 −2 s/天),换算时必须按当天值,不能套常数"
+   },
+   "site": "C40221 现场 11-20(真机测试单「商场 + 广场」;具体哪段未核)",
+   "purpose": "雷达视野表自学习(真机验证 F31),192 s",
+   "known_events": [
+    "fov-learn-report:学了 476 帧(包里 0–100 s),得 fov-c40221-1120.json(1272 格)"
+   ],
+   "related_maps": [
+    "MAP-1120-2(20261120-2,mapkf)"
+   ],
+   "ground_truth": "none found",
+   "odd": {
+    "class": [
+     "unknown"
+    ],
+    "basis": "文档未写场地"
+   },
+   "split": "CAL",
+   "split_reason": "11-20 组;本包已用于视野表标定",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B03",
+     "B04",
+     "B05"
+    ],
+    "notes": "已作为视野表标定输入"
+   },
+   "capabilities": {
+    "B": [
+     "B01",
+     "B02",
+     "B03",
+     "B09",
+     "B10"
+    ],
+    "notes": "已作为视野表标定输入"
+   }
+  },
+  {
+   "path": "/media/liang/New Volume/D1_Max-archive/field-c40221/1120/bags/narrow-1120-175638",
+   "size_bytes": 24379876062,
+   "size": "22.7 GiB",
+   "storage": "mcap",
+   "rosbag2_version": 5,
+   "compression": "none",
+   "start_utc": "2026-11-20T09:56:38Z",
+   "end_utc": "2026-11-20T10:05:44Z",
+   "start_local_+08": "2026-11-20T17:56:38+08:00",
+   "end_local_+08": "2026-11-20T18:05:44+08:00",
+   "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+   "duration_s": 545.921,
+   "message_count": 313306,
+   "topics": [
+    {
+     "name": "/front_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 5399,
+     "rate_hz": 9.89
+    },
+    {
+     "name": "/front_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 109064,
+     "rate_hz": 199.78
+    },
+    {
+     "name": "/nexwar_loc/lio/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 5441,
+     "rate_hz": 9.97
+    },
+    {
+     "name": "/odom/current_pose",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 15679,
+     "rate_hz": 28.72
+    },
+    {
+     "name": "/odom/mc_odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 26438,
+     "rate_hz": 48.43
+    },
+    {
+     "name": "/rear_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 5445,
+     "rate_hz": 9.97
+    },
+    {
+     "name": "/rear_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 109040,
+     "rate_hz": 199.74
+    },
+    {
+     "name": "/tf",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 21120,
+     "rate_hz": 38.69
+    },
+    {
+     "name": "/tf_static",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 15680,
+     "rate_hz": 28.72
+    }
+   ],
+   "sensors": {
+    "front_lidar": "present",
+    "rear_lidar": "present",
+    "front_lidar_imu": "present",
+    "rear_lidar_imu": "present",
+    "central_imu(/imu_driver/imu_central)": "absent",
+    "mc_odom(/odom/mc_odom)": "present",
+    "current_pose(/odom/current_pose)": "present",
+    "cmd_vel": "absent",
+    "cmd_vel_nav": "absent",
+    "tf": "present",
+    "tf_static": "present",
+    "cameras": "absent",
+    "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+   },
+   "hashes": [
+    {
+     "file": "narrow-1120-175638_0.mcap",
+     "sha256": "NOT_COMPUTED",
+     "source": ">1GB,无已记录哈希"
+    },
+    {
+     "file": "metadata.yaml",
+     "sha256": "0022bfe6ac0107a6a41c0949f4dc0105237188940db61a79c8245ae57ddccc7c",
+     "source": "computed 2026-12-05"
+    }
+   ],
+   "id": "C40221-1120-NARROW",
+   "kind": "raw_field",
+   "date": "2026-11-20",
+   "robot_id": "C40221",
+   "clock": {
+    "header_clock": "厂家板钟(推断)",
+    "header_minus_receive_s": -19880169,
+    "source": "推算:patrol3 metadata 起始(接收钟)对 wt-locimpl M01 build.json first_scan(消息头钟),±1 s;mcap 未直接读取",
+    "related": "偏差随日期变化:11-05 19,880,199 s → 11-20 ≈19,880,169 s → 12-03 19,880,142.9 s(约 −2 s/天),换算时必须按当天值,不能套常数"
+   },
+   "site": "C40221 现场 11-20(真机测试单「商场 + 广场」;具体哪段未核)",
+   "purpose": "窄处通过测试(推断:测试单第 4 节「广场:建图、窄处」/ F04),546 s",
+   "known_events": [
+    "occ-narrow.txt:用视野表看 2680 帧(0–546 s)",
+    "自动测试摘要 1120/auto-narrow-1120-175638.txt"
+   ],
+   "related_maps": [
+    "MAP-1120-2"
+   ],
+   "ground_truth": "none found",
+   "odd": {
+    "class": [
+     "C?"
+    ],
+    "basis": "推断为广场窄处(测试单第 4 节),未核"
+   },
+   "split": "CAL",
+   "split_reason": "11-20 组",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B01",
+     "B03",
+     "B04",
+     "B05",
+     "B07"
+    ],
+    "notes": "无 nav 话题(无 costmap / cmd_vel),规划评估只能离线重算"
+   },
+   "capabilities": {
+    "B": [
+     "B01",
+     "B02",
+     "B03",
+     "B04",
+     "B05",
+     "B09",
+     "B10"
+    ],
+    "notes": "无 nav 话题(无 costmap / cmd_vel),规划评估只能离线重算"
+   }
+  },
+  {
+   "path": "/media/liang/New Volume/D1_Max-archive/field-c40221/1120/bags/patrol3-1120-173434",
+   "size_bytes": 16225417298,
+   "size": "15.1 GiB",
+   "storage": "mcap",
+   "rosbag2_version": 5,
+   "compression": "none",
+   "start_utc": "2026-11-20T09:34:35Z",
+   "end_utc": "2026-11-20T09:40:38Z",
+   "start_local_+08": "2026-11-20T17:34:35+08:00",
+   "end_local_+08": "2026-11-20T17:40:38+08:00",
+   "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+   "duration_s": 363.729,
+   "message_count": 208046,
+   "topics": [
+    {
+     "name": "/front_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 3591,
+     "rate_hz": 9.87
+    },
+    {
+     "name": "/front_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 72663,
+     "rate_hz": 199.77
+    },
+    {
+     "name": "/nexwar_loc/lio/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 3617,
+     "rate_hz": 9.94
+    },
+    {
+     "name": "/odom/current_pose",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 10236,
+     "rate_hz": 28.14
+    },
+    {
+     "name": "/odom/mc_odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 17592,
+     "rate_hz": 48.37
+    },
+    {
+     "name": "/rear_lidar",
+     "type": "sensor_msgs/msg/PointCloud2",
+     "count": 3626,
+     "rate_hz": 9.97
+    },
+    {
+     "name": "/rear_lidar/imu",
+     "type": "sensor_msgs/msg/Imu",
+     "count": 72631,
+     "rate_hz": 199.68
+    },
+    {
+     "name": "/tf",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 13853,
+     "rate_hz": 38.09
+    },
+    {
+     "name": "/tf_static",
+     "type": "tf2_msgs/msg/TFMessage",
+     "count": 10237,
+     "rate_hz": 28.14
+    }
+   ],
+   "sensors": {
+    "front_lidar": "present",
+    "rear_lidar": "present",
+    "front_lidar_imu": "present",
+    "rear_lidar_imu": "present",
+    "central_imu(/imu_driver/imu_central)": "absent",
+    "mc_odom(/odom/mc_odom)": "present",
+    "current_pose(/odom/current_pose)": "present",
+    "cmd_vel": "absent",
+    "cmd_vel_nav": "absent",
+    "tf": "present",
+    "tf_static": "present",
+    "cameras": "absent",
+    "onboard_loc_output(/nexwar_loc/lio/odom)": "present"
+   },
+   "hashes": [
+    {
+     "file": "patrol3-1120-173434_0.mcap",
+     "sha256": "NOT_COMPUTED",
+     "source": ">1GB,无已记录哈希"
+    },
+    {
+     "file": "metadata.yaml",
+     "sha256": "c8c135e2d7451af691b62d9365cc213eed973d38a87d72e6d907a5d2541ab68d",
+     "source": "computed 2026-12-05"
+    }
+   ],
+   "id": "C40221-1120-PATROL3",
+   "kind": "raw_field",
+   "date": "2026-11-20",
+   "robot_id": "C40221",
+   "clock": {
+    "header_clock": "厂家板钟(推断)",
+    "header_minus_receive_s": -19880169,
+    "source": "推算:patrol3 metadata 起始(接收钟)对 wt-locimpl M01 build.json first_scan(消息头钟),±1 s;mcap 未直接读取",
+    "related": "偏差随日期变化:11-05 19,880,199 s → 11-20 ≈19,880,169 s → 12-03 19,880,142.9 s(约 −2 s/天),换算时必须按当天值,不能套常数"
+   },
+   "site": "C40221 现场 11-20(真机测试单「商场 + 广场」;具体哪段未核)",
+   "purpose": "巡逻路线 3 录包,364 s;12-05 被用作离线建图对照输入",
+   "known_events": [
+    "occ-patrol3.txt:视野表统计 1776 帧",
+    "wt-locimpl/runs/loc-backend/20261205-mapping M01/M02(及进行中的 M03)用本包建图:路长 159.5 m、首尾差 13.44 m(非闭环路线)"
+   ],
+   "related_maps": [
+    "MAP-1120-2",
+    "MAP-LOCIMPL-M01",
+    "MAP-LOCIMPL-M02"
+   ],
+   "ground_truth": "none found",
+   "odd": {
+    "class": [
+     "unknown"
+    ],
+    "basis": "文档未写场地"
+   },
+   "split": "CAL",
+   "split_reason": "11-20 组;正在用于建图参数对照,不宜再做验收",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B01",
+     "B02",
+     "B03",
+     "B04",
+     "B05"
+    ],
+    "notes": "本地最长的带前后雷达 + 双 IMU + mc_odom 的 11 月包之一"
+   },
+   "capabilities": {
+    "B": [
+     "B01",
+     "B02",
+     "B03",
+     "B09",
+     "B10"
+    ],
+    "notes": "本地最长的带前后雷达 + 双 IMU + mc_odom 的 11 月包之一"
+   }
+  },
+  {
+   "path": "/media/liang/E/bags-level/topglove/regress/lio_bag-1117",
+   "size_bytes": 3266047,
+   "size": "3.1 MiB",
+   "storage": "mcap",
+   "rosbag2_version": 5,
+   "compression": "none",
+   "start_utc": "2026-11-17T07:35:05Z",
+   "end_utc": "2026-11-17T07:49:31Z",
+   "start_local_+08": "2026-11-17T15:35:05+08:00",
+   "end_local_+08": "2026-11-17T15:49:31+08:00",
+   "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+   "duration_s": 866.368,
+   "message_count": 4267,
+   "topics": [
+    {
+     "name": "/lio/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 4267,
+     "rate_hz": 4.93
+    }
+   ],
+   "sensors": {
+    "front_lidar": "absent",
+    "rear_lidar": "absent",
+    "front_lidar_imu": "absent",
+    "rear_lidar_imu": "absent",
+    "central_imu(/imu_driver/imu_central)": "absent",
+    "mc_odom(/odom/mc_odom)": "absent",
+    "current_pose(/odom/current_pose)": "absent",
+    "cmd_vel": "absent",
+    "cmd_vel_nav": "absent",
+    "tf": "absent",
+    "tf_static": "absent",
+    "cameras": "absent",
+    "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+   },
+   "hashes": [
+    {
+     "file": "lio_bag_0.mcap",
+     "sha256": "ddfd65263ac633337afd592e8ecdf32b32c08efe0ab797db8cbc15b79457c9e4",
+     "source": "computed 2026-12-05"
+    },
+    {
+     "file": "metadata.yaml",
+     "sha256": "5a8740e44b3bf60843efb7670b61a009fb01b36d7e7d9eef3869217dc988fcc1",
+     "source": "computed 2026-12-05"
+    }
+   ],
+   "id": "TG1117-LIO",
+   "kind": "derived_pose(Super-LIO 第一遍位姿包,/lio/odom 约 5 Hz;原始 tg-1117-102734 约 19 GB 在 OneDrive,不在本地)",
+   "site": "Top Glove 客户现场(POC,与竞品同录)",
+   "date": "2026-11-17",
+   "robot_id": "C40221",
+   "purpose": "map-level 回归(笔记本 v6–v15 建图复用此位姿);同目录 lidars-1117.json(后雷达外参,857 帧残差 1.1 cm)、check/imu_odom.npz",
+   "known_events": [
+    "v15 回放:可信 99%、跟踪 100%、p95 0.08 m(相对 v15 自身轨迹,非独立真值);v10 未调平可信 1–2%"
+   ],
+   "clock": {
+    "header_clock": "未核(派生包)",
+    "header_minus_receive_s": null,
+    "source": "—"
+   },
+   "related_maps": [
+    "v15 等回归图不在本地(README:<out>/v15 路径是笔记本的)"
+   ],
+   "ground_truth": "none found(trueheight.py「真高度」由 IMU 比力推算,不是独立真值)",
+   "odd": {
+    "class": [
+     "B?",
+     "C?"
+    ],
+    "basis": "Top Glove 为工厂客户现场;README 提到路沿、西头高差 → 推断厂区室外,未核"
+   },
+   "split": "DEV",
+   "split_reason": "已在 v6–v15 反复使用;原始包若拉回也应留在 DEV",
+   "extra_files": {
+    "lidars-1117.json": {
+     "sha256": "4b21c559d4dc7605436903efbcfc2f8576d6fc5c960a2a8e9e3a648922b5c0c0",
+     "source": "computed 2026-12-05"
+    }
+   },
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B01"
+    ],
+    "notes": "没有原始传感器数据,本地只能做建图后处理回归"
+   },
+   "capabilities": {
+    "B": [
+     "B02"
+    ],
+    "notes": "没有原始传感器数据,本地只能做建图后处理回归"
+   }
+  },
+  {
+   "path": "/media/liang/E/bags-level/mall3-work/lio_bag",
+   "size_bytes": 2662367,
+   "size": "2.5 MiB",
+   "storage": "mcap",
+   "rosbag2_version": 5,
+   "compression": "none",
+   "start_utc": "2026-11-17T15:59:03Z",
+   "end_utc": "2026-11-17T16:11:58Z",
+   "start_local_+08": "2026-11-17T23:59:03+08:00",
+   "end_local_+08": "2026-11-18T00:11:58+08:00",
+   "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+   "duration_s": 775.365,
+   "message_count": 3476,
+   "topics": [
+    {
+     "name": "/lio/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 3476,
+     "rate_hz": 4.48
+    }
+   ],
+   "sensors": {
+    "front_lidar": "absent",
+    "rear_lidar": "absent",
+    "front_lidar_imu": "absent",
+    "rear_lidar_imu": "absent",
+    "central_imu(/imu_driver/imu_central)": "absent",
+    "mc_odom(/odom/mc_odom)": "absent",
+    "current_pose(/odom/current_pose)": "absent",
+    "cmd_vel": "absent",
+    "cmd_vel_nav": "absent",
+    "tf": "absent",
+    "tf_static": "absent",
+    "cameras": "absent",
+    "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+   },
+   "hashes": [
+    {
+     "file": "lio_bag_0.mcap",
+     "sha256": "e92e42acbb73970b95fff1e958c98cd600259f541fa3858bd85f3be9f2d5e1c3",
+     "source": "computed 2026-12-05"
+    },
+    {
+     "file": "metadata.yaml",
+     "sha256": "5a85166c23c4dc31884aeb2943cbd84ffc29883ffaab2d70dd86b1de8c9e15ad",
+     "source": "computed 2026-12-05"
+    }
+   ],
+   "id": "MALL3-1102-LIO",
+   "kind": "derived_pose(台式机 11-17 回放 superlio-mall3 raw-bag 得到的 /lio/odom;raw-bag 已不在 E 盘)",
+   "site": "商场(mall-c40221)",
+   "date": "2026-11-02(原始采集)",
+   "robot_id": "C40221",
+   "purpose": "Super-LIO 建图回归(bags-level)",
+   "known_events": [
+    "原始圈 158 m,机器人上首尾差 5.3 cm(Super-LIO现场验证-2026-11-02.md)"
+   ],
+   "clock": {
+    "header_clock": "未核",
+    "header_minus_receive_s": null,
+    "source": "—"
+   },
+   "related_maps": [
+    "MAP-W68-MALL3",
+    "MAP-W70-MALL3",
+    "MAP-E-SLIO-MALL3"
+   ],
+   "ground_truth": "none found(首尾差只是闭环一致性)",
+   "odd": {
+    "class": [
+     "A"
+    ],
+    "basis": "商场室内"
+   },
+   "split": "DEV",
+   "split_reason": "W68/W70 已反复使用",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B01"
+    ],
+    "notes": "仅位姿"
+   },
+   "capabilities": {
+    "B": [
+     "B02"
+    ],
+    "notes": "仅位姿"
+   }
+  },
+  {
+   "id": "OFFICE1-1102-ODOM",
+   "kind": "derived_pose(Super-LIO 开源 / 调参 / Point-LIO 对 office1 raw-bag 回放的位姿包;raw-bag 不在本地)",
+   "path": "/media/liang/E/bags-level/superlio-office1",
+   "size_bytes": 149530370,
+   "size": "142.6 MiB",
+   "sub_bags": {
+    "odom-bag": {
+     "path": "/media/liang/E/bags-level/superlio-office1/odom-bag",
+     "size_bytes": 72959901,
+     "size": "69.6 MiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-02T10:02:53Z",
+     "end_utc": "2026-11-02T10:06:25Z",
+     "start_local_+08": "2026-11-02T18:02:53+08:00",
+     "end_local_+08": "2026-11-02T18:06:25+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 211.912,
+     "message_count": 86788,
+     "topics": [
+      {
+       "name": "/lio/imu/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 42342,
+       "rate_hz": 199.81
+      },
+      {
+       "name": "/lio/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 2102,
+       "rate_hz": 9.92
+      },
+      {
+       "name": "/lio/robo/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 42344,
+       "rate_hz": 199.82
+      }
+     ],
+     "sensors": {
+      "front_lidar": "absent",
+      "rear_lidar": "absent",
+      "front_lidar_imu": "absent",
+      "rear_lidar_imu": "absent",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "absent",
+      "current_pose(/odom/current_pose)": "absent",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "absent",
+      "tf": "absent",
+      "tf_static": "absent",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+     },
+     "hashes": [
+      {
+       "file": "odom-bag_0.db3",
+       "sha256": "NOT_COMPUTED",
+       "source": "73 MB(>50MB 按规矩不算)"
+      },
+      {
+       "file": "metadata.yaml",
+       "sha256": "0b5f1efbf82cdcf172e882b7c183efa8b78092f6082b826a352621b98543b145",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    },
+    "cmp/open-odom": {
+     "path": "/media/liang/E/bags-level/superlio-office1/cmp/open-odom",
+     "size_bytes": 37389756,
+     "size": "35.7 MiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-02T13:33:08Z",
+     "end_utc": "2026-11-02T13:36:40Z",
+     "start_local_+08": "2026-11-02T21:33:08+08:00",
+     "end_local_+08": "2026-11-02T21:36:40+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 212.214,
+     "message_count": 44491,
+     "topics": [
+      {
+       "name": "/lio/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 2100,
+       "rate_hz": 9.9
+      },
+      {
+       "name": "/lio/robo/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 42391,
+       "rate_hz": 199.76
+      }
+     ],
+     "sensors": {
+      "front_lidar": "absent",
+      "rear_lidar": "absent",
+      "front_lidar_imu": "absent",
+      "rear_lidar_imu": "absent",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "absent",
+      "current_pose(/odom/current_pose)": "absent",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "absent",
+      "tf": "absent",
+      "tf_static": "absent",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+     },
+     "hashes": [
+      {
+       "file": "open-odom_0.db3",
+       "sha256": "224e08b5fa711d664dcff0a5025815c389e1e65cb05246f6fbb772414b655751",
+       "source": "computed 2026-12-05"
+      },
+      {
+       "file": "metadata.yaml",
+       "sha256": "5d8e9746b749192794c9defa256b835615c5e381c2e228a4d0ac6d4a0732f057",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    },
+    "cmp/tuned-odom": {
+     "path": "/media/liang/E/bags-level/superlio-office1/cmp/tuned-odom",
+     "size_bytes": 37389758,
+     "size": "35.7 MiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-02T13:29:22Z",
+     "end_utc": "2026-11-02T13:32:54Z",
+     "start_local_+08": "2026-11-02T21:29:22+08:00",
+     "end_local_+08": "2026-11-02T21:32:54+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 212.214,
+     "message_count": 44493,
+     "topics": [
+      {
+       "name": "/lio/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 2102,
+       "rate_hz": 9.91
+      },
+      {
+       "name": "/lio/robo/odom",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 42391,
+       "rate_hz": 199.76
+      }
+     ],
+     "sensors": {
+      "front_lidar": "absent",
+      "rear_lidar": "absent",
+      "front_lidar_imu": "absent",
+      "rear_lidar_imu": "absent",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "absent",
+      "current_pose(/odom/current_pose)": "absent",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "absent",
+      "tf": "absent",
+      "tf_static": "absent",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+     },
+     "hashes": [
+      {
+       "file": "tuned-odom_0.db3",
+       "sha256": "fe11c7fdea3e6f3f499955b73bb356f7d90bb17ca37b3ece1a0b80eb60e42eaa",
+       "source": "computed 2026-12-05"
+      },
+      {
+       "file": "metadata.yaml",
+       "sha256": "11ffc4ac6a5a6b8c688a7538641c7f553cd0d5e98235c564cb69fef7c0801297",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    },
+    "cmp/pointlio-odom": {
+     "path": "/media/liang/E/bags-level/superlio-office1/cmp/pointlio-odom",
+     "size_bytes": 1790955,
+     "size": "1.7 MiB",
+     "storage": "db3(sqlite3)",
+     "rosbag2_version": 5,
+     "compression": "none",
+     "start_utc": "2026-11-02T14:40:18Z",
+     "end_utc": "2026-11-02T14:43:51Z",
+     "start_local_+08": "2026-11-02T22:40:18+08:00",
+     "end_local_+08": "2026-11-02T22:43:51+08:00",
+     "time_basis": "metadata.yaml starting_time = 录包接收时刻(录包机系统钟),不是消息头时刻",
+     "duration_s": 212.396,
+     "message_count": 2106,
+     "topics": [
+      {
+       "name": "/aft_mapped_to_init",
+       "type": "nav_msgs/msg/Odometry",
+       "count": 2106,
+       "rate_hz": 9.92
+      }
+     ],
+     "sensors": {
+      "front_lidar": "absent",
+      "rear_lidar": "absent",
+      "front_lidar_imu": "absent",
+      "rear_lidar_imu": "absent",
+      "central_imu(/imu_driver/imu_central)": "absent",
+      "mc_odom(/odom/mc_odom)": "absent",
+      "current_pose(/odom/current_pose)": "absent",
+      "cmd_vel": "absent",
+      "cmd_vel_nav": "absent",
+      "tf": "absent",
+      "tf_static": "absent",
+      "cameras": "absent",
+      "onboard_loc_output(/nexwar_loc/lio/odom)": "absent"
+     },
+     "hashes": [
+      {
+       "file": "pointlio-odom_0.db3",
+       "sha256": "4e4cd07470a652ad778dc62a57f40e0f4875227017262a358067b16c98db3e2f",
+       "source": "computed 2026-12-05"
+      },
+      {
+       "file": "metadata.yaml",
+       "sha256": "a7f5f6d0fb83de0d975da7175cf9d9d4bcd423ab4ee722fedb6ce7c918518776",
+       "source": "computed 2026-12-05"
+      }
+     ]
+    }
+   },
+   "site": "办公室(office-c40221,有玻璃)",
+   "date": "2026-11-02(原始采集)",
+   "robot_id": "C40221",
+   "purpose": "LIO 前端对照(Super-LIO open / tuned vs Point-LIO)",
+   "known_events": [
+    "原始圈 52.8 m,首尾差 14 cm;经过玻璃段未锁错"
+   ],
+   "clock": {
+    "header_clock": "未核",
+    "header_minus_receive_s": null,
+    "source": "—"
+   },
+   "related_maps": [
+    "MAP-W68-OFFICE1",
+    "MAP-W70-OFFICE1*",
+    "MAP-E-SLIO-OFFICE1"
+   ],
+   "ground_truth": "none found",
+   "odd": {
+    "class": [
+     "A",
+     "F?"
+    ],
+    "basis": "办公室室内;玻璃反射(10-28 工单 27 玻璃锁错)→ 低质量感知 F 为推断"
+   },
+   "split": "DEV",
+   "split_reason": "W68/W70 已用",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B01",
+     "B03"
+    ],
+    "notes": "仅位姿;可做前端间相对比较,不是精度真值"
+   },
+   "capabilities": {
+    "B": [
+     "B02",
+     "B03"
+    ],
+    "notes": "仅位姿;可做前端间相对比较,不是精度真值"
+   }
+  },
+  {
+   "id": "LOCIMPL-B02-REPLAYS",
+   "kind": "derived_pose_group(12-05 B02 切片回放输出 lio_bag,共 63 个)",
+   "path": "/home/liang/Projects/D1_Max/wt-locimpl/runs/loc-backend/{20261205-b02,-b02-e01e02,-b02-e01b-rate05,-b02-e03e04,-b02-fixed}/*/lio_bag",
+   "size": "约 112–572 KB / 个",
+   "storage": "见各自 metadata.yaml",
+   "site": "Sime Darby",
+   "date": "2026-12-05(回放日)",
+   "robot_id": "C40221",
+   "purpose": "定位后端对照实验输出(Super-LIO 不同初值 / 扰动)",
+   "known_events": [
+    "955ce1ff 之前的回放因 DDS 丢帧作废(定位后端离线对照-计划 §3)"
+   ],
+   "clock": {
+    "header_clock": "RK3588 厂家板钟(雷达、雷达 IMU、/odom/mc_odom、/odom/current_pose 消息头同一个钟)",
+    "header_minus_receive_s": -19880142.9,
+    "source": "docs/定位后端离线对照-计划.md §0(tools/bag_slice.py 抽查 B02 切片首帧);本次只读复核切片首帧:/odom/mc_odom 与 /front_lidar/imu 均 19,880,142.9 s",
+    "related": "厂家板 12-04 实测比真实时间慢 19,880,141 s(POC 文档 0.5);Orin 比站点钟慢约 0.66 s(推算);雷达点时间戳由驱动按消息头合成,真实采样时差从包里看不出",
+    "receive_clock": "录包机 = Orin 系统钟(88G 原包);L1/L2 起改为笔记本录包"
+   },
+   "related_maps": [
+    "MAP-SD1203-1"
+   ],
+   "ground_truth": "none found",
+   "hashes": "NOT_COMPUTED(未逐个计算;可按需补)",
+   "odd": {
+    "class": [
+     "C",
+     "A"
+    ],
+    "basis": "同 SD1203"
+   },
+   "split": "DEV",
+   "split_reason": "12-03 派生",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B02",
+     "B03"
+    ],
+    "notes": "实验结果,不是数据集;git worktree 只读"
+   },
+   "capabilities": {
+    "B": [
+     "B02",
+     "B03"
+    ],
+    "notes": "实验结果,不是数据集;git worktree 只读"
+   }
+  },
+  {
+   "id": "PATROL-LOCAB-LIO",
+   "kind": "derived_pose_group(d1max-patrol/runs 下 20 个 lio_bag:loc-ab 的 10-28 turn-123414 / turn-144620 / glass-160827 回放、mall4-on-mall3、initoff-*;w70-dn;plaza-c40221-v1.work)",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/{loc-ab/*,w70-dn/*.work,field-c40221/maps-build/plaza-c40221-v1.work}/lio_bag",
+   "size": "约 0.2–3.4 MB / 个",
+   "site": "C40221 办公室 / 商场 / 广场",
+   "date": "2026-10-28 ~ 2026-11-04(原始);回放 11 月",
+   "robot_id": "C40221",
+   "purpose": "历史定位 A/B、建图回放输出",
+   "known_events": [
+    "原始包 turn-123414 / glass-160827 / turn-144620 已移到 OneDrive,本地只剩回放结果"
+   ],
+   "clock": {
+    "header_clock": "未核",
+    "header_minus_receive_s": null,
+    "source": "—"
+   },
+   "related_maps": [
+    "office-c40221 v3、MAP-W70-*、MAP-PLAZA-V1"
+   ],
+   "ground_truth": "turn-144620 有一个卷尺标量真值(转完机身中心挪约 0.13 m),源包不在本地",
+   "hashes": "NOT_COMPUTED",
+   "odd": {
+    "class": [
+     "A",
+     "C",
+     "F?"
+    ],
+    "basis": "办公室(玻璃)、商场、广场"
+   },
+   "split": "DEV",
+   "split_reason": "历史调试输出",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B02",
+     "B03"
+    ],
+    "notes": "实验结果"
+   },
+   "capabilities": {
+    "B": [
+     "B02",
+     "B03"
+    ],
+    "notes": "实验结果"
+   }
+  },
+  {
+   "id": "SIM-NAV-ORACLE-1109",
+   "kind": "sim(2 个仿真小包 + nav-gate-* / navpatrol-* 仿真用例)",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/nav-oracle-smoke-1109/DE3C_rg/*/s000/bag",
+   "size": "888 KB + 996 KB",
+   "storage": "db3(sqlite3)",
+   "site": "仿真",
+   "date": "2026-11-09",
+   "robot_id": "sim",
+   "purpose": "导航仿真冒烟(/scan、/odom、/nav_bench/actors、/plan)",
+   "topics": [
+    {
+     "name": "/cmd_vel",
+     "type": "geometry_msgs/msg/Twist",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/cmd_vel_nav",
+     "type": "geometry_msgs/msg/Twist",
+     "count": 0,
+     "rate_hz": 0.0
+    },
+    {
+     "name": "/nav_bench/actors",
+     "type": "geometry_msgs/msg/PoseArray",
+     "count": 21,
+     "rate_hz": 2.1
+    },
+    {
+     "name": "/odom",
+     "type": "nav_msgs/msg/Odometry",
+     "count": 411,
+     "rate_hz": 41.1
+    },
+    {
+     "name": "/plan",
+     "type": "nav_msgs/msg/Path",
+     "count": 1,
+     "rate_hz": 0.1
+    },
+    {
+     "name": "/scan",
+     "type": "sensor_msgs/msg/LaserScan",
+     "count": 83,
+     "rate_hz": 8.3
+    }
+   ],
+   "known_events": [],
+   "clock": {
+    "header_clock": "sim",
+    "header_minus_receive_s": null,
+    "source": "—"
+   },
+   "related_maps": [
+    "各用例自带 floor.pgm"
+   ],
+   "ground_truth": "仿真真值(非真机)",
+   "hashes": "NOT_COMPUTED",
+   "odd": {
+    "class": [
+     "sim"
+    ],
+    "basis": "仿真"
+   },
+   "split": "N/A(SIM)",
+   "split_reason": "仿真,不进真机 DEV/CAL/VAL/ACC",
+   "capabilities_assumed_legacy": {
+    "B": [
+     "B07"
+    ],
+    "notes": "不属于真机数据切分"
+   },
+   "capabilities": {
+    "B": [
+     "B04",
+     "B05"
+    ],
+    "notes": "不属于真机数据切分"
+   }
+  }
+ ],
+ "maps": [
+  {
+   "id": "MAP-SD1203-1",
+   "path": "/home/liang/nexwar-bags/2026-12-03/field-diag/maps/20261203-1-dn1",
+   "map_version(map.json)": "20261203-1-dn1",
+   "build": {
+    "source": "keyframes:20261203-1",
+    "builder": "super-lio",
+    "engine_version": "superlio",
+    "engine_source": "live-kf",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "same_place_dz_p95": 0.02,
+     "duration_s": 608.0,
+     "path_m": 408.1,
+     "start_end_m": 0.9,
+     "max_step_m": 0.2,
+     "max_jump_m": 0.0,
+     "gaps": 0
+    },
+    "loop_closure_ran": false,
+    "grid_res": 0.05,
+    "grid_size": [
+     2383,
+     1388
+    ],
+    "rays": "keyframes:1249+rear:1009",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-04-16T21:55:42+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2359,
+     "sha256": "3d8dec05ef59f494cd22e78c5e9285afbb9104e23a7ca05fb59ebfb2c5f50ed9",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 12492,
+     "sha256": "27c5d546fa1f50da1b9cebb64ee052ae1bb1f7d01e38c9c4a760b3d65d9a0421",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "curb.pbm": {
+     "size": 413637,
+     "sha256": "a4d5f37db9a9aae3805740366b63049512216a5e53d25afa2b52f42d1e39665f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 3307621,
+     "sha256": "8263f67be9804a9b437029f268edd151d7e8fd51d1a5c3c803718d555942e600",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "e74eba6250179965df0eed29093c3215a38d9c537554120277a78671ad129e13",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 400,
+     "sha256": "fcf98de92a5fbbe682e3fbb90a00c881a7de580284e3e8da13dc7828cc35af7f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "look.pgm": {
+     "size": 3307621,
+     "sha256": "88403a80a0f692630858a230219e3cfb19e0be73f1ac458d7a7ee63f55feb5bb",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "map.json": {
+     "size": 1236,
+     "sha256": "adc712cbf494c1cdea59acd7688b3b4efb4ecd10d8688d4994a33740aba611ce",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 271401289,
+     "sha256": "f816a6321681cf574acc05a2862f7f1923d02e42c846c76aa0103619d6296ed6",
+     "sha256_source": "map.json(recorded)"
+    },
+    "seen.pbm": {
+     "size": 413637,
+     "sha256": "4ab93bfc7afb95ed62e5509b7cb40e8499d7ddc110b90b53f9d72e3fc550c70e",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 6040606,
+     "sha256": "fdc2190fbf819bc7805b87d5d1c7b23505c02ee50a87c50b3391fae53ae5e403",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "Sime Darby",
+   "date": "2026-12-03",
+   "robot_id": "C40221",
+   "note": "map-1,POC 巡逻用图;建图源 = 机器人边走边存关键帧 20261203-1(建图录包 map-20261203-1-20261203T001120Z 27.4 GB 在笔记本)。loc_baseline_cases.json B02 记 prior_sha256 d06d5aaf…65a5 与 prior.mm 的 sha256(f816a632…)不同,口径未写明(可能是目录清单哈希)",
+   "related_datasets": [
+    "SD1203-FULL",
+    "SD1203-B02",
+    "LOCIMPL-B02-REPLAYS"
+   ]
+  },
+  {
+   "id": "MAP-SD1202-1",
+   "path": "/home/liang/nexwar-bags/2026-12-03/field-diag/maps/20261202-1-dn1-dn1-dn1-dn1",
+   "map_version(map.json)": "20261202-1-dn1-dn1-dn1-dn1",
+   "build": {
+    "source": "keyframes:20261202-1",
+    "builder": "super-lio",
+    "engine_version": "superlio",
+    "engine_source": "live-kf",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "same_place_dz_p95": 0.037,
+     "duration_s": 498.0,
+     "path_m": 324.2,
+     "start_end_m": 0.28,
+     "max_step_m": 0.18,
+     "max_jump_m": 0.0,
+     "gaps": 0
+    },
+    "loop_closure_ran": false,
+    "grid_res": 0.05,
+    "grid_size": [
+     1143,
+     1439
+    ],
+    "rays": "keyframes:1197+rear:1039",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-04-16T02:42:17+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2280,
+     "sha256": "ba884847dc1ecf0e1e6728d46f36fee7ec8778aea5555b7f666876b6dbcdb1e4",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 9315,
+     "sha256": "cbfa7de93ce66742a2d2a7bd867c0066cf626b313682520a72298853d5d2c74c",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "curb.pbm": {
+     "size": 205790,
+     "sha256": "7cad2ed015760ff496b3b6bf05126306133f2ee90724058b3b5a2707d30aff81",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 1644794,
+     "sha256": "ce650cc46b04be7d1529e4a1e17594ca0704423781ff078682c38e5e48eefc05",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "f18bbe3d6a1721a51e6378be3bf9e784a63dd7b082c1f30b1e2f3eabb5b7bfce",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 398,
+     "sha256": "bec8558df545653ad466777e99fb92d0d43bd70ca2bb8040969dd8b0c296c2ad",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "look.pgm": {
+     "size": 1644794,
+     "sha256": "da69c91635d5bc0ae91bed7ed458a3597d10ccabce7e840d77446b9f2dd01876",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "map.json": {
+     "size": 1247,
+     "sha256": "2cd2ba80af69b09688f3856b95d5587e69bee9c45a8d869b75be1e3341d3bcdd",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 261643373,
+     "sha256": "03212c4be854ba94e6b951bfdd4ff673d5852746fd3319c25f3e176972b9bdcc",
+     "sha256_source": "map.json(recorded)"
+    },
+    "seen.pbm": {
+     "size": 205790,
+     "sha256": "336a022349e0f0d42f5425ca43221795622fa7e5b07b89d617319db9564148e4",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 3537118,
+     "sha256": "ee7ba71ee7bad0a420cd7d1d64e03ec7c4b326127c6b3f7e190b51e6fbe7f7cf",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "Sime Darby",
+   "date": "2026-12-02",
+   "robot_id": "C40221",
+   "note": "map-2,15:14:06 操作员切到此图;建图录包 map-20261202-1-20261202T045758Z(22.4 GB)在笔记本",
+   "related_datasets": [
+    "SD1203-FULL"
+   ]
+  },
+  {
+   "id": "MAP-1120-2",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1120/mapkf/out",
+   "build": {
+    "source": "keyframes:20261120-2",
+    "builder": "super-lio",
+    "engine_version": "f89f48d-8ff747753336",
+    "engine_source": "live-kf",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "same_place_dz_p95": 0.026,
+     "duration_s": 351.4,
+     "path_m": 184.0,
+     "start_end_m": 0.26,
+     "max_step_m": 0.19,
+     "max_jump_m": 0.0,
+     "gaps": 0
+    },
+    "loop_closure_ran": false,
+    "grid_res": 0.05,
+    "grid_size": [
+     978,
+     832
+    ],
+    "rays": "keyframes:746+rear:676",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-04-04T04:46:30+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2296,
+     "sha256": "3911f20ba59a1766f42c4be514b6f5fc7d0929bb82fa6b9fadd18689ac43b471",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 4802,
+     "sha256": "8d8eba25752cc411f610e3d561ec5ec81b07a249c90039169c506dafbe913c75",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "curb.pbm": {
+     "size": 102347,
+     "sha256": "c637fe3837bab67cdaa995baee7fe6f745099031cd32f36b6db7c86fb0e53238",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 813711,
+     "sha256": "0cfdccbfc9fb9d51e40ecd75fa7a320c4d70e14279984a986c5651eccfac0811",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "6c97607e4871aba41d9688f52ffe6a86cb6709664173fe9babec7a939b2b7acc",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 397,
+     "sha256": "24b365ee75f64e33a38aec27928c63d32d078da448d096f949d443085411157c",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "look.pgm": {
+     "size": 813711,
+     "sha256": "4a041dbc6dd91f4d19d3376824595cab01d2957c214487ff17e6c87dac84ad30",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 164164474,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 102347,
+     "sha256": "1ac77b6f1ed8a4f5b4d27628d0396e32ee35e21d11993f447fe23396e96b9c18",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 2079038,
+     "sha256": "8993aa888a944331310f42cadb8109e4aec36f81b70d59c17aa3cdb467e6f246",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "C40221 现场 11-20",
+   "date": "2026-11-20",
+   "robot_id": "C40221",
+   "note": "keyframes:20261120-2;out-par / out-serial 为并行 / 串行出图对照(内容同源)",
+   "variants": [
+    "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1120/mapkf/out-par",
+    "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1120/mapkf/out-serial"
+   ],
+   "related_datasets": [
+    "C40221-1120-FOV",
+    "C40221-1120-NARROW",
+    "C40221-1120-PATROL3"
+   ]
+  },
+  {
+   "id": "MAP-LOCIMPL-M01",
+   "path": "/home/liang/Projects/D1_Max/wt-locimpl/runs/loc-backend/20261205-mapping/M01/map",
+   "build": {
+    "source": "bag:patrol3-1120-173434",
+    "builder": "super-lio",
+    "engine_version": "f89f48d-8ff747753336",
+    "engine_source": "replay",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "same_place_dz_p95": 0.033,
+     "duration_s": 362.8,
+     "path_m": 159.5,
+     "start_end_m": 13.44,
+     "max_step_m": 0.96,
+     "max_jump_m": 0.0,
+     "gaps": 37
+    },
+    "loop_closure_ran": false,
+    "grid_res": 0.05,
+    "grid_size": [
+     770,
+     628
+    ],
+    "rays": "scans:1109",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-04-04T07:18:25+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2333,
+     "sha256": "330b3bf103507a6bf75307f185b3f307e70c1bdddee6bf5b686fd17e96fe9491",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 4221,
+     "sha256": "6b0f138060adc16065e79cea66446c92aa6ae20d605db0595d76a15d4b2ed7b2",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "curb.pbm": {
+     "size": 60927,
+     "sha256": "0c55b2088f7e3511a51950d212d36520dbcdaa2ff2d1def24177c122570ca4f6",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 483575,
+     "sha256": "e034e0aac285f91aa909bec3b03c7ef030e4d131143272e6f92a44021bd15097",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "2f1cd1dce6768ab0abe3dae1d71078e48fb040418d3e7210d16e2c55a8826a28",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 402,
+     "sha256": "0895d218aed58b8fdecf8d5b9c15d044718d4304c5cfb8e5704360dac59ec441",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "look.pgm": {
+     "size": 483575,
+     "sha256": "711d87de0d8c01fd25022a7d6be9a3ada54b11a928e1d051354f5941e80910df",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 116517360,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 60927,
+     "sha256": "1c5ba1e477bcdcac83aceebfba0e91cee72441e424e58d47bf0f4558162cdf62",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 1052348,
+     "sha256": "838fafa5b388dff90edaf739c5feaa151a5390f48986146f499eb1df733900bd",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "C40221 现场 11-20",
+   "date": "2026-12-05(出图)",
+   "robot_id": "C40221",
+   "note": "实验输出(code 6b8cf1f7),源包 patrol3-1120-173434;git worktree 只读;M03 可能仍在生成",
+   "related_datasets": [
+    "C40221-1120-PATROL3"
+   ]
+  },
+  {
+   "id": "MAP-LOCIMPL-M02",
+   "path": "/home/liang/Projects/D1_Max/wt-locimpl/runs/loc-backend/20261205-mapping/M02/map",
+   "build": {
+    "source": "bag:patrol3-1120-173434",
+    "builder": "super-lio",
+    "engine_version": "f89f48d-8ff747753336",
+    "engine_source": "replay",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "same_place_dz_p95": 0.035,
+     "duration_s": 362.9,
+     "path_m": 159.6,
+     "start_end_m": 13.44,
+     "max_step_m": 0.25,
+     "max_jump_m": 0.0,
+     "gaps": 0
+    },
+    "loop_closure_ran": false,
+    "grid_res": 0.05,
+    "grid_size": [
+     773,
+     628
+    ],
+    "rays": "scans:1194",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-04-04T07:18:25+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2332,
+     "sha256": "76485ad48eb89e6da6a8f84b421ea427352a568d913f52bf4d7ba6402e3244ba",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 4311,
+     "sha256": "15d862ddb689209dfe23a8e87835ead91b75c8b0cb878adf87eb45c5c343c23e",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "curb.pbm": {
+     "size": 60927,
+     "sha256": "e2d60b9417116f360e24d3afcc22c9d7e88f920dd0a1c263987cd3b4617f1b1f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 485459,
+     "sha256": "c4a6855836f4a4cbae41e3a01db3c7c893771f504fa2e1ba95a5c29ac88a26ee",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "1c6e6778a0a80379ff51b690405da8daaa9d405febd1c091983966cc917273a7",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 399,
+     "sha256": "0655b7b376a92f396853437568d0fd71429cf0b1d271f029c994bbb3f03bd166",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "look.pgm": {
+     "size": 485459,
+     "sha256": "8bbd05d2fb403524fce7c75c9f9901e4d712c0f6935b73c34c20222351969e55",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 122275055,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 60927,
+     "sha256": "f12ac99bc71effabb19551c00d5ea6612360056c087983e21d3dbc9d789cb0e1",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 1034508,
+     "sha256": "e8229f7ae8796f8140e73be5e3da039e3471cf6fcc0aa9f1a6677b21d1e9c071",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "C40221 现场 11-20",
+   "date": "2026-12-05(出图)",
+   "robot_id": "C40221",
+   "note": "同 M01 的重复运行",
+   "related_datasets": [
+    "C40221-1120-PATROL3"
+   ]
+  },
+  {
+   "id": "MAP-1127-INDOOR",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1127/maps/indoor-lc",
+   "build": {
+    "source": "bag:map-20261127-2-20261127T032502Z",
+    "builder": "super-lio",
+    "engine_version": "f89f48d-8ff747753336",
+    "engine_source": "live",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "same_place_dz_p95": 0.055,
+     "duration_s": 383.6,
+     "path_m": 271.7,
+     "start_end_m": 0.22,
+     "max_step_m": 0.15,
+     "max_jump_m": 0.0,
+     "gaps": 0
+    },
+    "loop_closure_ran": true,
+    "grid_res": 0.05,
+    "grid_size": [
+     1281,
+     1058
+    ],
+    "rays": "scans:1276",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-04-11T01:09:08+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2889,
+     "sha256": "13cc822c3907a3531cb72f2074fca47204e3c335222477892c232e756fc1b1c2",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 7591,
+     "sha256": "ade43b9446934ab9f75757c57ca3b76659f39c599b5846dcd4c48b79853da5bb",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "curb.pbm": {
+     "size": 170351,
+     "sha256": "d28e72cab9c6257ced8c8975ae6d6f9e8b349a74601a4c4f3157cd666324718a",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 1355315,
+     "sha256": "394126a2f9b16f3dff701fe2b0f942eecf985f586829a4f1e5c8b68f2a4a56de",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "e9ce045dd0b6d63ba8ad26390d24b3caaa26690cffcab200d3ac0352aff6eb49",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 399,
+     "sha256": "cd37a07d4c7a3522896f335e402a4961898bcfd3817bfab6f0938d552204e5e3",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "look.pgm": {
+     "size": 1355315,
+     "sha256": "fe8d3637fd6dc3471b4f1ca6fe96de9963074edaa5b11dcbbc9c82f2f44aa42e",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 195489233,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 170351,
+     "sha256": "f301eed1ef7ce6916043a2bc57f97683005e3bcb77f05b8c2c31dc42bbc399ce",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 3027038,
+     "sha256": "d24e503a2e0ab8c439124bfeb013b413154e077932e98c87a31559b310aacc83",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "11-27 大场馆(会展中心,推断自 11-24 测试单)室内",
+   "date": "2026-11-27",
+   "robot_id": "C40221",
+   "note": "源包 map-20261127-2-20261127T032502Z 不在本地",
+   "related_datasets": []
+  },
+  {
+   "id": "MAP-1127-OUTDOOR",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1127/maps/outdoor-lc",
+   "build": {
+    "source": "bag:map-20261127-1-20261127T031611Z",
+    "builder": "super-lio",
+    "engine_version": "f89f48d-8ff747753336",
+    "engine_source": "replay",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "same_place_dz_p95": 0.577,
+     "duration_s": 364.0,
+     "path_m": 258.3,
+     "start_end_m": 3.77,
+     "max_step_m": 1.16,
+     "max_jump_m": 0.0,
+     "gaps": 36
+    },
+    "loop_closure_ran": true,
+    "grid_res": 0.05,
+    "grid_size": [
+     1921,
+     1363
+    ],
+    "rays": "scans:1123",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-04-11T01:00:17+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2888,
+     "sha256": "8ff9a377e621ed88f167aa6bb7b57268435475f5d7096556c47d3fd824a3495e",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 7585,
+     "sha256": "dc03cc0e07712eeb96df3970ed331046a2050edd32fa059d45a2e32e084b9cfa",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "curb.pbm": {
+     "size": 328496,
+     "sha256": "f7489956f7896e920ddf03a2d20c49075e4a371c7b3d354c36930d122a347d43",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 2618340,
+     "sha256": "4b51a7d890ef7a8ff38c0489b2b5d658d7336344ad14e2d4031d3160ed45f4dd",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "9a86bb3b6bfa389fc301d3cca12a0f8e4357da7b064388e9d69cd420ee9e1e2f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 399,
+     "sha256": "9236e900223ba190d12b947ef5a72f18d3fcfc8739ce62405cf1b27e4640d46f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "look.pgm": {
+     "size": 2618340,
+     "sha256": "2454bf109f0dd6b90e0dd04b70c328f71f48f6bff2c884940e74d3c2db0a6dff",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 156441127,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 328496,
+     "sha256": "12aae1c84a2004a3293b8b29b0ba783d931b0f74ac9157dcacc601e309b7fbac",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 4566286,
+     "sha256": "91c309dc2d163c865ac791ca1611227a085e3b338ecb9ae9e449adb1de4afa77",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "11-27 大场馆室外",
+   "date": "2026-11-27",
+   "robot_id": "C40221",
+   "note": "源包 map-20261127-1-20261127T031611Z 不在本地;首尾差 3.77 m",
+   "related_datasets": []
+  },
+  {
+   "id": "MAP-PLAZA-V1",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/maps-build/plaza-c40221-v1",
+   "build": {
+    "source": "bag:lidar",
+    "builder": "super-lio",
+    "engine_version": "f89f48d-8ff747753336",
+    "engine_source": "replay",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "duration_s": 490.1,
+     "path_m": 327.9,
+     "start_end_m": 0.51,
+     "max_step_m": 0.3,
+     "max_jump_m": 0.0,
+     "gaps": 1
+    },
+    "loop_closure_ran": false,
+    "grid_res": 0.05,
+    "grid_size": [
+     1146,
+     1170
+    ],
+    "rays": "scans:1537",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-03-19T06:17:48+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2033,
+     "sha256": "ae5599a1fc71eea7fb22c3ea0e88342d0c48bb2c4a5bcfde4311a97c01768476",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 9501,
+     "sha256": "5833395c840ea247428fec86613b86acb78f6496e75468ec1b192dd11c162def",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 1340837,
+     "sha256": "f198234208dc8f35b0f68f9bb87b0b6f64d5d6a66f35faa02e16eb4a29912e9f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 130,
+     "sha256": "f5c7eee9f646372f7509fa77201b9983447fc0aa27c607e02cd586b251be7971",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 404,
+     "sha256": "cd8b3c20cd04b24e9dfdea321fdb69c2762069f1c068832a3b7d13f619f0241f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 236293482,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 168493,
+     "sha256": "b4949d9ecf2f4bdce9bac83bfbbd329b3163f99f0a9d7e0c46186b492d3a07b9",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 6566510,
+     "sha256": "6d0d8c92eea770e7597ec20df1a9eb295b625ab201ebd4a1533b8d646cdf6282",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "C40221 广场",
+   "date": "2026-11-04",
+   "robot_id": "C40221",
+   "note": "源 bag:lidar = 11-04 plaza-163427(first_scan 换算接收钟约 11-04 16:34 +08;源包在 OneDrive)",
+   "related_datasets": [
+    "C40221-1105-PLAZA"
+   ]
+  },
+  {
+   "id": "MAP-PLAZA-V2",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/maps-build/plaza-c40221-v2",
+   "build": {
+    "source": "bag:lidar",
+    "builder": "super-lio",
+    "engine_version": "f89f48d-8ff747753336",
+    "engine_source": "replay(v1 的 lio_bag)",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "duration_s": 490.1,
+     "path_m": 327.9,
+     "start_end_m": 0.51,
+     "max_step_m": 0.3,
+     "max_jump_m": 0.0,
+     "gaps": 1
+    },
+    "loop_closure_ran": true,
+    "grid_res": 0.05,
+    "grid_size": [
+     1145,
+     1169
+    ],
+    "rays": "scans:1537",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-03-19T06:17:48+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2479,
+     "sha256": "75cad16d6588357926317b7f298c8ae80a583edc67b6697b6ca6d74cad86441f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 9484,
+     "sha256": "4052898d4f644a61a8133718588e22f23c0dcdf0e873e02519d9e71dab611df7",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 1338522,
+     "sha256": "7636f6a33aea2af77417190cea05ac2255175f4052a9525cab1b2b22acd49119",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 130,
+     "sha256": "3f894535cbe13baf401264298920da0c3620aaf9751d0499cb37c305ca8da341",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 403,
+     "sha256": "4f04265a9455046728956cc3c1f3d13bd118bcf7c4db5ab2d638e6ce9ffa9d7f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 236296424,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 168349,
+     "sha256": "973f5ad2ca1ff509c06feaf0e2e95846e0009e60cc00f2e0337665599cf5602a",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 6657262,
+     "sha256": "84624df7de9da52b07c073e2ef343695922dff19dcf9c9151ee784d5adf585b4",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "C40221 广场",
+   "date": "2026-11-04",
+   "robot_id": "C40221",
+   "note": "v1 加回环(44 处,最大挪 0.26 m)",
+   "related_datasets": [
+    "C40221-1105-PLAZA"
+   ]
+  },
+  {
+   "id": "MAP-OFFICE-V1",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/site/maps/office-c40221/1",
+   "map_version(map.json)": "1",
+   "build": {
+    "source": "bag:c40221-office-1-20261008T052107Z",
+    "builder": "mola-lidar-odometry",
+    "engine_version": null,
+    "engine_source": null,
+    "lidar_topic": null,
+    "quality": null,
+    "loop_closure_ran": null,
+    "grid_res": 0.05,
+    "grid_size": [
+     345,
+     163
+    ],
+    "rays": "scans:307",
+    "rtk_geo": "录包里没有 RTK 解"
+   },
+   "files": {
+    "build.json": {
+     "size": 2254,
+     "sha256": "53b378dbffb17d1b888be65cb6e10097e3f92373a8b6b4a1693b1aad8c8a82a3",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 526,
+     "sha256": "16318b1d30a20463309fb2c65e0de9d2a50db956700638b3abf69b2341bcb083",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 56250,
+     "sha256": "0a91cdb2710019e5847332f761889c8dec67b3035e82785db336f6de00876005",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 129,
+     "sha256": "eb8a1aa4b90f202f350e6d2aaffef9720a639fb34da67e113ed4b3c6616770a7",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 407,
+     "sha256": "43f136677a0ae2cfeafefbc1929cdf9fafe7f034cd6abce2fda35eeb0afe68ac",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "map.json": {
+     "size": 753,
+     "sha256": "53a543d7019f1797fe7aa2d1a8b91e72a34822784735a337defd5938c84de9c1",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 97306597,
+     "sha256": "a8083d4066a4c61b522e70908b098f1f58d61aac82df64e8224a60338495a3c8",
+     "sha256_source": "map.json(recorded)"
+    }
+   },
+   "site": "C40221 办公室",
+   "date": "2026-10-08",
+   "robot_id": "C40221",
+   "note": "MOLA;源包 c40221-office-1(OneDrive)",
+   "related_datasets": []
+  },
+  {
+   "id": "MAP-OFFICE-V2",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/site/maps/office-c40221/2",
+   "map_version(map.json)": "2",
+   "build": {
+    "source": "bag:c40221-office-2-20261013T035036Z",
+    "builder": "mola-lidar-odometry",
+    "engine_version": null,
+    "engine_source": null,
+    "lidar_topic": null,
+    "quality": null,
+    "loop_closure_ran": null,
+    "grid_res": 0.05,
+    "grid_size": [
+     491,
+     498
+    ],
+    "rays": "scans:309",
+    "rtk_geo": "录包里没有 RTK 解"
+   },
+   "files": {
+    "build.json": {
+     "size": 2254,
+     "sha256": "3c82915d2d3011fec879e2daefd9f629530bd221cc28dfc237975f1048361a53",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 1209,
+     "sha256": "cd77d9ecfc0f6adea67b70a6652d1e4af185dd976863c00316375586798584b4",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 244533,
+     "sha256": "264017eb31a9be1749b9c290be233a2f4147abfd7d325a30b82e767ab79ca195",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "aa9b8a6821d06ca7c4de73893f4072292865f561d267800ca4f6e394b83b8479",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 401,
+     "sha256": "2d053bb37c3d23f3e4dbdc58c4c817b2b1a1878993a89c13442a9aa78c55416b",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "map.json": {
+     "size": 935,
+     "sha256": "7439a154e131ffae445568b6856ab56952e7e41e349dbda12b5ed2049ce69eab",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 85964497,
+     "sha256": "a3c2391fd1be7d86f14c402a8901cc5f08a6b993c566f9ff1e57d3fadc01c037",
+     "sha256_source": "map.json(recorded)"
+    }
+   },
+   "site": "C40221 办公室",
+   "date": "2026-10-13",
+   "robot_id": "C40221",
+   "note": "MOLA;源包 c40221-office-2(OneDrive)",
+   "related_datasets": []
+  },
+  {
+   "id": "MAP-OFFICE-V3",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/site/maps/office-c40221/3",
+   "map_version(map.json)": "3",
+   "build": {
+    "source": "bag:c40221-office-2-20261013T035036Z",
+    "builder": "mola-lidar-odometry",
+    "engine_version": null,
+    "engine_source": null,
+    "lidar_topic": null,
+    "quality": null,
+    "loop_closure_ran": null,
+    "grid_res": 0.05,
+    "grid_size": [
+     491,
+     498
+    ],
+    "rays": "scans:309",
+    "rtk_geo": "录包里没有 RTK 解"
+   },
+   "files": {
+    "build.json": {
+     "size": 2254,
+     "sha256": "3c82915d2d3011fec879e2daefd9f629530bd221cc28dfc237975f1048361a53",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 1209,
+     "sha256": "cd77d9ecfc0f6adea67b70a6652d1e4af185dd976863c00316375586798584b4",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 244533,
+     "sha256": "5688a1897af57b177407c2879154c285603682e7aa128cd1cce3f526f990a7ff",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "aa9b8a6821d06ca7c4de73893f4072292865f561d267800ca4f6e394b83b8479",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 401,
+     "sha256": "2d053bb37c3d23f3e4dbdc58c4c817b2b1a1878993a89c13442a9aa78c55416b",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "map.json": {
+     "size": 935,
+     "sha256": "e45c57fa2ef5041f9a50d81bbd351d7c6bb762cc0de916e24b39413087cc84f2",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 85964497,
+     "sha256": "a3c2391fd1be7d86f14c402a8901cc5f08a6b993c566f9ff1e57d3fadc01c037",
+     "sha256_source": "map.json(recorded)"
+    }
+   },
+   "site": "C40221 办公室",
+   "date": "2026-10-26",
+   "robot_id": "C40221",
+   "note": "v2 清 14 个噪点像素;10-28 turn/glass 回放用此图",
+   "related_datasets": [
+    "PATROL-LOCAB-LIO"
+   ]
+  },
+  {
+   "id": "MAP-OFFICE-V3-WORK",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/map-v3-work",
+   "build": {
+    "source": "bag:c40221-office-2-20261013T035036Z",
+    "builder": "mola-lidar-odometry",
+    "engine_version": null,
+    "engine_source": null,
+    "lidar_topic": null,
+    "quality": null,
+    "loop_closure_ran": null,
+    "grid_res": 0.05,
+    "grid_size": [
+     491,
+     498
+    ],
+    "rays": "scans:309",
+    "rtk_geo": "录包里没有 RTK 解"
+   },
+   "files": {
+    "build.json": {
+     "size": 2254,
+     "sha256": "3c82915d2d3011fec879e2daefd9f629530bd221cc28dfc237975f1048361a53",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 1209,
+     "sha256": "cd77d9ecfc0f6adea67b70a6652d1e4af185dd976863c00316375586798584b4",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 244533,
+     "sha256": "5688a1897af57b177407c2879154c285603682e7aa128cd1cce3f526f990a7ff",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "aa9b8a6821d06ca7c4de73893f4072292865f561d267800ca4f6e394b83b8479",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 401,
+     "sha256": "2d053bb37c3d23f3e4dbdc58c4c817b2b1a1878993a89c13442a9aa78c55416b",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 85964497,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    }
+   },
+   "site": "C40221 办公室",
+   "date": "2026-10-26",
+   "robot_id": "C40221",
+   "note": "v3 工作目录",
+   "related_datasets": []
+  },
+  {
+   "id": "MAP-OFFICE-DUAL-1008",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/dualmap",
+   "build": {
+    "source": "bag:merged",
+    "builder": "mola-lidar-odometry",
+    "engine_version": "3.2.0-1jammy.20260909.230745",
+    "engine_source": null,
+    "lidar_topic": null,
+    "quality": null,
+    "loop_closure_ran": null,
+    "grid_res": 0.05,
+    "grid_size": [
+     325,
+     165
+    ],
+    "rays": "scans:465",
+    "rtk_geo": "录包里没有 RTK 解"
+   },
+   "files": {
+    "build.json": {
+     "size": 1208,
+     "sha256": "e34ff06c267386e8f10c7fd569d31ecef05e10ea994a3bfb51d354e1354e4b41",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 53640,
+     "sha256": "03331c9be9ca3e65ee9b48ed981a10587ad44036e886eceb9fbc9bf59dacd66b",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 129,
+     "sha256": "544c23cf4e895b503acd3d5a3e82ae70d0d75a8abe5899d7da58a4742f8626b8",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 406,
+     "sha256": "0695e2c3bd7edff74e3f47cde5fc8633ca24aeab9437c665f6c195e3ff5c2029",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "C40221 办公室",
+   "date": "2026-10-08",
+   "robot_id": "C40221",
+   "note": "合并点云双雷达栅格(MOLA)",
+   "related_datasets": []
+  },
+  {
+   "id": "MAP-W36-OFFICE2-AC",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w36-maps/office2-AC",
+   "build": {
+    "source": "bag:office2",
+    "builder": "mola-lidar-odometry",
+    "engine_version": "3.2.0-1jammy.20260908.095746",
+    "engine_source": null,
+    "lidar_topic": null,
+    "quality": null,
+    "loop_closure_ran": true,
+    "grid_res": 0.05,
+    "grid_size": [
+     441,
+     523
+    ],
+    "rays": "scans:264",
+    "rtk_geo": "录包里没有 RTK 解"
+   },
+   "files": {
+    "build.json": {
+     "size": 1952,
+     "sha256": "277ed5b2549a97b9286114b0dbcc08d792c9d40d981f0577075340b558c3422a",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 666,
+     "sha256": "1e9973950c59d82dd398ad9a8b13f8c26b8bd736a51335ed166d4122b2fe0938",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 230658,
+     "sha256": "2c03ef889a90294b115ba94d22836950ae259fccdf4fbedd8d05a0b7d7c01a0b",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 130,
+     "sha256": "d5e94b9f939041acb1aaeba48f7033d97a0c6f7410c23bb64fea70a82751d0ad",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 407,
+     "sha256": "638e3a882aba4d8ea7e52809a1a9238bdffedc4f5b31a064b65bf6b6885757ec",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 24241590,
+     "sha256": "c46277f5a06dff04183fbd86568ad3ccc88a14543e963a9fb10357cee2c7320d",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "办公室(office2)",
+   "date": "2026-10(W36)",
+   "robot_id": "unknown",
+   "note": "MOLA 加回环;v2/v3 为同源变体",
+   "variants": [
+    "/home/liang/Projects/D1_Max/d1max-patrol/runs/w36-maps/office2-AC-v2",
+    "/home/liang/Projects/D1_Max/d1max-patrol/runs/w36-maps/office2-AC-v3"
+   ],
+   "related_datasets": []
+  },
+  {
+   "id": "MAP-W68-MALL3",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w68-accept/mall3",
+   "build": {
+    "source": "superlio-mall3",
+    "builder": "super-lio",
+    "engine_version": "kf2sm-b",
+    "engine_source": "robot-live:mall3",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "duration_s": 387.4,
+     "path_m": 154.2,
+     "start_end_m": 0.05,
+     "max_step_m": 0.17,
+     "max_jump_m": 0.0,
+     "gaps": 0
+    },
+    "loop_closure_ran": true,
+    "grid_res": 0.05,
+    "grid_size": [
+     878,
+     777
+    ],
+    "rays": "scans:1285",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-03-17T07:03:43+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2217,
+     "sha256": "373bed6fd0a120544a38f3c35ce0cdf3167df7e4d4e5d758eb77924d167ebc99",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 4065,
+     "sha256": "5a8d85fe9499127dec6eae14f9bf47a6c4a1f7b12dc91da328843d3bccb2a965",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 682221,
+     "sha256": "d8d7d3cd4a608508fe3e5b7207f3652360b10e6915912bb36d1098811c3da075",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "38e4da741216b82c7cae4e7e724c193b7b67159f973466696e50aed989b743db",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 402,
+     "sha256": "5997e1eaf00a4861c9f966a89010d8d20961c50e612696f70fa90a17f72a4325",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 146076304,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 85481,
+     "sha256": "5de693a4e65506bcda358973f394036d0c6aaf5cb35834bcf2236a26684c8fc8",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 1992734,
+     "sha256": "53e8260621a69dd0dcc470e14151216120b61961084dde63f007ec295e4c376b",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "商场",
+   "date": "2026-11-02",
+   "robot_id": "C40221",
+   "note": "Super-LIO 机器人实跑 mall3 出图(kf2sm-b)",
+   "related_datasets": [
+    "MALL3-1102-LIO"
+   ]
+  },
+  {
+   "id": "MAP-W68-OFFICE1",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w68-accept/office1",
+   "build": {
+    "source": "superlio-office1",
+    "builder": "super-lio",
+    "engine_version": "kf2sm-b",
+    "engine_source": "robot-live:office1",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "duration_s": 211.9,
+     "path_m": 51.2,
+     "start_end_m": 0.14,
+     "max_step_m": 0.11,
+     "max_jump_m": 0.0,
+     "gaps": 0
+    },
+    "loop_closure_ran": true,
+    "grid_res": 0.05,
+    "grid_size": [
+     446,
+     519
+    ],
+    "rays": "scans:701",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-03-17T07:46:37+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2216,
+     "sha256": "0d62037f1f8fe28c21c95c45433f6c36a9f595f9815e02dc810f9ae914b9d0d2",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 1266,
+     "sha256": "bb7996e57d710924fbed60f06f54f371f34039bd65efd190ea7d50fb0762fd98",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 231489,
+     "sha256": "36246d98c3ce9b8d1fa5e025ccb922f3b177fe5c5b9854c1e6a2f1b226a0e4fa",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 130,
+     "sha256": "f5a36a4ac730270a7423f5ff0243beff5bec71163436d5c74d8fb8c0f0ae9b91",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 400,
+     "sha256": "7221779ec5a7db0b810c8e1e1c570eadbcbe8d83233389fdb6dc7a24e31f69b1",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 57381941,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 29075,
+     "sha256": "01e3264d619555d5fe9b84f9f08df3fc56848dcee52f1821a698863b2ca11f30",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 731884,
+     "sha256": "4890fc4fd1930c9d8ffd4f239311cb6e32ff67a452c2d8d3a29a7b4b5d5630a1",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "办公室",
+   "date": "2026-11-02",
+   "robot_id": "C40221",
+   "note": "同上 office1",
+   "related_datasets": [
+    "OFFICE1-1102-ODOM"
+   ]
+  },
+  {
+   "id": "MAP-W70-MALL3",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/mall3",
+   "build": {
+    "source": "bag:raw-bag",
+    "builder": "super-lio",
+    "engine_version": "f89f48d-8ff747753336",
+    "engine_source": "replay",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "duration_s": 388.5,
+     "path_m": 154.1,
+     "start_end_m": 0.05,
+     "max_step_m": 0.15,
+     "max_jump_m": 0.0,
+     "gaps": 0
+    },
+    "loop_closure_ran": true,
+    "grid_res": 0.05,
+    "grid_size": [
+     879,
+     777
+    ],
+    "rays": "scans:1289",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-03-17T07:03:43+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2445,
+     "sha256": "4a6e3a92af6e67da56e1b4cf2f0e39dfe2607cf116e80284d812a3d2c803ddba",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 4060,
+     "sha256": "873921dded6f815ad9ffb6a2dd7f8c0a610290c4d3d1691d776994dfc02a085b",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 682998,
+     "sha256": "c82e18d4ad602dcdaaa3c966851a2fffca3cd7bba53f778781467de0b1bc5c66",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "f9dba4f7c62df99708e595e38d14d10671f23c32f206d668b276fc240c808df9",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 401,
+     "sha256": "94eecefb0de1441bbcfda393d36d073050e1cd64caee2a1918b44092db80fc8e",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 146065388,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 85481,
+     "sha256": "fbf1f59d6a4919a4e401c59b8c8e5cc879490b04214a48d0a78e66ef1f7ea624",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 1712142,
+     "sha256": "605ad92d5247ba1c7b3571f579f8291b156cd49896ddad15ac15dcdf2d0e2b2c",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "商场",
+   "date": "2026-11-03(出图)",
+   "robot_id": "C40221",
+   "note": "W70 去噪回放;mall3-viz 为可视化变体",
+   "variants": [
+    "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/mall3-viz"
+   ],
+   "related_datasets": [
+    "MALL3-1102-LIO"
+   ]
+  },
+  {
+   "id": "MAP-W70-OFFICE1",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/office1",
+   "build": {
+    "source": "bag:raw-bag",
+    "builder": "super-lio",
+    "engine_version": "f89f48d-8ff747753336",
+    "engine_source": "replay",
+    "lidar_topic": "/front_lidar",
+    "quality": {
+     "duration_s": 212.1,
+     "path_m": 51.1,
+     "start_end_m": 0.13,
+     "max_step_m": 0.13,
+     "max_jump_m": 0.0,
+     "gaps": 0
+    },
+    "loop_closure_ran": true,
+    "grid_res": 0.05,
+    "grid_size": [
+     424,
+     518
+    ],
+    "rays": "scans:702",
+    "rtk_geo": "录包里没有 RTK 解",
+    "first_scan_header_clock": "2026-03-17T07:46:37+00:00"
+   },
+   "files": {
+    "build.json": {
+     "size": 2429,
+     "sha256": "4a71e9379610fda6ee2efa2ecd729eee947a3b0c60c0b8fc66726a7150a783ad",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "coverage.json": {
+     "size": 1258,
+     "sha256": "e85c9442e66d54073c3e5401940746d81b481bde22cfcb392d63217c977fdd4b",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.pgm": {
+     "size": 219647,
+     "sha256": "eb88f5a98214bd6e611fafc0717cd7891fd2c7745018187882c1da0447034e96",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "floor.yaml": {
+     "size": 130,
+     "sha256": "fd6b03aeac1af73a30bcdf5ea5b05cf6af337b47f164b45e9fe7dc0d6cbf8679",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "frames.json": {
+     "size": 402,
+     "sha256": "6ef23a4359fa651d1707fcbcded51b5d1a94a2d445fe92156913de0341fdc404",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "prior.mm": {
+     "size": 57377133,
+     "sha256": "NOT_COMPUTED",
+     "sha256_source": "size>50MB"
+    },
+    "seen.pbm": {
+     "size": 27465,
+     "sha256": "15cfc7edc8f4d9f79fa00dfa0983d1caf3d57925b52aa7b621d4cf25c0a9da12",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "superlio_map.pcd": {
+     "size": 557068,
+     "sha256": "460763dbe0c9f533c65552a2b82546252d8f9de9d192f34b5e9a6bb72a2660c8",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "办公室",
+   "date": "2026-11-03(出图)",
+   "robot_id": "C40221",
+   "note": "W70 去噪;office1-c / -raw / -viz 为变体",
+   "variants": [
+    "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/office1-c",
+    "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/office1-raw",
+    "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/office1-viz"
+   ],
+   "related_datasets": [
+    "OFFICE1-1102-ODOM"
+   ]
+  },
+  {
+   "id": "MAP-E-SLIO-MALL3",
+   "path": "/media/liang/E/bags-level/superlio-mall3",
+   "files": {
+    "map.pcd": {
+     "size": 1930894,
+     "sha256": "75b91705cb93246c749951d7f4bc85c6e87d86cb81d4e365b8ced33b30bf8bf6",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "商场",
+   "date": "2026-11-02",
+   "robot_id": "C40221",
+   "note": "机器人上 Super-LIO 输出 map.pcd + lio_odom.tum(无 build.json)",
+   "related_datasets": [
+    "MALL3-1102-LIO"
+   ]
+  },
+  {
+   "id": "MAP-E-SLIO-OFFICE1",
+   "path": "/media/liang/E/bags-level/superlio-office1",
+   "files": {
+    "map.pcd": {
+     "size": 700524,
+     "sha256": "987478ca835fb10ffff4ed86c06aeb783d0c1de4c81150124ef402212e13a33a",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "办公室",
+   "date": "2026-11-02",
+   "robot_id": "C40221",
+   "note": "同上",
+   "related_datasets": [
+    "OFFICE1-1102-ODOM"
+   ]
+  },
+  {
+   "id": "MAP-NEWDOG2-LEGACY",
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/maps",
+   "files": {
+    "newdog2_floor.pgm": {
+     "size": 216387,
+     "sha256": "5c25cf66f73767788b6e94571f2a1b0624bcf5e931bab4c1926b2d3efe91b8a9",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "newdog2_floor.yaml": {
+     "size": 124,
+     "sha256": "112e33feba333bb25f0bb628d2a3a588fbbc33d4a96b2dabe8e817edf01b3153",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "newdog2_floor_edited.pgm": {
+     "size": 216387,
+     "sha256": "75d2ba154a15ee04f58528ab7ab14bf78766066e6c29ec704a0211868893251f",
+     "sha256_source": "computed_2026-12-05"
+    },
+    "newdog2_floor_edited.yaml": {
+     "size": 131,
+     "sha256": "091af04f8de384c1c9d775a4faaa3b7135964193890b374ab1e84d7d294f41c8",
+     "sha256_source": "computed_2026-12-05"
+    }
+   },
+   "site": "unknown",
+   "date": "2026-10-07(文件时间)",
+   "robot_id": "newdog2(未核)",
+   "note": "旧版 floor.pgm/yaml(含 edited、wallplan.png),无 build.json",
+   "related_datasets": []
+  }
+ ],
+ "ground_truth": [
+  {
+   "id": "GT-NONE-LOCAL",
+   "status": "none found",
+   "scope": "所有本地真机数据集",
+   "detail": "没有 RTK 固定解(所有 build.json geo:「录包里没有 RTK 解」)、没有全站仪 / 测量点、没有地面标记点记录;真机验证 E01(标记 + 卷尺)用户 11-24 定「不用做」,未执行"
+  },
+  {
+   "id": "GT-1028-TURN144620",
+   "status": "exists_but_not_local",
+   "type": "tape_scalar",
+   "detail": "10-28 14:46 原地左转约 403°,转完机身中心挪约 0.13 m(用户卷尺量);只是一个标量,源包 turn-144620 在 OneDrive od:D1Max/现场录包/2026-10-28/",
+   "source": "docs/现场记录-2026-10-28-C40221.md 3ah.1;d1max-patrol/runs/field-c40221/README.md"
+  },
+  {
+   "id": "GT-NOT-INDEPENDENT",
+   "status": "not_independent",
+   "type": "reference_only",
+   "detail": "以下都不能当独立真值:11-02 mall4 竞品 Super-LIO 轨迹(同算法,4.3 cm 平均差);Top Glove trueheight(IMU 推算);12-03 B02 段 MOLA 与 Super-LIO 一致的 A 点;建图首尾差;代理「可信时间」"
+  },
+  {
+   "id": "GT-PLANNED-L1L2-1207",
+   "status": "planned",
+   "type": "tape_markers",
+   "detail": "12-07 L1/L2:地面胶带十字 P1–P8,激光测距到两面墙换算地图坐标(预期 ±3 cm、朝向 ±2°),卷尺量相邻点距离;P1–P4 = CAL,P5–P8 = ACC,ACC 录包当场 sha256 登记",
+   "source": "docs/现场卡-L1L2-20261207.md §1"
+  }
+ ],
+ "missing": [
+  {
+   "item": "12-02 map-2 建图录包 map-20261202-1-20261202T045758Z(22.4 GB)",
+   "where": "笔记本",
+   "impact": "H5、MAP-SD1202-1 重建"
+  },
+  {
+   "item": "12-03 map-1 建图录包 map-20261203-1-20261203T001120Z(27.4 GB)",
+   "where": "笔记本",
+   "impact": "MAP-SD1203-1 重建、建图终点 vs 找位置(H5)"
+  },
+  {
+   "item": "Orin 12-03 journal",
+   "where": "机器人上该日无记录(非轮转)",
+   "impact": "定位器 / 代理日志缺"
+  },
+  {
+   "item": "12-03 15:06 之后的代理 / 定位器日志",
+   "where": "无来源(站点 robot-logs 只到 15:06)",
+   "impact": "H1、H3「477/1385/55 万」原行"
+  },
+  {
+   "item": "11-27 大场馆建图包 map-20261127-1-20261127T031611Z、map-20261127-2-20261127T032502Z",
+   "where": "1127/bags、bags-laptop 目录已不存在(可能在笔记本 / OneDrive)",
+   "impact": "MAP-1127-* 无源包,无法回放"
+  },
+  {
+   "item": "11-17 Top Glove 原始包 tg-1117-102734(约 19 GB,10 个 mcap)",
+   "where": "OneDrive od:D1Max/现场录包/2026-11-17/topglove-ours/",
+   "impact": "bags-level/bags.json 引用的路径为空"
+  },
+  {
+   "item": "11-02 superlio-mall3 / mall4 / office1 原始包(raw-bag)",
+   "where": "OneDrive od:D1Max/现场录包/2026-11-02/(台式机 11-04 已删)",
+   "impact": "bags-level/bags.json 引用路径不存在"
+  },
+  {
+   "item": "bags-level/plaza/lidar",
+   "where": "目录为空",
+   "impact": "bags.json 引用失效"
+  },
+  {
+   "item": "11-04 plaza-163427",
+   "where": "OneDrive od:D1Max/现场录包/2026-11-04/",
+   "impact": "MAP-PLAZA-V1/V2 源包"
+  },
+  {
+   "item": "11-05 avoid-patrol1-144720 完整包",
+   "where": "本地只有剪辑 145530-150230",
+   "impact": "误报发生时段(317 s)是否在剪辑内未核"
+  },
+  {
+   "item": "11-05 当天在用的 plaza-c40221@4、mall-c40221@8 等站点图",
+   "where": "不在本地站点目录",
+   "impact": "11-05 包无法在当天同版本图上回放"
+  },
+  {
+   "item": "10-08 office-1 / rot-150934 / rotslow-151405 / dual-163338 / rearcal-merged;10-13 office-2;10-28 turn-123414 / glass-160827 / turn-144620",
+   "where": "OneDrive od:D1Max/现场录包/<日期>/",
+   "impact": "玻璃锁错、转身跳(F 类低质量感知)场景本地无原包;turn-144620 带卷尺标量真值"
+  },
+  {
+   "item": "d1max-patrol/runs/field-c40221/bags-1120",
+   "where": "空目录",
+   "impact": "无"
+  },
+  {
+   "item": "中心 IMU(/imu_driver/imu_central)数据",
+   "where": "12-03 有话题但 0 条;其他包无此话题",
+   "impact": "没有机身中心 IMU,只有两路雷达 IMU"
+  },
+  {
+   "item": "/cmd_vel 实际下发",
+   "where": "12-03 有话题但 0 条;11-05 只有 nav 包 /cmd_vel_nav",
+   "impact": "控制权 / 运动来源只能靠厂家板日志"
+  },
+  {
+   "item": "E:/archive/D1_Max/runs/*.tar(13 个,共 27.9 GB)",
+   "where": "E 盘",
+   "impact": "为避免大 I/O 未展开;可能含旧回放输出 / 录包(nav-abc-1114 14 GB 等)"
+  }
+ ],
+ "notes": [
+  "B01–B11 采用研究总纲正式口径(capability_definitions);子代理盘点时的假设口径已重映射,原值保留在 capabilities_assumed_legacy。",
+  "消息头钟:所有真机包的消息头 = 厂家板钟,比录包接收钟慢约 19.88 Ms(230 天);偏差逐日变化(11-05 199.0 → 11-20 ≈169 → 12-03 142.9 s 尾数),必须按当天实测值换算。metadata.yaml 的起止时刻是接收钟。",
+  "11-05 的 lidar / nav 为两个同步录包(同一时刻起录),按一个数据集计、不能拆到不同 split。",
+  "体积统计:9 个 raw_field 原始数据集共 189,835,640,671 B(176.8 GiB);另有 12-03 派生瘦身包 + B02 切片 4,828,091,934 B(4.5 GiB),派生位姿包约 0.2 GiB。size 字段为 1024 进制(GiB)。",
+  "哈希规则:>1 GB 未计算;50 MB–1 GB 也未计算(只算 <50 MB 的小文件);所有 NOT_COMPUTED 的大文件只有 88G 原包、瘦身包、B02 切片、avoid-patrol1-cut 四处有已记录哈希。",
+  "wt-locimpl/runs/loc-backend/20261205-mapping 可能正在用 patrol3-1120 做 M03 建图(另一个重活在读盘),本次只读 metadata,未打开 mcap。",
+  "/home/liang/d1max_glim_{config,dense,lidaronly,liinit,test}:只有 GLIM 配置 JSON(9 月),无数据。/home/liang/superlio_ws:Super-LIO f89f48d 源码 + 编译产物(3.4 GB)+ d1max/airy.yaml、qos.yaml、run.sh,无数据。",
+  "/home/liang/x2_nav_logs:21 个 cmd_*.csv(11-28 ~ 11-30,12 MB),属另一个项目 X2,超出范围;E:/archive/X2_Movement 下 44 个 takeover_*_sim 录包同属 X2,超出范围。",
+  "/media/liang/New Volume/d1max-smoke:软件冒烟包与 wheel(9.9 MB),无录包。/media/liang/0C6A59446A592C28(Windows 系统盘):只在 Downloads 找到 d1max-patrol 源码 zip、D1 Max SDK 指南 PDF、URDF zip、STEP 模型,无录包。/home/liang/Projects/D1_Max/upper → /media/liang/E/D1_Max/upper:上装机械 / 打印件 CAD,无录包。",
+  "/home/liang/Projects/D1_Max/runs:只有 field-c40221/video-1127 与空的 navigation-benchmark 目录。",
+  "ODD 仅按文档与路径推断,带「?」的为推断未核。",
+  "11-05(VALIDATION)与 11-20(CAL)可能包含同一广场的不同日期 → 场地层面有泄漏风险,若基准要求按场地隔离需重新分组。",
+  "目前没有任何本地数据集适合 ACCEPTANCE(无真值且均已被使用);建议以 12-07 L1/L2 的 ACC 组(P5–P8)作为第一批验收集。"
+ ],
+ "capability_definitions_assumed_legacy": {
+  "B01": "建图(出图质量、首尾差、回环)",
+  "B02": "全局定位 / 初始化 / 重定位(含歧义)",
+  "B03": "定位跟踪精度与稳定性(LIO / 图上定位)",
+  "B04": "里程 / IMU / 时钟 / 录包链路完整性",
+  "B05": "障碍感知(点云→栅格 / costmap / 视野表)",
+  "B06": "人员与动态目标感知(相机 / 热成像 / pers/state)",
+  "B07": "规划与运动控制(Nav2 plan / cmd_vel / 窄处)",
+  "B08": "代理信任链(会话、核对、FATAL 锁存、拒绝原因)",
+  "B09": "控制权与运行时安全监视(厂家 App 抢控制权等)",
+  "B10": "站点派单与系统级任务链"
+ },
+ "capability_definitions": {
+  "B01": "感知",
+  "B02": "定位与建图",
+  "B03": "环境适应",
+  "B04": "全局规划",
+  "B05": "局部规划/动态避障",
+  "B06": "轮足运动与地形",
+  "B07": "恢复",
+  "B08": "运动安全",
+  "B09": "鲁棒性",
+  "B10": "可观测与部署",
+  "B11": "集成与任务闭环"
+ },
+ "capability_remap": {
+  "from_assumed": {
+   "B01": [
+    "B02"
+   ],
+   "B02": [
+    "B02"
+   ],
+   "B03": [
+    "B02",
+    "B03"
+   ],
+   "B04": [
+    "B09",
+    "B10"
+   ],
+   "B05": [
+    "B01"
+   ],
+   "B06": [
+    "B01",
+    "B05"
+   ],
+   "B07": [
+    "B04",
+    "B05"
+   ],
+   "B08": [
+    "B08",
+    "B02"
+   ],
+   "B09": [
+    "B08",
+    "B09"
+   ],
+   "B10": [
+    "B11"
+   ]
+  },
+  "note": "2026-12-05 主 Agent 按研究总纲 B01–B11 重映射;原假设口径保留在 capabilities_assumed_legacy"
+ }
+}

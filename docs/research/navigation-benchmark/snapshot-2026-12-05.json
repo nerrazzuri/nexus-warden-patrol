@@ -1,0 +1,547 @@
+{
+ "generated_at": "2026-12-05T11:28:13+0800",
+ "source": {
+  "head": "61adc848a3e1046469ceb5822d70498006e4e015",
+  "branch": "research/navigation-benchmark",
+  "base_note": "61adc848 = origin/nav-localization-impl at 2026-12-05"
+ },
+ "env": {
+  "python": "3.10.12",
+  "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35",
+  "ros_distro": "humble",
+  "nav2_planner_pkg": "1.1.20-1jammy.20260425.081623",
+  "cpu": "x86_64"
+ },
+ "maps": {
+  "SD1203": {
+   "path": "/home/liang/nexwar-bags/2026-12-03/field-diag/maps/20261203-1-dn1",
+   "exists": true,
+   "files": {
+    "build.json": {
+     "size": 2359,
+     "sha256": "3d8dec05ef59f494cd22e78c5e9285afbb9104e23a7ca05fb59ebfb2c5f50ed9"
+    },
+    "coverage.json": {
+     "size": 12492,
+     "sha256": "27c5d546fa1f50da1b9cebb64ee052ae1bb1f7d01e38c9c4a760b3d65d9a0421"
+    },
+    "curb.pbm": {
+     "size": 413637,
+     "sha256": "a4d5f37db9a9aae3805740366b63049512216a5e53d25afa2b52f42d1e39665f"
+    },
+    "floor.pgm": {
+     "size": 3307621,
+     "sha256": "8263f67be9804a9b437029f268edd151d7e8fd51d1a5c3c803718d555942e600"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "e74eba6250179965df0eed29093c3215a38d9c537554120277a78671ad129e13"
+    },
+    "frames.json": {
+     "size": 400,
+     "sha256": "fcf98de92a5fbbe682e3fbb90a00c881a7de580284e3e8da13dc7828cc35af7f"
+    },
+    "look.pgm": {
+     "size": 3307621,
+     "sha256": "88403a80a0f692630858a230219e3cfb19e0be73f1ac458d7a7ee63f55feb5bb"
+    },
+    "map.json": {
+     "size": 1236,
+     "sha256": "adc712cbf494c1cdea59acd7688b3b4efb4ecd10d8688d4994a33740aba611ce"
+    },
+    "prior.mm": {
+     "size": 271401289,
+     "sha256": "f816a6321681cf574acc05a2862f7f1923d02e42c846c76aa0103619d6296ed6"
+    },
+    "seen.pbm": {
+     "size": 413637,
+     "sha256": "4ab93bfc7afb95ed62e5509b7cb40e8499d7ddc110b90b53f9d72e3fc550c70e"
+    },
+    "superlio_map.pcd": {
+     "size": 6040606,
+     "sha256": "fdc2190fbf819bc7805b87d5d1c7b23505c02ee50a87c50b3391fae53ae5e403"
+    }
+   }
+  },
+  "MALL3": {
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/mall3",
+   "exists": true,
+   "files": {
+    "build.json": {
+     "size": 2445,
+     "sha256": "4a6e3a92af6e67da56e1b4cf2f0e39dfe2607cf116e80284d812a3d2c803ddba"
+    },
+    "coverage.json": {
+     "size": 4060,
+     "sha256": "873921dded6f815ad9ffb6a2dd7f8c0a610290c4d3d1691d776994dfc02a085b"
+    },
+    "floor.pgm": {
+     "size": 682998,
+     "sha256": "c82e18d4ad602dcdaaa3c966851a2fffca3cd7bba53f778781467de0b1bc5c66"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "f9dba4f7c62df99708e595e38d14d10671f23c32f206d668b276fc240c808df9"
+    },
+    "frames.json": {
+     "size": 401,
+     "sha256": "94eecefb0de1441bbcfda393d36d073050e1cd64caee2a1918b44092db80fc8e"
+    },
+    "prior.mm": {
+     "size": 146065388,
+     "sha256": "c3fa74b8ce6e74ffcd0f188e77e6aa153ecca62445685d137a105bde067d0f3b"
+    },
+    "seen.pbm": {
+     "size": 85481,
+     "sha256": "fbf1f59d6a4919a4e401c59b8c8e5cc879490b04214a48d0a78e66ef1f7ea624"
+    },
+    "superlio_map.pcd": {
+     "size": 1712142,
+     "sha256": "605ad92d5247ba1c7b3571f579f8291b156cd49896ddad15ac15dcdf2d0e2b2c"
+    }
+   }
+  },
+  "OFFICE3": {
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/site/maps/office-c40221/3",
+   "exists": true,
+   "files": {
+    "build.json": {
+     "size": 2254,
+     "sha256": "3c82915d2d3011fec879e2daefd9f629530bd221cc28dfc237975f1048361a53"
+    },
+    "coverage.json": {
+     "size": 1209,
+     "sha256": "cd77d9ecfc0f6adea67b70a6652d1e4af185dd976863c00316375586798584b4"
+    },
+    "floor.pgm": {
+     "size": 244533,
+     "sha256": "5688a1897af57b177407c2879154c285603682e7aa128cd1cce3f526f990a7ff"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "aa9b8a6821d06ca7c4de73893f4072292865f561d267800ca4f6e394b83b8479"
+    },
+    "frames.json": {
+     "size": 401,
+     "sha256": "2d053bb37c3d23f3e4dbdc58c4c817b2b1a1878993a89c13442a9aa78c55416b"
+    },
+    "map.json": {
+     "size": 935,
+     "sha256": "e45c57fa2ef5041f9a50d81bbd351d7c6bb762cc0de916e24b39413087cc84f2"
+    },
+    "prior.mm": {
+     "size": 85964497,
+     "sha256": "a3c2391fd1be7d86f14c402a8901cc5f08a6b993c566f9ff1e57d3fadc01c037"
+    }
+   }
+  },
+  "HALL-OUT": {
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1127/maps/outdoor-lc",
+   "exists": true,
+   "files": {
+    "build-outdoor-lc.log": {
+     "size": 3465,
+     "sha256": "b1caa6fb4e487933745cb896992eaf7848f2f72070ef54c03b2bf357fb4b11bc"
+    },
+    "build.json": {
+     "size": 2888,
+     "sha256": "8ff9a377e621ed88f167aa6bb7b57268435475f5d7096556c47d3fd824a3495e"
+    },
+    "coverage.json": {
+     "size": 7585,
+     "sha256": "dc03cc0e07712eeb96df3970ed331046a2050edd32fa059d45a2e32e084b9cfa"
+    },
+    "curb.pbm": {
+     "size": 328496,
+     "sha256": "f7489956f7896e920ddf03a2d20c49075e4a371c7b3d354c36930d122a347d43"
+    },
+    "floor.pgm": {
+     "size": 2618340,
+     "sha256": "4b51a7d890ef7a8ff38c0489b2b5d658d7336344ad14e2d4031d3160ed45f4dd"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "9a86bb3b6bfa389fc301d3cca12a0f8e4357da7b064388e9d69cd420ee9e1e2f"
+    },
+    "frames.json": {
+     "size": 399,
+     "sha256": "9236e900223ba190d12b947ef5a72f18d3fcfc8739ce62405cf1b27e4640d46f"
+    },
+    "kf_after_lc.tum": {
+     "size": 60863,
+     "sha256": "60227c9bd0d497bb5fa1526cc8240122c12afd53ce1e32cff60b6c2d9b2752cc"
+    },
+    "kf_before_lc.tum": {
+     "size": 60984,
+     "sha256": "8f80f1ec891310ba08152063789e3b2a21b8ccd1d9904a114a01d91154d57270"
+    },
+    "look-lc.png": {
+     "size": 263901,
+     "sha256": "a80257ee8f262e8b74806eb6eabb3419cda84eee41aae70f94a3a11b44892ebe"
+    },
+    "look.pgm": {
+     "size": 2618340,
+     "sha256": "2454bf109f0dd6b90e0dd04b70c328f71f48f6bff2c884940e74d3c2db0a6dff"
+    },
+    "prior.mm": {
+     "size": 156441127,
+     "sha256": "771e3e4bbeabcfc917ecb6faadbbde56092bab2cc747e56f24e1c094c811115d"
+    },
+    "seen.pbm": {
+     "size": 328496,
+     "sha256": "12aae1c84a2004a3293b8b29b0ba783d931b0f74ac9157dcacc601e309b7fbac"
+    },
+    "superlio_map.pcd": {
+     "size": 4566286,
+     "sha256": "91c309dc2d163c865ac791ca1611227a085e3b338ecb9ae9e449adb1de4afa77"
+    },
+    "traj-lc.png": {
+     "size": 8094,
+     "sha256": "8e2f142ad09cc59bc633ff70c973c7d12b2c93cf37c756499d3d008f6605fd18"
+    }
+   }
+  },
+  "HALL-IN": {
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1127/maps/indoor-lc",
+   "exists": true,
+   "files": {
+    "build.json": {
+     "size": 2889,
+     "sha256": "13cc822c3907a3531cb72f2074fca47204e3c335222477892c232e756fc1b1c2"
+    },
+    "coverage.json": {
+     "size": 7591,
+     "sha256": "ade43b9446934ab9f75757c57ca3b76659f39c599b5846dcd4c48b79853da5bb"
+    },
+    "curb.pbm": {
+     "size": 170351,
+     "sha256": "d28e72cab9c6257ced8c8975ae6d6f9e8b349a74601a4c4f3157cd666324718a"
+    },
+    "floor.pgm": {
+     "size": 1355315,
+     "sha256": "394126a2f9b16f3dff701fe2b0f942eecf985f586829a4f1e5c8b68f2a4a56de"
+    },
+    "floor.yaml": {
+     "size": 131,
+     "sha256": "e9ce045dd0b6d63ba8ad26390d24b3caaa26690cffcab200d3ac0352aff6eb49"
+    },
+    "frames.json": {
+     "size": 399,
+     "sha256": "cd37a07d4c7a3522896f335e402a4961898bcfd3817bfab6f0938d552204e5e3"
+    },
+    "look.pgm": {
+     "size": 1355315,
+     "sha256": "fe8d3637fd6dc3471b4f1ca6fe96de9963074edaa5b11dcbbc9c82f2f44aa42e"
+    },
+    "prior.mm": {
+     "size": 195489233,
+     "sha256": "777b2ea3d223b2adc241222b6aae2f5de72f8c593eb83226ca20a8888214cb38"
+    },
+    "seen.pbm": {
+     "size": 170351,
+     "sha256": "f301eed1ef7ce6916043a2bc57f97683005e3bcb77f05b8c2c31dc42bbc399ce"
+    },
+    "superlio_map.pcd": {
+     "size": 3027038,
+     "sha256": "d24e503a2e0ab8c439124bfeb013b413154e077932e98c87a31559b310aacc83"
+    }
+   }
+  },
+  "PLAZA2": {
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/maps-build/plaza-c40221-v2",
+   "exists": true,
+   "files": {
+    "build.json": {
+     "size": 2479,
+     "sha256": "75cad16d6588357926317b7f298c8ae80a583edc67b6697b6ca6d74cad86441f"
+    },
+    "coverage.json": {
+     "size": 9484,
+     "sha256": "4052898d4f644a61a8133718588e22f23c0dcdf0e873e02519d9e71dab611df7"
+    },
+    "floor.pgm": {
+     "size": 1338522,
+     "sha256": "7636f6a33aea2af77417190cea05ac2255175f4052a9525cab1b2b22acd49119"
+    },
+    "floor.yaml": {
+     "size": 130,
+     "sha256": "3f894535cbe13baf401264298920da0c3620aaf9751d0499cb37c305ca8da341"
+    },
+    "frames.json": {
+     "size": 403,
+     "sha256": "4f04265a9455046728956cc3c1f3d13bd118bcf7c4db5ab2d638e6ce9ffa9d7f"
+    },
+    "prior.mm": {
+     "size": 236296424,
+     "sha256": "909011364d3711dc12ee9a9977c05ccb44be189d4c1c2217e41d9015d2872d1a"
+    },
+    "seen.pbm": {
+     "size": 168349,
+     "sha256": "973f5ad2ca1ff509c06feaf0e2e95846e0009e60cc00f2e0337665599cf5602a"
+    },
+    "superlio_map.pcd": {
+     "size": 6657262,
+     "sha256": "84624df7de9da52b07c073e2ef343695922dff19dcf9c9151ee784d5adf585b4"
+    }
+   }
+  }
+ },
+ "datasets": [
+  {
+   "path": "/media/liang/E/nexwar-bags-2026-12-03/nav-20261203-145355",
+   "exists": true,
+   "metadata_sha256": "07d2b839d59761ab87b4628f28f775dca408b49303b679011899993e3cf5e7c1",
+   "files": {
+    "metadata.yaml": {
+     "size": 9385,
+     "mtime": 1796282963
+    },
+    "nav-20261203-145355_0.db3": {
+     "size": 94181339136,
+     "mtime": 1796282943
+    }
+   }
+  },
+  {
+   "path": "/home/liang/nexwar-bags/2026-12-03/DERIVED_PARTIAL/nav-20261203-small",
+   "exists": true,
+   "metadata_sha256": "088a076d06df88514ac0e2d3ca12468a16b3d4d7303654f102c1ed7cd9140644",
+   "files": {
+    "metadata.yaml": {
+     "size": 8602,
+     "mtime": 1796283227
+    },
+    "nav-20261203-small_0.db3": {
+     "size": 1080451072,
+     "mtime": 1796283227
+    }
+   }
+  },
+  {
+   "path": "/home/liang/nexwar-bags/2026-12-03/slices/b02-151149",
+   "exists": true,
+   "metadata_sha256": "1f36b67938ea2b4c3f7c6bdd43d72ee48f735d090f54e645433bf56e923c7d63",
+   "files": {
+    "b02-151149_0.db3": {
+     "size": 3747614720,
+     "mtime": 1796400994
+    },
+    "metadata.yaml": {
+     "size": 9348,
+     "mtime": 1796401057
+    }
+   }
+  },
+  {
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/avoid-patrol1-cut-145530-150230",
+   "exists": true,
+   "files": {
+    "SHA256SUMS": {
+     "size": 334,
+     "mtime": 1793876705
+    }
+   }
+  },
+  {
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/avoid-route2-150512",
+   "exists": true,
+   "files": {
+    "lidar.log": {
+     "size": 1911,
+     "mtime": 1793862528
+    },
+    "nav.log": {
+     "size": 1543,
+     "mtime": 1793862528
+    }
+   }
+  },
+  {
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/plaza-v4-152945-cut",
+   "exists": true,
+   "files": {
+    "lidar.log": {
+     "size": 1907,
+     "mtime": 1793864593
+    },
+    "nav.log": {
+     "size": 1539,
+     "mtime": 1793864593
+    }
+   }
+  },
+  {
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/people-thermal-164338",
+   "exists": true,
+   "files": {
+    "payload.log": {
+     "size": 0,
+     "mtime": 1793868218
+    },
+    "payload.ts": {
+     "size": 5423800,
+     "mtime": 1793868282
+    },
+    "ros.log": {
+     "size": 1821,
+     "mtime": 1793868282
+    },
+    "thermal.log": {
+     "size": 0,
+     "mtime": 1793868218
+    },
+    "thermal.ts": {
+     "size": 8779224,
+     "mtime": 1793868282
+    }
+   }
+  },
+  {
+   "path": "/media/liang/E/archive/D1_Max/field-c40221/bags-1105/people-w74-160950",
+   "exists": true,
+   "files": {
+    "payload.log": {
+     "size": 0,
+     "mtime": 1793866190
+    },
+    "payload.ts": {
+     "size": 5936664,
+     "mtime": 1793866255
+    },
+    "ros.log": {
+     "size": 2019,
+     "mtime": 1793866255
+    },
+    "thermal.log": {
+     "size": 0,
+     "mtime": 1793866190
+    },
+    "thermal.ts": {
+     "size": 10705096,
+     "mtime": 1793866255
+    }
+   }
+  },
+  {
+   "path": "/media/liang/New Volume/D1_Max-archive/field-c40221/1120/bags/fov-1120-170709",
+   "exists": true,
+   "metadata_sha256": "bf0c25917a1e6a64fc9109cd1d1076dbe67c5915f94414cd6bac64329917ca71",
+   "files": {
+    "fov-1120-170709_0.mcap": {
+     "size": 8579030385,
+     "mtime": 1795165821
+    },
+    "frames-main-20261120-2-dn1.json": {
+     "size": 397,
+     "mtime": 1795165831
+    },
+    "lidars.json": {
+     "size": 638,
+     "mtime": 1795165823
+    },
+    "metadata.yaml": {
+     "size": 5159,
+     "mtime": 1795165821
+    }
+   }
+  },
+  {
+   "path": "/media/liang/New Volume/D1_Max-archive/field-c40221/1120/bags/narrow-1120-175638",
+   "exists": true,
+   "metadata_sha256": "0022bfe6ac0107a6a41c0949f4dc0105237188940db61a79c8245ae57ddccc7c",
+   "files": {
+    "metadata.yaml": {
+     "size": 5181,
+     "mtime": 1795169144
+    },
+    "narrow-1120-175638_0.mcap": {
+     "size": 24379870881,
+     "mtime": 1795169144
+    }
+   }
+  },
+  {
+   "path": "/media/liang/New Volume/D1_Max-archive/field-c40221/1120/bags/patrol3-1120-173434",
+   "exists": true,
+   "metadata_sha256": "c8c135e2d7451af691b62d9365cc213eed973d38a87d72e6d907a5d2541ab68d",
+   "files": {
+    "metadata.yaml": {
+     "size": 5181,
+     "mtime": 1795167638
+    },
+    "patrol3-1120-173434_0.mcap": {
+     "size": 16225412117,
+     "mtime": 1795167638
+    }
+   }
+  },
+  {
+   "path": "/media/liang/E/bags-level/topglove/regress/lio_bag-1117",
+   "exists": true,
+   "metadata_sha256": "5a8740e44b3bf60843efb7670b61a009fb01b36d7e7d9eef3869217dc988fcc1",
+   "files": {
+    "lio_bag_0.mcap": {
+     "size": 3265067,
+     "mtime": 1794932916
+    },
+    "metadata.yaml": {
+     "size": 980,
+     "mtime": 1794932916
+    }
+   }
+  },
+  {
+   "path": "/media/liang/E/bags-level/mall3-work/lio_bag",
+   "exists": true,
+   "metadata_sha256": "5a85166c23c4dc31884aeb2943cbd84ffc29883ffaab2d70dd86b1de8c9e15ad",
+   "files": {
+    "lio_bag_0.mcap": {
+     "size": 2661387,
+     "mtime": 1794931922
+    },
+    "metadata.yaml": {
+     "size": 980,
+     "mtime": 1794931922
+    }
+   }
+  },
+  {
+   "path": "/media/liang/E/bags-level/superlio-office1",
+   "exists": true,
+   "files": {
+    "lio_odom.tum": {
+     "size": 164528,
+     "mtime": 1793614101
+    },
+    "lio_robo_odom.tum": {
+     "size": 3332651,
+     "mtime": 1793614101
+    },
+    "map.pcd": {
+     "size": 700524,
+     "mtime": 1793613985
+    },
+    "office1-vs-mola.png": {
+     "size": 235276,
+     "mtime": 1793614148
+    },
+    "slio.log": {
+     "size": 2738,
+     "mtime": 1793613985
+    }
+   }
+  },
+  {
+   "path": "/home/liang/Projects/D1_Max/wt-locimpl/runs/loc-backend/{20261205-b02,-b02-e01e02,-b02-e01b-rate05,-b02-e03e04,-b02-fixed}/*/lio_bag",
+   "exists": false
+  },
+  {
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/{loc-ab/*,w70-dn/*.work,field-c40221/maps-build/plaza-c40221-v1.work}/lio_bag",
+   "exists": false
+  },
+  {
+   "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/nav-oracle-smoke-1109/DE3C_rg/*/s000/bag",
+   "exists": false
+  }
+ ]
+}
