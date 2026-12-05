@@ -161,6 +161,7 @@ UNVERIFIED_CODES = {
     "no_route": "goal_unreachable",               # 规划器说没路
     "route_check_unavailable": "nav_unavailable", # 转接节点不支持规划请求 / 没有地图
     "route_check_error": "nav_unavailable",       # 查的时候出错
+    "route_check_stale_session": "nav_unavailable",  # 查的时候定位会话切了(查的是旧坐标系)
 }
 PLAN_POLL_S = 0.02
 #: 等规划、查路线、找绕路的时候,后台每这么久送一拍时钟、里程(真机 11-20:重新查路线卡在一拍里 2 s 多,
@@ -618,6 +619,7 @@ class Nav2NavBackend(PlannedNavBackend):
         via = route(self.route_net, (here.x, here.y), goal_xy) \
             if self.route_net is not None and here is not None else []
         got = None
+        sess0 = getattr(self, "loc_session", None)
         if here is not None:
             # SF6(开发阶段 4):紧急任务也查路线 —— 紧急 ≠ 免检(用户 11-09「走最快的路」只保留不限
             # 巡逻速度那一半;硬安全门跟普通任务同一道)
@@ -633,6 +635,8 @@ class Nav2NavBackend(PlannedNavBackend):
             relaxed = await self._relaxed_yaw(here, pose, got, op)
             if relaxed is not None:
                 pose, got = relaxed
+        if got is not None:
+            got = self._same_session(got, sess0)
         backout = await self._backout_why(here, got, via, goal_xy) if got is not None else None
         if backout is not None:
             log.warning("%s:%s —— 先沿来路倒着退出来,转得开了再查路线", op, backout)
@@ -659,6 +663,11 @@ class Nav2NavBackend(PlannedNavBackend):
                 if alt is None:
                     raise NavRequestError(op, got.why, code=got.code, final=True)
                 got = alt
+        stale = self._same_session(got, sess0) if got is not None else None
+        if stale is not None and stale is not got:
+            # 绕路也要等规划:等的时候会话切了,查过的路也作废
+            code = self._unverified(stale, op)
+            raise NavRequestError(op, f"{stale.why},查过的路作废,不出发;可以再派", code=code)
         wire = None
         if got is not None and got.ok and got.path:
             wire = _wire_path(got.path)
@@ -800,6 +809,15 @@ class Nav2NavBackend(PlannedNavBackend):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+
+    def _same_session(self, got: Any, sess0: Any) -> Any:
+        """SF10 阶段 4「同一路径版本 / 会话绑定」:查路线(最多等 6 s)期间定位会话切了,查的是旧坐标系
+        下的路,不算查过。"""
+        now = getattr(self, "loc_session", None)
+        if now == sess0:
+            return got
+        return route_check.unchecked("route_check_stale_session",
+                                     f"查路线的时候定位会话从 {sess0} 切到了 {now}")
 
     def _unverified(self, got: Any, op: str) -> str:
         """SF10:路线没查成 → 记一笔、发 ``route_unchecked``(``dispatched: false``),
@@ -1840,10 +1858,12 @@ class Nav2NavBackend(PlannedNavBackend):
                     raw, here.x, here.y, self._rechecks)
         await self._send(0.0, 0.0, 0.0)
         self._planning = True
+        sess0 = getattr(self, "loc_session", None)
         try:
             got = await self._route_check(here, tgt, "重查路线")
         finally:
             self._planning = False
+        got = self._same_session(got, sess0)
         msg = {k: v for k, v in self._goal_msg.items() if k not in ("path", "controller")}
         if got.status == "unchecked":
             # SF10(开发阶段 4):重查没查成也不把没查过的路交给 Nav2
@@ -1873,6 +1893,11 @@ class Nav2NavBackend(PlannedNavBackend):
                 await self._fail(got.why[:200], code=got.code)
                 return
             got = alt
+        stale = self._same_session(got, sess0)
+        if stale is not got:
+            code = self._unverified(stale, "重查路线")
+            await self._fail(f"{stale.why},查过的路作废,停在这儿;可以再派"[:200], code=code)
+            return
         if got.ok and got.path:
             wire = _wire_path(got.path)
             if wire is None:

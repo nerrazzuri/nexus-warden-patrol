@@ -1739,6 +1739,69 @@ async def test_SF10_规划器说没路_不出发_报目标到不了_不是最终
     assert _没查成(t)[0]["code"] == "no_route"
 
 
+async def test_SF10_查路线时定位会话切了_查过的路作废_不出发(tmp_path, monkeypatch):
+    """开发阶段 4「同一路径版本 / 会话绑定」:规划结果是切换以前的坐标系下的,不能拿来派发。"""
+    from nexwar_agent.bridges import nav2_nav
+    from nexwar_patrol.backends.base import NavRequestError
+    monkeypatch.setattr(nav2_nav, "PLAN_WAIT_S", 0.2)
+    monkeypatch.setattr(nav2_nav, "PLAN_LATE_S", 2.0)
+    link = 会规划的转接(answer="silent")
+    t = _台(tmp_path, link, walls=_窄走廊(1.4))
+    await t.start(1.5, 4.0)
+    link.here = (1.5, 4.0)
+    t.nav.on_loc_session(1)
+
+    async def 切了再回():
+        await asyncio.sleep(0.3)
+        t.nav.on_loc_session(2)                       # 重定位提交:新会话
+        [m] = link.kinds("plan")
+        link.answer = None
+        link.send(m)                                  # 旧请求的结果这时才回
+    task = asyncio.create_task(切了再回())
+    with pytest.raises(NavRequestError) as e:
+        await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
+    await task
+    assert e.value.code == "nav_unavailable" and not e.value.final, e.value
+    assert not link.kinds("goal")
+    [ev] = _没查成(t)
+    assert ev["code"] == "route_check_stale_session" and ev["dispatched"] is False, ev
+
+
+async def test_SF10_会话没切_同一会话里查过照常派(tmp_path):
+    link = 会规划的转接()
+    t = _台(tmp_path, link, walls=_窄走廊(1.4))
+    await t.start(1.5, 4.0)
+    link.here = (1.5, 4.0)
+    t.nav.on_loc_session(3)
+    await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
+    assert link.kinds("goal") and not _没查成(t)
+
+
+async def test_SF10_重查路线时会话切了_原地失败_不重发(tmp_path):
+    from nexwar_agent import route_check
+    link = 会规划的转接()
+    t = _台(tmp_path, link, walls=_窄走廊(1.4))
+    await t.start(1.5, 4.0)
+    link.here = (1.5, 4.0)
+    t.nav.on_loc_session(1)
+    await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
+    goals = len(link.kinds("goal"))
+
+    async def 查的时候切(here, tgt, op):
+        t.nav.on_loc_session(2)
+        return route_check.RouteCheck(True, route_check.CAP_M, None)
+    t.nav._route_check = 查的时候切
+    fails = []
+
+    async def 记失败(why, *, code):
+        fails.append((why, code))
+    t.nav._fail = 记失败
+    here = NS(x=2.0, y=4.0, yaw=0.0)
+    await t.nav._recheck_route_now(here, Pose.from_xy_yaw(9.0, 4.0), "测")
+    assert fails and fails[0][1] == "nav_unavailable" and "切到了 2" in fails[0][0], fails
+    assert len(link.kinds("goal")) == goals, "不重发"
+
+
 async def test_SF10_转接节点不支持规划_不出发(tmp_path):
     from nexwar_patrol.backends.base import NavRequestError
     link = 假转接(plans=False)
