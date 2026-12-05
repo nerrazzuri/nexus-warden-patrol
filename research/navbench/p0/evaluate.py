@@ -8,6 +8,7 @@ Per site (m/<NAME>/rows_{S,L}.jsonl) and method:
   3D gate (tau)      accept if best inlier >= tau and ambiguity <= 0.9 (tau swept; chosen on the tuning sites only)
   2D gate            production prior_verify on the refined best (ok / ambiguous / reject)
   final (3D+2D)      accept only if both pass (the V0.2.1 commit pattern: 3D candidate + independent 2D check)
+  fa3_far / fa3_local  3D-gate accept that is a wrong place (> 2 m / 20 deg) / a local 0.5-2 m disagreement
   false accept       accepted AND disagrees with the reference (> 0.5 m or > 5 deg); k / n with one-sided 95 % upper
                      bound over INDEPENDENT places (queries in the same 3 m cell of one site count once)
   failure stage      (first that applies, for queries the method does not end correct+accepted):
@@ -18,6 +19,7 @@ Probe categories (independent of the method under test; from the reference):
   r2 = best production-2D fit among search candidates >= 3 m from the ref / production-2D fit at the ref
   r3 = best 3D inlier among all methods' refined solutions > 2 m or > 20 deg from the ref / 3D inlier at the ref
   A: r2 >= 0.9 and r3 < 0.9 ; B: r2 >= 0.9 and r3 >= 0.9 ; C: r2 < 0.9 and r3 < 0.9 ; D: r2 < 0.9 and r3 >= 0.9
+Pools (derived, no new run): U3 = T1+T3+T5 candidates, Uall = T1..T6; ambiguity over the pooled refined solutions.
 Usage: evaluate.py SITE_DIR [SITE_DIR ...] --tune NAME,NAME --out DIR
 """
 from __future__ import annotations
@@ -31,6 +33,25 @@ import numpy as np
 import common as C
 
 METHODS = ("T1", "T2", "T3", "T4", "T5", "T6", "T6x", "T6k")
+POOLS = {"U3": ("T1", "T3", "T5"), "Uall": ("T1", "T2", "T3", "T4", "T5", "T6")}
+AMB = 0.9
+FROZEN_TAU = 0.7          # frozen on ROUTE2 before evaluation sites (runs/.../p0/eval-tune/FROZEN.json)
+
+
+def pool(row, members):
+    """union of the members' candidates and refined solutions (already computed by run_methods, no new run):
+    best = highest 3D inlier; ambiguity over ALL pooled distinct solutions; 2D check = that of the member whose
+    best it is. Time = sum of member times (sequential)."""
+    ms = [row[k] for k in members if k in row and row[k].get("best") is not None]
+    if not ms:
+        return None
+    sols = sorted([s for r in ms for s in r.get("sols", [])], key=lambda s: -s[0])
+    b = sols[0]
+    alt = [s for s in sols[1:] if math.hypot(s[1] - b[1], s[2] - b[2]) > 2.0 or abs(C.wrap(s[3] - b[3])) > 20.0]
+    owner = max(ms, key=lambda r: r["inlier"])
+    return {"cands": [c for r in ms for c in r.get("cands", [])], "sols": sols[:36], "best": b[1:], "inlier": b[0],
+            "amb": round(alt[0][0] / b[0], 3) if alt and b[0] > 0 else None, "prod2d": owner.get("prod2d"),
+            "t_cand_s": sum((r.get("t_cand_s") or 0) for r in ms), "t_verify_s": sum((r.get("t_verify_s") or 0) for r in ms)}
 TAUS = (0.4, 0.5, 0.6, 0.7, 0.8)
 
 
@@ -79,7 +100,7 @@ def judge(row, k, tau):
     d, a = perr(best, ref)
     correct = d <= 0.5 and a <= 5.0
     any_ok = any(perr(s[1:], ref)[0] <= 0.5 and perr(s[1:], ref)[1] <= 5.0 for s in r.get("sols", []))
-    acc3 = r["inlier"] >= tau and (r.get("amb") is None or r["amb"] <= 0.9)
+    acc3 = r["inlier"] >= tau and (r.get("amb") is None or r["amb"] <= AMB)
     acc2 = bool((r.get("prod2d") or {}).get("ok"))
     final = acc3 and acc2
     if correct and final:
@@ -97,6 +118,8 @@ def judge(row, k, tau):
     t = (r.get("t_cand_s") or 0.0) + (r.get("t_verify_s") or 0.0)
     return {"rec": rec, "correct": correct, "acc3": acc3, "acc2": acc2, "final": final,
             "fa3": acc3 and not correct, "fa": final and not correct, "stage": stage, "t": t,
+            "fa3_far": acc3 and (d > 2.0 or a > 20.0),              # wrong PLACE (or heading)
+            "fa3_local": acc3 and not correct and not (d > 2.0 or a > 20.0),   # 0.5-2 m: reference vs scan disagree locally
             "t2": r.get("t_prod2d_s") or 0.0}
 
 
@@ -124,8 +147,35 @@ def main():
     # probes / categories (form-specific: the query cloud differs)
     for r in rows:
         r["r2"], r["r3"], r["cat"] = probes(r)
+        for name, mem in POOLS.items():
+            pr = pool(r, mem)
+            if pr is not None:
+                r[name] = pr
     # 2D check of the CORRECT pose: does production 2D accept the reference itself?
+    amb_rows = [r for r in rows if r["site"].endswith("-amb")]
+    rows = [r for r in rows if not r["site"].endswith("-amb")]
     out = {"n_rows": len(rows), "sites": sorted({r["site"] for r in rows}), "tune_sites": sorted(tune), "by_form": {}}
+    # reference-AMBIGUOUS sets: no correct/incorrect; a confident acceptance there is unverifiable (should reject)
+    if amb_rows:
+        ab = {}
+        for form in ("S", "L"):
+            R = [r for r in amb_rows if r["form"] == form]
+            if not R:
+                continue
+            fa = {"n": len(R), "places": len({cell(r, r["site"]) for r in R})}
+            for k in METHODS + tuple(POOLS):
+                J = [(r, judge(r, k, FROZEN_TAU)) for r in R if k in r]
+                J = [(r, j) for r, j in J if j is not None]
+                if not J:
+                    continue
+                fa[k] = {"acc3": sum(j["acc3"] for _, j in J), "acc3_and_2d": sum(j["final"] for _, j in J),
+                         "acc3_places": len({cell(r, r["site"]) for r, j in J if j["acc3"]}),
+                         "acc3_near_provisional": sum(j["acc3"] and j["correct"] for _, j in J)}
+            fa["prod2d_at_provisional_ok"] = sum(bool(r["prod2d_at_ref"]["ok"]) for r in R)
+            fa["T1_native_accepted"] = sum(bool(r.get("T1", {}).get("native", {}).get("accept")) for r in R)
+            ab[form] = fa
+        out["ambiguous_reference_sets"] = {"sites": sorted({r["site"] for r in amb_rows}), "tau": FROZEN_TAU,
+                                           "amb_max": AMB, "by_form": ab}
     for form in ("S", "L"):
         R = [r for r in rows if r["form"] == form]
         if not R:
@@ -140,7 +190,7 @@ def main():
         fo["categories"] = dict(Counter(r["cat"] for r in R))
         # tau chosen on tuning sites: smallest tau with zero 3D false accepts for the best method family, else 0.8
         meth = {}
-        for k in METHODS:
+        for k in METHODS + tuple(POOLS):
             if not any(k in r for r in R):
                 continue
             mk = {}
@@ -157,6 +207,12 @@ def main():
                     "recall12": sum(j["rec"][12] for _, j in J), "refined_correct": sum(j["correct"] for _, j in J),
                     "acc3_correct": sum(j["acc3"] and j["correct"] for _, j in J),
                     "fa3": sum(j.get("fa3", False) for _, j in J),
+                    "fa3_far": sum(j.get("fa3_far", False) for _, j in J),
+                    "fa3_local": sum(j.get("fa3_local", False) for _, j in J),
+                    "eval_fa3": sum(j.get("fa3", False) for _, j in ev),
+                    "eval_fa3_places": len({cell(r, r["site"]) for r, j in ev if j.get("fa3")}),
+                    "eval_fa3_upper95_places": C.cp_upper(len({cell(r, r["site"]) for r, j in ev if j.get("fa3")}), len(places)),
+                    "eval_acc3_correct": sum(j["acc3"] and j["correct"] for _, j in ev),
                     "final_correct": sum(j["final"] and j["correct"] for _, j in J),
                     "final_fa": sum(j["fa"] for _, j in J),
                     "eval_final_correct": sum(j["final"] and j["correct"] for _, j in ev),

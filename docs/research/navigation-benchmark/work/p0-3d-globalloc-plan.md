@@ -27,7 +27,8 @@
 | 场地 | 地图（建图日期） | 查询录包（日期） | 备注 |
 |---|---|---|---|
 | SD（12-03 POC 现场，「Elmina Outdoor」户外） | SD1203-1（`20261203-1-dn1`，当天早约 6.7 h 建图）；SD1202-1（`20261202-1-dn1-dn1-dn1-dn1`，前一天） | 12-03 POC 全量录包 `nav-20261203-145355`（35 min，E 盘，只读；`metadata.yaml` 的 storage_identifier 为空，研究用 `navbench-wt/bagviews/` 下的修正副本，db3 软链到原件） | 现场数据库 `pose_track` / `loc_episodes`：<br>· 录包 0–1420 s 用 SD1203-1，其中 121–263 s、576–1420 s 丢定位；在 (−46, −12) 处「点云套图贴合度 0.00，别处最像也只有 0.33」，最后人工换图；<br>· 1420 s 起用 SD1202-1。<br>两张图各配一次整包（车道 `sd` / `sd02`） |
-| MALL（c40221 商场） | MALL3（`d1max-patrol/runs/w70-dn/mall3`，11-03） | 11-05 ROUTE2 / PATROL1 / PLAZAV4（全部在商场；生产全局代价地图 879 × 777 与 MALL3 一致） | 跨两天。**ROUTE2 定为调参站点**（门槛、MapClosures 分辨率等只在这里试），其余为评估集 |
+| MALL（c40221 商场） | MALL3（`d1max-patrol/runs/w70-dn/mall3`，11-03） | 11-05 ROUTE2 / PATROL1（在商场，对 MALL3 内点率 0.86–0.91） | 跨两天。**ROUTE2 定为调参站点**（门槛、MapClosures 分辨率等只在这里试），其余为评估集 |
+| PLAZA（c40221 广场） | PLAZA2 v2（11-04） | 11-05 PLAZAV4（对 PLAZA2 v2 内点率中位 0.93；对 MALL3 0/33） | 评估集 |
 | 1120（窄通道 / 巡逻） | MAP-1120-2（`20261120-2` 关键帧建图） | 11-20 patrol3 / narrow（与建图不是同一段） | 同日不同段 |
 
 - 12-05 更正：先前把 11-05 录包当作广场（PLAZA2 v2）数据，错误，E-B02-RELOC-02 因此作废。

@@ -171,6 +171,12 @@ def main():
         if "prior3" in a.modes:
             d = dirs[q["q"]]
             modes["prior3"] = ((xr + 3 * math.cos(d), yr + 3 * math.sin(d), math.radians(ywr + 15.0)), {})
+        for mtok in a.modes.split(","):            # basin sweep: p<dist m>a<deg>, e.g. p1a5 = 1 m offset, +5 deg
+            mm_ = re.fullmatch(r"p([0-9.]+)a([0-9.]+)", mtok)
+            if mm_:
+                dd, da = float(mm_.group(1)), float(mm_.group(2))
+                d = dirs[q["q"]]
+                modes[mtok] = ((xr + dd * math.cos(d), yr + dd * math.sin(d), math.radians(ywr + da)), {})
         if n < a.ref0:
             modes["ref0"] = ((xr, yr, math.radians(ywr)), {})
         for mode, (init, info) in modes.items():
