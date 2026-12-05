@@ -164,6 +164,12 @@ RECHARGE_MODES = ("vendor_dock", "none")
 SENSING_KEYS = ("lidar", "depth", "thermal", "imu", "joint_effort", "foot_force")
 #: ``light`` 是狗自带的前后灯;``strobe`` 是上装的警灯(W21:继电器板上的一路)。
 ACTUATOR_KEYS = ("light", "strobe", "siren", "speaker", "spotlight", "head")
+#: 故障接口的能力契约(SF4,开发阶段 4 指令):``fresh`` = HAL 另有 ``fault_source_stale() -> str``,
+#: 故障来源此刻不新鲜就回原因(新鲜回空串),新鲜时 ``faults()`` 读出空才算「没有致命故障」;
+#: ``none`` = 这个机型**声明**没有故障接口
+#: (单独的能力契约,代理照样放行但在能力里明示);``""`` = 没声明(老适配器)→ 代理按「故障状态
+#: 不明」处理,不签运动许可 —— 不全局默认放行。
+FAULT_SOURCES = ("", "fresh", "none")
 
 
 @dataclass(frozen=True)
@@ -185,8 +191,12 @@ class HalCapabilities:
     #: 遥控临时换到中速档时前进最快多少(m/s,POC 2026-11-05);0 = 不能换档(老适配器、旁路不让换)。
     #: 能换的 HAL 另有 ``teleop_gear() -> int``(此刻报的档)和 ``async set_teleop_gear(level)``。
     max_vx_teleop: float = 0.0
+    #: 故障接口契约,见 :data:`FAULT_SOURCES`。
+    faults: str = ""
 
     def __post_init__(self) -> None:
+        if self.faults not in FAULT_SOURCES:
+            raise ContractError(f"HalCapabilities: faults 只能取 {FAULT_SOURCES}")
         if not (math.isfinite(self.max_vx_teleop) and self.max_vx_teleop >= 0):
             raise ContractError("HalCapabilities: max_vx_teleop 要是非负的有限数")
         if not (math.isfinite(self.max_vy) and self.max_vy >= 0):
@@ -209,7 +219,8 @@ class HalCapabilities:
                 "actuators": dict(self.actuators),
                 **({"max_vy": self.max_vy} if self.lateral else {}),
                 **({"postures": list(self.postures)} if self.postures else {}),
-                **({"max_vx_teleop": self.max_vx_teleop} if self.max_vx_teleop > 0 else {})}
+                **({"max_vx_teleop": self.max_vx_teleop} if self.max_vx_teleop > 0 else {}),
+                **({"faults": self.faults} if self.faults else {})}
 
     @classmethod
     def from_wire(cls, d: Any) -> HalCapabilities:
@@ -224,7 +235,8 @@ class HalCapabilities:
                    max_vy=as_float(d, "max_vy", w) if "max_vy" in d else 0.0,
                    postures=tuple(d["postures"]) if isinstance(d.get("postures"), list) else (),
                    max_vx_teleop=(as_float(d, "max_vx_teleop", w) if "max_vx_teleop" in d
-                                  else 0.0))
+                                  else 0.0),
+                   faults=as_str(d, "faults", w) if "faults" in d else "")
 
 
 class RobotHAL(Protocol):

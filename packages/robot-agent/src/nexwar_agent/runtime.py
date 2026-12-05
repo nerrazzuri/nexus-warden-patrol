@@ -280,9 +280,8 @@ class AgentRuntime:
         self.control_watch = ControlWatch(monotonic or time.monotonic,
                                     emit=lambda kind, data: self.events.emit(kind, data))
         self.permits.control_why = self.control_watch.why
-        #: SF4 持续故障联锁(导航研究第 3 阶段评审):见过致命故障就锁存,故障消了也要人确认
-        #: (``fault_ack``)才再签运动许可;锁存只在本进程内(重启后靠设备桥重新读:故障还在就再锁上)。
-        self._fault_latch: str | None = None
+        #: SF4 持续故障联锁:见过致命故障就锁存,故障消了也要人确认(``fault_ack``)才再签运动许可。
+        #: 开发阶段 4:锁存落盘(``fault_latch.py``,不存在 / 坏了 / 写不进都按锁着),下面装。
         self.permits.fault_state = self._fault_state_now
         # Phase 6 Shadow 统计:许可签 / 不签(按原因)、核对次数与耗时;只计数,不参与判断
         from nexwar_agent.loc_stats import LocStats
@@ -304,6 +303,10 @@ class AgentRuntime:
         self.status_period_ms = status_period_ms
         self._next_status_ms: int | None = None
         store_dir = Path(store_dir)
+        from nexwar_agent.fault_latch import FILE_NAME as _LATCH_FILE
+        from nexwar_agent.fault_latch import FaultLatch
+        self.fault_latch = FaultLatch(store_dir / _LATCH_FILE, now_ms=now_ms)
+        self._latch_told: tuple[Any, ...] | None = None
         # W00b:goto 跑在 MissionEngine 上。parts 不给就按 loaded_map/home 现装一组。
         if parts is None and loaded_map is not None:
             parts = build_engine(hal, runs_root=runs_root or (store_dir / "runs"), now_ms=now_ms,
@@ -916,6 +919,16 @@ class AgentRuntime:
         except Exception:                         # 遮挡检测出毛病不许带走代理
             log.exception("被遮挡检测这一次炸了")
 
+    async def _watch_fault_latch(self) -> None:
+        """SF4 阶段 4:故障锁存(锁没锁、世代、落盘错、故障来源)变了就重发能力 —— 站点按世代号
+        核确认请求,看的得是新的。"""
+        fl = self.fault_latch
+        self._fault_state_now()                       # 致命故障在就锁上(不等运动许可那一拍)
+        now = (fl.latched, fl.gen, fl.store_error, self._device_fault_contract())
+        if now != self._latch_told and self.transport.connected:
+            self._latch_told = now
+            await self._publish_caps()
+
     async def _watch_cover(self) -> None:
         if self.cover is None:
             return
@@ -1157,8 +1170,10 @@ class AgentRuntime:
             # W00c6f:在当前位置标原点(定位不好就拒);W13a:也能只标待命点(不动原点)
             out["mark_home"] = {"standby": True}
             # SF4:致命故障消了以后的人工确认(锁存着才有内容)
-            out["fault_ack"] = {"latched": self._fault_latch is not None,
-                                "items": self._fault_latch or ""}
+            fl = self.fault_latch
+            out["fault_ack"] = {"latched": fl.latched is not None, "items": fl.latched or "",
+                                "gen": fl.gen, "store_error": fl.store_error,
+                                "source": self._device_fault_contract()}
             # W17:goto 到了能拍一张(事件派遣的现场照片,跟巡检点位的照片一样归档、传站点)。只报配了
             # 取流的相机;一路都没有就不报(站点不带 photo)。
             from nexwar_contract.mission import CAMERAS
@@ -2110,31 +2125,42 @@ class AgentRuntime:
         读不到 / 过期 → ``unknown``。"""
         kind, txt = self._device_fault_state()
         if kind == "fatal":
-            if self._fault_latch != txt:
-                log.warning("致命故障锁存:%s(消了也要人确认 fault_ack 才再签运动许可)", txt)
-            self._fault_latch = txt
+            self.fault_latch.latch(txt)                   # 先落盘;写不进去内存里也锁着
             return kind, txt
-        if self._fault_latch is not None:
-            return "latched", self._fault_latch
+        if self.fault_latch.latched is not None:
+            return "latched", self.fault_latch.latched
         return kind, txt
 
-    def _fault_ack(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
-        """SF4:人确认致命故障已处理(``{"confirm": true}``)。
+    def _device_fault_contract(self) -> str:
+        dev = self.parts.device if self.parts is not None else None
+        fc = getattr(dev, "fault_contract", None)
+        return str(fc()) if callable(fc) else ""
 
-        故障还在、或故障状态读不到时不收;没锁存也收(回 ``cleared: false``),重复点不报错。
-        确认只解锁存,**不恢复**任何旧任务。"""
+    def _fault_ack(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
+        """SF4:人确认致命故障已处理(``{"confirm": true, "gen": 世代, "by": 谁}``)。
+
+        - 世代号要跟当前锁存对上(确认竞态:确认那一刻又锁了新内容就拒,``stale_gen``);
+        - 此刻故障状态要**健康**:故障还在(``fault_present``)、读不到 / 过期(``fault_unknown``)
+          都不收;
+        - 解锁先落盘,写不进去不解(``store_failed``);
+        - 没锁存也收(回 ``cleared: false``),重复点不报错;
+        - 确认只解锁存,**不恢复**任何旧任务。权限在站点(管理员);站点审计是权威记录,这里只记一笔。"""
         if p.get("confirm") is not True:
             return "payload: confirm 只能是 true"
+        gen = p.get("gen")
+        if isinstance(gen, bool) or not isinstance(gen, int):
+            return "payload: gen 要是整数(能力 fault_ack.gen,确认的是哪一次锁存)"
+        by = p.get("by") if isinstance(p.get("by"), str) else ""
         kind, txt = self._device_fault_state()
         if kind == "fatal":
             return f"fault_present: 致命故障还在:{txt}"
         if kind:
             return f"fault_unknown: 读不到当前故障状态,不能确认:{txt}"
-        was = self._fault_latch
-        if was is not None:
-            log.warning("人确认致命故障已处理,解除锁存:%s", was)
-        self._fault_latch = None
-        return "", {"cleared": was is not None}
+        was = self.fault_latch.latched
+        why = self.fault_latch.ack(gen, by=by)
+        if why:
+            return why
+        return "", {"cleared": was is not None, "gen": self.fault_latch.gen}
 
     def _confirm_loc(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
         """用户 11-27:人看了画面,确认自动找到的位置没错(``{"confirm": true}``):不再可疑。
@@ -3859,6 +3885,10 @@ class AgentRuntime:
             await self._watch_cover()
         except Exception:                         # 遮挡检测出毛病不许带走这一拍
             log.exception("被遮挡检测这一拍炸了")
+        try:
+            await self._watch_fault_latch()
+        except Exception:                         # 不许带走这一拍;锁存本身照样在许可那一路生效
+            log.exception("故障锁存能力刷新这一拍炸了")
         await self._feed_trail()
         try:
             self._log_rtk()

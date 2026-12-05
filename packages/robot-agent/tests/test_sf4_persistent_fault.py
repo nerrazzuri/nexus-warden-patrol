@@ -11,8 +11,9 @@
 | 故障消了 | 要人确认(``fault_ack``)、重新核对条件后才签;旧任务不自己接着走 |
 | 重新连上 | 故障状态重新核(读到之前算不明) |
 
-哪条算致命仍由 HAL 决定(d1max:``level ≥ 2``,假设,待厂家确认)。HAL 根本没有故障接口
-(``HalUnsupported``)的按「没有故障」处理 —— 这是待用户决定的一条,见修复提案。
+哪条算致命仍由 HAL 决定(d1max:``level ≥ 2``,假设,待厂家确认)。HAL 抛 ``HalUnsupported``:
+开发阶段 4 起只有能力里**声明** ``faults="none"`` 的机型按「没有故障接口」处理,没声明的算不明
+(新增的契约、落盘锁存、世代号见 ``test_sf4_latch_persist.py``)。
 """
 from __future__ import annotations
 
@@ -121,14 +122,31 @@ async def test_设备桥_重新连上_故障状态重新核_读到前算不明_�
     assert dev.fault_state()[0] == "fatal", "上一条链路上看到的致命故障,重连不清掉"
 
 
-async def test_设备桥_HAL没有故障接口_按没有故障(桥, monkeypatch):
+async def test_设备桥_HAL说不支持故障接口_能力没声明none_算不明(桥, monkeypatch):
+    """阶段 4:D1 Max 这类有故障接口的机型(声明 fresh)返回 unsupported → 拒绝自主运动。"""
     c, r, nav, dev = 桥
+
+    async def 不支持():
+        raise HalUnsupported("没有")
+    monkeypatch.setattr(r, "faults", 不支持)
+    await _步(c, r, nav, 3 + hal_device.FAULT_STALE_MS // 100, dev=dev)
+    kind, why = dev.fault_state()
+    assert kind == "unknown" and "不支持故障接口" in why, why
+
+
+async def test_设备桥_能力声明none的机型_不支持故障接口按没有故障(桥, monkeypatch):
+    """阶段 4:没有故障接口要由机型**单独声明**(能力契约),不全局默认放行。"""
+    import dataclasses
+    c, r, nav, dev = 桥
+    caps = dataclasses.replace(r.hal_capabilities(), faults="none")
+    monkeypatch.setattr(r, "hal_capabilities", lambda: caps)
 
     async def 不支持():
         raise HalUnsupported("没有")
     monkeypatch.setattr(r, "faults", 不支持)
     await _步(c, r, nav, 3, dev=dev)
     assert dev.fault_state() == ("", "")
+    assert dev.fault_contract() == "none"
 
 
 # ------------------------------------------------------------ 运动许可联锁
@@ -275,7 +293,8 @@ async def test_端到端_故障消了_没人确认不签许可_确认后新任�
     await t.拍(10)
     x_stop = t.dog.x
     # 故障还在时确认:不收
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True}, "a1", t.c))
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": t.rt.fault_latch.gen},
+                            "a1", t.c))
     await t.拍(1)
     a = _ack(t.ears)
     assert a["result"] == "rejected" and a["reason"].startswith("fault_present"), a
@@ -290,17 +309,18 @@ async def test_端到端_故障消了_没人确认不签许可_确认后新任�
     await t.rt._on_cmd(_cmd("fault_ack", {"confirm": 1}, "a2", t.c))
     await t.拍(1)
     assert "confirm 只能是 true" in _ack(t.ears)["reason"]
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True}, "a3", t.c))
+    g = t.rt.fault_latch.gen
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": g, "by": "admin"}, "a3", t.c))
     await t.拍(2)
     a = _ack(t.ears)
-    assert a["result"] == "accepted" and a["data"] == {"cleared": True}, a
+    assert a["result"] == "accepted" and a["data"] == {"cleared": True, "gen": g}, a
     assert abs(t.dog.x - x_stop) < 0.05, "确认只解锁存,不恢复旧任务"
     await t.rt._on_cmd(_goto(5.0, 0.0, "g3", t.c))
     await t.拍(20)
     assert t.dog.x > x_stop + 0.2, "确认之后,新任务过了重新核对就能走"
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True}, "a4", t.c))
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": g}, "a4", t.c))
     await t.拍(1)
-    assert _ack(t.ears)["data"] == {"cleared": False}, "没锁存也收,重复点不报错"
+    assert _ack(t.ears)["data"] == {"cleared": False, "gen": g}, "没锁存也收,重复点不报错"
 
 
 async def test_端到端_故障状态读不到时_不能确认(台):
@@ -315,7 +335,8 @@ async def test_端到端_故障状态读不到时_不能确认(台):
         raise RuntimeError("旁路断了")
     t.dog.faults = 坏
     await t.拍(int(hal_device.FAULT_STALE_MS / 100) + 5)
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True}, "a1", t.c))
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": t.rt.fault_latch.gen},
+                            "a1", t.c))
     await t.拍(1)
     a = _ack(t.ears)
     assert a["result"] == "rejected" and a["reason"].startswith("fault_unknown"), a

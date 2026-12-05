@@ -50,7 +50,8 @@ class HalDeviceBackend(DeviceBackend):
         self._faults_error = ""
         #: SF4 持续故障:最近一次读成功的时刻(ms,本桥的钟);None = 连上以后还没读到过
         self._faults_ok_ms: int | None = None
-        #: HAL 根本没有故障接口(``HalUnsupported``):按「没有故障」处理(待用户决定,见修复提案)
+        #: HAL 抛了 ``HalUnsupported``,**而且**能力里声明了 ``faults="none"``(这个机型的单独契约):
+        #: 按「没有故障接口」处理。没声明就抛 ``HalUnsupported`` 的,当读不到(不明,不放行)。
         self._faults_unsupported = False
         #: 上装主控板过热级别(W46):运行时接上 ``() -> (级别, 原因)``;变了发 :class:`OverheatEvent`。
         self.overheat: Callable[[], tuple[str, str]] | None = None
@@ -149,8 +150,14 @@ class HalDeviceBackend(DeviceBackend):
         读不到这一拍不判(读控制权、电量出错照旧往上抛,这一路不能把它们一起拖垮)。"""
         try:
             now = frozenset((str(f.code), str(f.text)) for f in await self._hal.faults() if f.fatal)
-        except HalUnsupported:
-            self._faults_unsupported = True
+        except HalUnsupported as exc:
+            if self.fault_contract() == "none":
+                self._faults_unsupported = True
+                return
+            why = f"HAL 说不支持故障接口({exc}),可能力里没声明 faults=none"
+            if why != self._faults_error:
+                self._faults_error = why
+                log.warning("%s:按故障状态不明处理", why)
             return
         except Exception as exc:  # noqa: BLE001 - 读不到就不判,同运行时 _watch_faults
             why = f"{type(exc).__name__}: {exc}"
@@ -158,6 +165,20 @@ class HalDeviceBackend(DeviceBackend):
                 self._faults_error = why
                 log.warning("读 HAL 故障失败,这一拍不判致命故障: %s", why)
             return
+        if self.fault_contract() == "fresh":
+            # 读成功不等于厂商数据新鲜(阶段 4):来源不新鲜就当这一拍没读到 —— 已有的致命照样挂着
+            stale = self._source_stale()
+            if stale:
+                why = f"故障来源不新鲜:{stale}"
+                if why != self._faults_error:
+                    self._faults_error = why
+                    log.warning("%s,这一拍不算读到故障状态", why)
+                if now - self._fatal:                     # 新的致命照样发(宁可多停)
+                    new = now - self._fatal
+                    self._fatal |= now
+                    self.emit(FaultEvent(items=tuple(f"{c}: {t}" if t else c
+                                                     for c, t in sorted(new)), fatal=True))
+                return
         self._faults_error = ""
         self._faults_ok_ms = self._now()
         new = now - self._fatal
@@ -171,17 +192,40 @@ class HalDeviceBackend(DeviceBackend):
         不等下一拍)。读到新的致命故障照样发 ``FaultEvent``;读不到就保持不明。"""
         await self._watch_fatal()
 
+    def _source_stale(self) -> str:
+        fn = getattr(self._hal, "fault_source_stale", None)
+        if not callable(fn):
+            return "HAL 声明 faults=fresh 却没有 fault_source_stale()"
+        try:
+            return str(fn() or "")
+        except Exception as exc:  # noqa: BLE001 - 判不了新鲜 = 不新鲜
+            return f"{type(exc).__name__}: {exc}"
+
+    def fault_contract(self) -> str:
+        """HAL 能力里声明的故障接口契约(``fresh`` / ``none`` / ``""`` 没声明)。"""
+        caps = getattr(self._hal, "hal_capabilities", None)
+        try:
+            return str(getattr(caps(), "faults", "") or "") if callable(caps) else ""
+        except Exception:  # noqa: BLE001 - 读不到能力 = 没声明
+            return ""
+
     def fault_state(self) -> tuple[str, str]:
         """SF4 持续故障联锁:``(种类, 说明)``。
 
         - ``("fatal", "码: 文字; …")``:最后一次读到的致命故障还在(之后读不到也按致命,不当成好了);
         - ``("unknown", 原因)``:连上以后还没读到过,或者超过 :data:`FAULT_STALE_MS` 没读到;
-        - ``("", "")``:读到了、没有致命故障;HAL 没有故障接口的也是这个(待用户决定)。
+        - ``("", "")``:读到了、没有致命故障;能力里声明 ``faults="none"`` 的机型也是这个。
+
+        SF4 阶段 4:HAL 能力里没声明故障接口契约(``faults`` 为空,老适配器)→ 不明。只有声明了
+        ``fresh`` 的(来源不新鲜就抛错),「读成功、没故障」才算健康;每拍读成功不等于厂商数据新鲜。
         """
         if self._fatal:
             return "fatal", "; ".join(f"{c}: {t}" if t else c for c, t in sorted(self._fatal))
-        if self._faults_unsupported:
+        contract = self.fault_contract()
+        if contract == "none" and self._faults_unsupported:
             return "", ""
+        if not contract:
+            return "unknown", "HAL 没声明故障接口契约(faults),不当成健康"
         err = f"(最近一次出错:{self._faults_error})" if self._faults_error else ""
         if self._faults_ok_ms is None:
             return "unknown", f"还没读到 HAL 故障状态{err}"

@@ -118,3 +118,12 @@ def _测试隔离_宿主磁盘(monkeypatch):
         if kw.get("disk_usage") is not None:
             kw["disk_usage"] = _半满
             monkeypatch.setattr(fn, "__kwdefaults__", kw)
+
+
+@pytest.fixture(autouse=True)
+def _测试隔离_故障锁存文件(monkeypatch):
+    """SF4 阶段 4:生产上锁存文件不存在 = 锁着(要人确认一次)。测试的 store_dir 都是新建的空目录,
+    默认按「没锁」起;生产行为由 test_sf4_latch_persist 显式改回 latch 再测,
+    源码默认值由守卫测试核对。"""
+    from nexwar_agent import fault_latch
+    monkeypatch.setattr(fault_latch, "MISSING_POLICY", "clean")

@@ -172,7 +172,7 @@ _ALERT = re.compile(r"^/api/alerts/([^/]{1,256})/"
                     r"(ack|arrive|resolve|reopen|shelve|unshelve|backup)$")
 #: W00c5c:``/api/robots/<id>/teleop``(WebSocket)与 ``/api/robots/<id>/halt``。
 _TELEOP = re.compile(r"^/api/robots/([^/]{1,64})/"
-                     r"(teleop|halt|resume|supervise|relocalize|home/here|deter|service|posture)$")
+                     r"(teleop|halt|resume|supervise|relocalize|home/here|deter|service|posture|fault-ack)$")
 #: W00c5b:``/api/robots/<id>/video/<front|back|health>``。
 _VIDEO = re.compile(r"^/api/robots/([^/]{1,64})/video/([a-z]{1,16})$")
 #: W00c5d:运行记录与导出。
@@ -1082,6 +1082,8 @@ class _Handler(TlsHandlerMixin):
                     return self._posture(robot_id, user)
                 if m.group(2) == "home/here" and method == "POST":
                     return self._mark_home(robot_id, user)
+                if m.group(2) == "fault-ack" and method == "POST":
+                    return self._fault_ack(robot_id, user)
                 if m.group(2) == "teleop" and method == "GET":
                     return self._teleop_ws(robot_id, user)
                 raise HttpError(404, f"没有 {method} {path}")
@@ -3822,6 +3824,37 @@ class _Handler(TlsHandlerMixin):
         from nexwar_site.dispatcher import VIDEO_COMMAND_TTL_MS
         return self._send_json(200, self.site.dispatch(lambda: self.site.dispatcher.map_command(
             robot_id, "relocalize", payload, issued_by=str(user), ttl_ms=VIDEO_COMMAND_TTL_MS)))
+
+    def _fault_ack(self, robot_id: str, user) -> None:
+        """SF4 开发阶段 4:人确认致命故障已处理,解除机器人的故障锁存(``fault_ack``)。
+
+        - ``manage`` 权限(管理员、工程师):解了锁存机器人就能再接自主任务,不给保安;
+        - 体 ``{"confirm": true, "gen": 世代}``:世代号是确认人在界面上看到的那次锁存(机器人能力
+          ``fault_ack.gen``);站点先核一遍、机器人再核一遍,对不上就拒(确认那一刻又锁了新故障);
+        - 机器人那头还要核**此刻**故障状态健康、解锁能落盘;它拒了原样回;
+        - 确认只解锁存,不恢复任何旧任务;
+        - 审计:谁、哪台、哪一世代、锁存的是什么故障。"""
+        self._need(user, MANAGE)
+        self._audit_target = robot_id
+        d = self._body()
+        if not isinstance(d, dict) or d.get("confirm") is not True:
+            raise HttpError(400, "要 {\"confirm\": true, \"gen\": 世代}")
+        gen = d.get("gen")
+        if isinstance(gen, bool) or not isinstance(gen, int) or gen < 0:
+            raise HttpError(400, "gen 要是非负整数(机器人报的 fault_ack.gen)")
+        c = self.site.dispatcher.clients.get(robot_id)
+        fa = c.capabilities.tasks.get("fault_ack") if c and c.capabilities else None
+        if not isinstance(fa, dict):
+            raise HttpError(409, f"{robot_id} 不支持故障确认(要新版代理)")
+        if fa.get("gen") != gen:
+            raise HttpError(409, f"你确认的是世代 {gen},{robot_id} 当前是 {fa.get('gen')}:"
+                                 "刷新后重看故障再确认")
+        self._audit_detail = {"gen": gen, "latched": bool(fa.get("latched")),
+                              "items": str(fa.get("items") or "")[:500]}
+        from nexwar_site.dispatcher import VIDEO_COMMAND_TTL_MS
+        return self._send_json(200, self.site.dispatch(lambda: self.site.dispatcher.map_command(
+            robot_id, "fault_ack", {"confirm": True, "gen": gen, "by": str(user)},
+            issued_by=str(user), ttl_ms=VIDEO_COMMAND_TTL_MS)))
 
     def _mark_home(self, robot_id: str, user) -> None:
         """在当前位置标原点(W00c6f):发 ``mark_home``,狗用它此刻锚定后的位置、定位不好就拒;站点把回执

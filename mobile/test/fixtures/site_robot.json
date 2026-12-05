@@ -29,8 +29,11 @@
         "state": "off"
       },
       "fault_ack": {
+        "gen": 0,
         "items": "",
-        "latched": false
+        "latched": false,
+        "source": "fresh",
+        "store_error": ""
       },
       "goto": {
         "autonomy": "autonomous",

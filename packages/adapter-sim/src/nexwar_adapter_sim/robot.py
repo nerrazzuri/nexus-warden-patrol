@@ -426,6 +426,10 @@ class SimRobot:
     async def faults(self) -> tuple[Fault, ...]:
         return tuple(self._faults)
 
+    def fault_source_stale(self) -> str:
+        """SF4(能力 ``faults="fresh"``):仿真的故障列表就在本进程里,永远新鲜。"""
+        return ""
+
     # ------------------------------------------------------------ 执行器与媒体(上装可选,W21)
 
     async def light(self, channel: str, on: bool) -> None:
@@ -574,6 +578,7 @@ class SimRobot:
             postures=self.postures,
             control_releasable=True,
             recharge_mode="vendor_dock" if self.charger is not None else "none",
+            faults="fresh",                       # SF4:见 fault_source_stale()
             sensing={"lidar": False, "depth": False, "thermal": False, "imu": self._imu_on,
                      "imu_hz": 20 if self._imu_on else 0, "joint_effort": False,
                      "foot_force": False},

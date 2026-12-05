@@ -485,6 +485,24 @@ class D1MaxHal:
                       for v in (getattr(st, "battery1", 0.0), getattr(st, "battery2", 0.0)))
         return Battery(percent=float(st.battery), charging=False, packs=packs)
 
+    def fault_source_stale(self) -> str:
+        """SF4 阶段 4(能力 ``faults="fresh"`` 的约定):故障来源此刻不新鲜的原因,新鲜回空串。
+
+        厂商的故障帧只在有故障时推,没有「一切正常」的心跳,所以 :meth:`faults` 读成功、列表空,
+        本身证明不了「没故障」。这里能证明的只是**同一条旁路链路**还连着、:data:`STATE_STALE_S`
+        内还在收状态帧;链路断了、没收到过状态帧、状态帧过期,代理就按「故障状态不明」处理(不签
+        运动许可)。厂商故障帧的上报节奏、是否一直重推:**待厂家确认**(澄清清单 B3),这里证明不了
+        厂商没漏报。"""
+        at = getattr(self._b, "last_state_at", None)
+        if not getattr(self._b, "connected", False):
+            return "旁路没连着"
+        if getattr(self._b, "last_state", None) is None or at is None:
+            return "还没收到过状态帧"
+        age = self._monotonic() - at
+        if age > STATE_STALE_S:
+            return f"状态帧 {age:.1f} s 没更新"
+        return ""
+
     async def faults(self) -> tuple[Fault, ...]:
         """**当前**故障:最近 ``FAULT_FRESH_S`` 秒内旁路进程还报过的(见旁路客户端
         ``current_faults``)。不是历史 —— 历史里跌倒过一次就永远挂着,站点认不出下一次。"""
@@ -664,6 +682,7 @@ class D1MaxHal:
             max_vx_teleop=self.max_vx_teleop,
             lateral=self._lat_mps > 0, max_vy=self.max_vy, postures=self._postures(),
             control_releasable=False, recharge_mode="none",
+            faults="fresh",                       # SF4:新鲜度见 fault_source_stale()
             sensing={"lidar": False, "depth": False, "thermal": False, "imu": True,
                      "imu_hz": IMU_HZ, "joint_effort": False, "foot_force": False},
             actuators={"light": True, "head": False} | {
