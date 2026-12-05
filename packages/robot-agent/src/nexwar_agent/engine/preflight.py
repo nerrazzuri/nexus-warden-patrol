@@ -84,16 +84,30 @@ async def _check_nav_ready(nav: NavBackend) -> CheckResult:
 
 
 async def _check_device_ready(device: DeviceBackend) -> CheckResult:
-    """控制权在手 + 急停没按下。
+    """控制权在手 + 急停没按下 + 没有致命故障(SF4 持续故障联锁)。
 
-    这两条都读不到就说明 bridge 不通,异常会被 ``run_preflight`` 收成失败。
-    FatalError 级故障不在这里轮询 —— 故障是推上来的 ``FaultEvent``,由安全
-    规则表处置(设计 spec §6.4);起飞这一刻拿不到"当前故障列表"这种东西。
+    这几条都读不到就说明 bridge 不通,异常会被 ``run_preflight`` 收成失败。
+    **新出现**的致命故障是推上来的 ``FaultEvent``,由安全规则表处置(设计 spec §6.4);**一直挂着**的
+    致命故障不会再推,所以这里按设备桥记着的当前故障状态查:致命故障在、或者状态读不到 / 过期,
+    都不放行(不确定不放行);状态不明时先主动读一次(``refresh_faults``)再判。设备没有
+    ``fault_state`` 的不查(老桥、仿真)。
+    运动中的那一道在运动许可(``motion_permit.PermitIssuer.fault_state``)。
     """
     if not await device.has_control():
         return CheckResult("device_ready", False, "控制权不在手里,发出去的指令不会被执行")
     if await device.emergency():
         return CheckResult("device_ready", False, "急停处于按下状态")
+    fs = getattr(device, "fault_state", None)
+    if callable(fs):
+        kind, txt = fs()
+        refresh = getattr(device, "refresh_faults", None)
+        if kind == "unknown" and callable(refresh):
+            await refresh()                       # 不明(刚起来、刚重连、读过期了)→ 现在就核一次
+            kind, txt = fs()
+        if kind == "fatal":
+            return CheckResult("device_ready", False, f"致命故障仍在:{txt}")
+        if kind:
+            return CheckResult("device_ready", False, f"设备故障状态不明,不予放行:{txt}")
     return CheckResult("device_ready", True, "控制权在手,急停未触发")
 
 

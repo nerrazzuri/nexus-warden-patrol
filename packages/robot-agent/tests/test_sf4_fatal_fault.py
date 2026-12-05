@@ -152,10 +152,10 @@ async def test_SF4_端到端_走着报致命故障_这一趟中止_狗停_消了
     assert not _事件(t.ears, "task_done"), "不能记成走完"
 
 
-@pytest.mark.xfail(strict=True, reason="SF4 余项(不在这个最小修复里):致命故障一直挂着时再派新任务,"
-                   "故障集合没变不再发事件,起飞前检查也不查故障(preflight.py:90)→ 照样出发。"
-                   "要不要起飞前拒绝、算不算致命,待用户与厂家确认")
 async def test_SF4余项_致命故障一直挂着_再派新任务_应该不出发(台):
+    """原为 strict xfail(第一版修复的余项)。
+
+    持续故障联锁(``test_sf4_persistent_fault.py``)补上后转正。"""
     t = 台
     await t.连()
     t.dog.inject_fault("7", True, "左前腿过流")

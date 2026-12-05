@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
 MAP_KINDS = frozenset({"map_activate", "mapping", "map_build",
                        "release_install", "release_activate", "release_rollback",
                        "release_precheck", "outbox_retry", "relocalize", "mark_home",
+                       "fault_ack",                    # SF4:致命故障消了以后的人工确认
                        "zones_set", "route_net_set", "unbind", "wifi_confirm",
                        # W55 远程运维里动手的那几样:进幂等记录(重投的一条不许再重启一次机器人)
                        "ops_restart", "ops_reboot", "ops_debug", "ops_cleanup", "ops_timesync",

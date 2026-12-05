@@ -30,6 +30,10 @@ from nexwar_patrol.backends.base import (
 
 log = logging.getLogger(__name__)
 
+#: SF4 持续故障联锁:HAL 故障状态最近一次读成功距今超过这么久(毫秒)就算「不明」—— 不签运动许可、
+#: 不接新任务(读不到不能当成健康)。每拍(0.1 s)读一次;**暂定**,未标定。
+FAULT_STALE_MS = 1000
+
 
 class HalDeviceBackend(DeviceBackend):
     def __init__(self, hal: RobotHAL, *, now_ms: Callable[[], int]) -> None:
@@ -44,6 +48,10 @@ class HalDeviceBackend(DeviceBackend):
         #: (故障帧是状态,厂商一直重推)。
         self._fatal: frozenset[tuple[str, str]] = frozenset()
         self._faults_error = ""
+        #: SF4 持续故障:最近一次读成功的时刻(ms,本桥的钟);None = 连上以后还没读到过
+        self._faults_ok_ms: int | None = None
+        #: HAL 根本没有故障接口(``HalUnsupported``):按「没有故障」处理(待用户决定,见修复提案)
+        self._faults_unsupported = False
         #: 上装主控板过热级别(W46):运行时接上 ``() -> (级别, 原因)``;变了发 :class:`OverheatEvent`。
         self.overheat: Callable[[], tuple[str, str]] | None = None
         self._last_heat: str | None = None
@@ -56,6 +64,8 @@ class HalDeviceBackend(DeviceBackend):
     async def connect(self) -> None:
         await self._hal.connect()
         self._connected = True
+        # SF4:重新连上 = 故障状态重新核(读到之前算「不明」);上一条链路上看到的致命故障不清掉
+        self._faults_ok_ms = None
 
     async def close(self) -> None:
         await self._hal.close()
@@ -140,6 +150,7 @@ class HalDeviceBackend(DeviceBackend):
         try:
             now = frozenset((str(f.code), str(f.text)) for f in await self._hal.faults() if f.fatal)
         except HalUnsupported:
+            self._faults_unsupported = True
             return
         except Exception as exc:  # noqa: BLE001 - 读不到就不判,同运行时 _watch_faults
             why = f"{type(exc).__name__}: {exc}"
@@ -148,8 +159,33 @@ class HalDeviceBackend(DeviceBackend):
                 log.warning("读 HAL 故障失败,这一拍不判致命故障: %s", why)
             return
         self._faults_error = ""
+        self._faults_ok_ms = self._now()
         new = now - self._fatal
         self._fatal = now
         if new:
             items = tuple(f"{c}: {t}" if t else c for c, t in sorted(new))
             self.emit(FaultEvent(items=items, fatal=True))
+
+    async def refresh_faults(self) -> None:
+        """SF4:现在就读一次 HAL 故障(起飞前检查在状态不明时用:重启、重连之后主动重新核,
+        不等下一拍)。读到新的致命故障照样发 ``FaultEvent``;读不到就保持不明。"""
+        await self._watch_fatal()
+
+    def fault_state(self) -> tuple[str, str]:
+        """SF4 持续故障联锁:``(种类, 说明)``。
+
+        - ``("fatal", "码: 文字; …")``:最后一次读到的致命故障还在(之后读不到也按致命,不当成好了);
+        - ``("unknown", 原因)``:连上以后还没读到过,或者超过 :data:`FAULT_STALE_MS` 没读到;
+        - ``("", "")``:读到了、没有致命故障;HAL 没有故障接口的也是这个(待用户决定)。
+        """
+        if self._fatal:
+            return "fatal", "; ".join(f"{c}: {t}" if t else c for c, t in sorted(self._fatal))
+        if self._faults_unsupported:
+            return "", ""
+        err = f"(最近一次出错:{self._faults_error})" if self._faults_error else ""
+        if self._faults_ok_ms is None:
+            return "unknown", f"还没读到 HAL 故障状态{err}"
+        age = self._now() - self._faults_ok_ms
+        if age > FAULT_STALE_MS:
+            return "unknown", f"{age / 1000:.1f} s 没读到 HAL 故障状态{err}"
+        return "", ""

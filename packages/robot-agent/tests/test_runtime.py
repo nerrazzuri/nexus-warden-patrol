@@ -69,9 +69,9 @@ async def test_起来就发能力与状态_均retained(台子):
     caps = Capabilities.from_wire(ears.by_topic["capabilities"][0])
     assert caps.robot_id == "r"
     assert list(caps.tasks) == [
-        "goto", "patrol", "teleop", "relocalize", "mark_home", "head", "zones_set",
+        "goto", "patrol", "teleop", "relocalize", "mark_home", "fault_ack", "head", "zones_set",
         "running_config", "speed_cap", "cover", "compat",
-        "posture"]  # R4 加 running_config;POC 加姿态;W74 被遮挡
+        "posture"]  # R4 加 running_config;POC 加姿态;W74 被遮挡;SF4 加 fault_ack
     hal = r.hal_capabilities()
     assert caps.tasks["teleop"] == {"max_vx": hal.max_vx / 2, "max_wz": hal.max_wz / 2,
                                     "max_vx_hal": hal.max_vx, "max_wz_hal": hal.max_wz}, \

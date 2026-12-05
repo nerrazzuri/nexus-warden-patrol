@@ -357,6 +357,10 @@ class PermitIssuer:
         #: Phase 6 控制权管理:``() -> 原因``,控制权不在我方 / 未知 / 刚拿回来时回非空 → 暂时不签
         #: (撤回许可、导航原地等、不接新任务)。不装就不查(仿真、老测试)。
         self.control_why: Callable[[], str] | None = None
+        #: SF4 持续故障联锁:``() -> (种类, 说明)``,种类 ``fatal``(致命故障还在)/ ``latched``(消了、
+        #: 等人工确认)→ 硬原因:不签、撤回、不接新任务;``unknown``(故障状态读不到 / 过期)→ 暂时不签
+        #: (原地等、不接新任务);``""`` 没事。不装就不查(仿真、老测试)。
+        self.fault_state: Callable[[], tuple[str, str]] | None = None
         self._caps: Any = None
         self._seq = 0
         self.why = "还没签过许可"
@@ -379,6 +383,10 @@ class PermitIssuer:
         cw = self.control_why() if self.control_why is not None else ""
         if cw:
             return cw
+        if self.fault_state is not None:
+            kind, txt = self.fault_state()
+            if kind == "unknown":
+                return f"设备故障状态不明,不签运动许可:{txt}"
         if self.arbiter.stop_pending:
             return f"撤销许可后运控还没确认停下({self.arbiter.stop_pending})"
         a = self.anchor
@@ -399,6 +407,12 @@ class PermitIssuer:
         why = self.hold_why()
         if why:
             return why
+        if self.fault_state is not None:
+            kind, txt = self.fault_state()
+            if kind == "fatal":
+                return f"致命故障仍在,不签运动许可:{txt}"
+            if kind == "latched":
+                return f"致命故障已消失,等人工确认(fault_ack)后才签运动许可:{txt}"
         a = self.anchor
         if a is None:
             return "没有定位源(没装导航)"

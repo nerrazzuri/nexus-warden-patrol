@@ -280,6 +280,10 @@ class AgentRuntime:
         self.control_watch = ControlWatch(monotonic or time.monotonic,
                                     emit=lambda kind, data: self.events.emit(kind, data))
         self.permits.control_why = self.control_watch.why
+        #: SF4 持续故障联锁(导航研究第 3 阶段评审):见过致命故障就锁存,故障消了也要人确认
+        #: (``fault_ack``)才再签运动许可;锁存只在本进程内(重启后靠设备桥重新读:故障还在就再锁上)。
+        self._fault_latch: str | None = None
+        self.permits.fault_state = self._fault_state_now
         # Phase 6 Shadow 统计:许可签 / 不签(按原因)、核对次数与耗时;只计数,不参与判断
         from nexwar_agent.loc_stats import LocStats
         self.loc_stats = LocStats(monotonic or time.monotonic,
@@ -1152,6 +1156,9 @@ class AgentRuntime:
                 out["relocalize"]["global"] = True        # W41:能「自动找位置」(点云套全图)
             # W00c6f:在当前位置标原点(定位不好就拒);W13a:也能只标待命点(不动原点)
             out["mark_home"] = {"standby": True}
+            # SF4:致命故障消了以后的人工确认(锁存着才有内容)
+            out["fault_ack"] = {"latched": self._fault_latch is not None,
+                                "items": self._fault_latch or ""}
             # W17:goto 到了能拍一张(事件派遣的现场照片,跟巡检点位的照片一样归档、传站点)。只报配了
             # 取流的相机;一路都没有就不报(站点不带 photo)。
             from nexwar_contract.mission import CAMERAS
@@ -1769,6 +1776,8 @@ class AgentRuntime:
             return await self._relocalize(cmd)
         if kind == "mark_home":
             return await self._mark_home(cmd)
+        if kind == "fault_ack":
+            return self._fault_ack(cmd.payload)
         if kind == "auto_voice":
             return await self._auto_voice(cmd.payload)
         if kind == "zones_set":
@@ -2088,6 +2097,44 @@ class AgentRuntime:
         log.warning("自动找位置:%s", loc.unconfirmed)
         if await self.processor.abort_kinds(_AUTONOMOUS_KINDS, "loc_unconfirmed"):
             log.warning("位置可疑:中止正在跑(丢定位停着)的那一趟")
+
+    def _device_fault_state(self) -> tuple[str, str]:
+        dev = self.parts.device if self.parts is not None else None
+        fs = getattr(dev, "fault_state", None)
+        return fs() if callable(fs) else ("", "")
+
+    def _fault_state_now(self) -> tuple[str, str]:
+        """SF4 持续故障联锁,给运动许可用:设备桥的当前故障状态 + 本进程的锁存。
+
+        致命故障在 → ``fatal``(同时锁存);消了但没人确认 → ``latched``;
+        读不到 / 过期 → ``unknown``。"""
+        kind, txt = self._device_fault_state()
+        if kind == "fatal":
+            if self._fault_latch != txt:
+                log.warning("致命故障锁存:%s(消了也要人确认 fault_ack 才再签运动许可)", txt)
+            self._fault_latch = txt
+            return kind, txt
+        if self._fault_latch is not None:
+            return "latched", self._fault_latch
+        return kind, txt
+
+    def _fault_ack(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
+        """SF4:人确认致命故障已处理(``{"confirm": true}``)。
+
+        故障还在、或故障状态读不到时不收;没锁存也收(回 ``cleared: false``),重复点不报错。
+        确认只解锁存,**不恢复**任何旧任务。"""
+        if p.get("confirm") is not True:
+            return "payload: confirm 只能是 true"
+        kind, txt = self._device_fault_state()
+        if kind == "fatal":
+            return f"fault_present: 致命故障还在:{txt}"
+        if kind:
+            return f"fault_unknown: 读不到当前故障状态,不能确认:{txt}"
+        was = self._fault_latch
+        if was is not None:
+            log.warning("人确认致命故障已处理,解除锁存:%s", was)
+        self._fault_latch = None
+        return "", {"cleared": was is not None}
 
     def _confirm_loc(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
         """用户 11-27:人看了画面,确认自动找到的位置没错(``{"confirm": true}``):不再可疑。
