@@ -148,8 +148,7 @@ async def test_外审r4_5_任意一台的方案_挑中了就按它的待命点�
     assert t.duty.forecast()["entries"][0]["lap_s"] >= actual
 
 
-async def test_外审r4_6_重连后第一次拿控制权失败_接着再拿(站, monkeypatch):
-    t = 站
+async def _重连后第一次拿失败(t, monkeypatch) -> tuple[list[float], object]:
     r = t.dog
     await t.run(12)
     calls = []
@@ -163,8 +162,20 @@ async def test_外审r4_6_重连后第一次拿控制权失败_接着再拿(站,
     monkeypatch.setattr(r, "acquire_control", 偶尔失败)
     await r.close()
     await t.run(220)
-    h = await r.health()
+    return calls, await r.health()
+
+
+async def test_外审r4_6_重连后第一次拿控制权失败_台架模式接着再拿(站, monkeypatch):
+    import nexwar_agent.runtime as rt
+    monkeypatch.setattr(rt, "AUTO_RETAKE", True)          # NEXWAR_CTRL_RETAKE=periodic(台架 / 仿真)
+    calls, h = await _重连后第一次拿失败(站, monkeypatch)
     assert len(calls) >= 2 and h.control, "连上了但拿控制权失败:接着再拿"
+
+
+async def test_用户1205_重连后第一次拿控制权失败_默认不反复拿_等人工确认(站, monkeypatch):
+    """用户 12-05:控制权状态不明时不自动反复拿(厂家板分不清「空闲」和「别人拿着」)。"""
+    calls, h = await _重连后第一次拿失败(站, monkeypatch)
+    assert len(calls) == 1 and not h.control
 
 
 

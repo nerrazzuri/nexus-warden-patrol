@@ -216,8 +216,7 @@ async def test_guard_and_swap_stop_do_not_restart_endlessly(站):
     assert any(a['kind']=='swap_needed' for a in d.alerts.open)
 
 
-async def test_reclaim_is_bounded_and_plain_manual_loss_not_reclaimed(站,monkeypatch):
-    t=站
+async def _reclaim(t, monkeypatch):
     await t.run(12)
     calls=[]
     async def denied():
@@ -234,4 +233,17 @@ async def test_reclaim_is_bounded_and_plain_manual_loss_not_reclaimed(站,monkey
     await t.run(100)
     h=await t.dog.health()
     print('bounded reclaim attempts=',n,'left=',t.agent._reclaim_left,'health=',h)
+    return n, calls, h
+
+
+async def test_reclaim_is_bounded_and_plain_manual_loss_not_reclaimed(站,monkeypatch):
+    import nexwar_agent.runtime as rt
+    monkeypatch.setattr(rt,'AUTO_RETAKE',True)            # NEXWAR_CTRL_RETAKE=periodic(台架 / 仿真)
+    n, calls, h = await _reclaim(站, monkeypatch)
     assert n==7 and len(calls)==n and h.estop and not h.control
+
+
+async def test_用户1205_默认重连只试一次_不进有界重拿(站,monkeypatch):
+    n, calls, h = await _reclaim(站, monkeypatch)
+    assert n==1 and len(calls)==n and h.estop and not h.control
+    assert 站.agent._reclaim_left == 0
