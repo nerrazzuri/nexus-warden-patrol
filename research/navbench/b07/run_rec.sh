@@ -25,10 +25,14 @@ declare -A SETS=(
   [no_edge]="--set $M:EDGE_TRIES=0"
   [fast10]="--set $M:RECOVER_AFTER_S=10.0")
 for V in prod noladder no_uturn no_edge fast10; do
+  D=$OUT/$V; [ -s $D/cl.json ] && { echo "skip $V (done)"; continue; }
+  [ -e $D/RUNNING ] && { echo "skip $V (running elsewhere)"; continue; }
+  mkdir -p $D; echo $$ > $D/RUNNING
   mkdir -p $OUT/$V
   $R/research/.venv/bin/python $R/research/navbench/ledger.py run --exp E-B07-REC-01-$V --cap B07 --layer L2-sim \
     --out $OUT/$V --input "{\"only\":\"$ONLY\"}" --config "navbench nav2, strict, n=$N seed 2000, $V: ${SETS[$V]}" \
     --notes "In-memory constant overrides (research only). Sim kinematic body; not real braking or real gait." -- \
     nice -n 10 $R/.venv/bin/python $R/research/navbench/b05/run_cl.py --policy strict -n $N --only $ONLY ${SETS[$V]} \
       --json $OUT/$V/cl.json
+  rm -f $D/RUNNING
 done

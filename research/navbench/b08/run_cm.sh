@@ -10,6 +10,9 @@ OUT=$R/runs/navigation-benchmark/b08-cm-r2   # r1 (b08-cm) ran under high load: 
 PF=$R/research/navbench/params/params-cm.yaml
 export NAVBENCH_DOMAIN=88
 for G in guard noguard; do
+  D=$OUT/$G; [ -s $D/cl.json ] && { echo "skip $G (done)"; continue; }
+  [ -e $D/RUNNING ] && { echo "skip $G (running elsewhere)"; continue; }
+  mkdir -p $D; echo $$ > $D/RUNNING
   EXTRA=(); [ "$G" = noguard ] && EXTRA+=(--no-guard)
   mkdir -p $OUT/$G
   $R/research/.venv/bin/python $R/research/navbench/ledger.py run --exp E-B08-CM-01r2-$G --cap B08 --layer L2-sim \
@@ -19,4 +22,5 @@ for G in guard noguard; do
     nice -n 10 $R/.venv/bin/python $R/research/navbench/b05/run_cl.py --policy strict -n $N \
       --params $PF --launch $R/research/navbench/b08/nexwar_nav2_cm.launch.py "${EXTRA[@]}" \
       --json $OUT/$G/cl.json
+  rm -f $D/RUNNING
 done
