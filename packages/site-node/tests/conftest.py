@@ -248,3 +248,22 @@ def 生产余量(monkeypatch):
                         safety_margin.MarginModel({k: safety_margin.Param()
                                                    for k in safety_margin.PARAMS}))
 
+
+
+# ---- 测试隔离 T-ISO-1(用户 12-05):集成测试不读宿主机的盘 -------------------------------------
+# 台式机根分区到 90% 时,代理起飞前的存储检查(生产判据,正确)拒绝所有任务,站点派单测试成片失败,
+# 测的不是代码。这里只把测试里**默认**的盘读数换成「一半已用」;要测盘满的用例自己传 ``disk_usage``,
+# 不受影响。生产默认值仍是 ``shutil.disk_usage``(``test_T_ISO_1_生产默认仍读真盘`` 守着)。
+
+def _半满(_path):
+    return (10**12, 5 * 10**11, 5 * 10**11)
+
+
+@pytest.fixture(autouse=True)
+def _测试隔离_宿主磁盘(monkeypatch):
+    from nexwar_agent import outbox, recording
+    for fn in (outbox.Outbox.__init__, recording.Recorder.__init__):
+        kw = dict(fn.__kwdefaults__ or {})
+        if kw.get("disk_usage") is not None:
+            kw["disk_usage"] = _半满
+            monkeypatch.setattr(fn, "__kwdefaults__", kw)
