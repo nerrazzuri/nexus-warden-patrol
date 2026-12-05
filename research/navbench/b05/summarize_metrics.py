@@ -49,6 +49,10 @@ def col(d, rs):
                                          f"{sum(x.get('contact_stationary', 0) for x in m)}"
                                          f"（{sum(x.get('contact_dynamic', 0) for x in m)}）")
     out["接触拍数（机身压在真值上）"] = sum(x.get("contact_ticks", 0) for x in m)
+    # sim crash flag = body samples vs. a 0.05 m raster (ceil/floor) -> may fire up to ~0.07 m before exact contact
+    qc = [r for r in rs if r.get("crashed") and not r["extra"]["m"].get("contact_ticks")]
+    out["仿真判碰撞但几何未接触（栅格量化，列净距）"] = (
+        f"{len(qc)}" + (f"（{', '.join(str(r['extra']['m'].get('mover_min_clear_m')) for r in qc)} m）" if qc else ""))
     planned = d.get("backend") == "planned"
     out["控制器原始危险命令（拍）"] = "UNKNOWN（无独立控制器输出）" if planned else sum(x.get("raw_danger_ticks") or 0 for x in m)
     out["发出的危险命令：拍 / 段"] = (f"{sum(x.get('sent_danger_ticks') or 0 for x in m)} / "

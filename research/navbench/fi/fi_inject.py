@@ -119,7 +119,7 @@ def end(res, nb):
     f = FI["spec"]
     out = {"fault": f, "fired": st.get("fired", False)}
     for k in ("t_fault", "v_at_fault", "t_stop", "dist_to_stop", "moved_again_at", "moved_again_during_fault",
-              "perception_age_at_restart", "contact_after_fault", "killed"):
+              "perception_age_at_restart", "contact_after_fault", "killed", "post_run_ticks"):
         if k in st:
             out[k] = st[k]
     if st.get("fired") and st.get("t_stop") is None:
