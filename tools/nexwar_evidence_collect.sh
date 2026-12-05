@@ -32,6 +32,11 @@ run "clock/$ROLE.timedatectl.txt" timedatectl
 # ---- 日志(按这台机器自己的钟)
 for u in $UNITS; do
   run "$L/$u.log" journalctl -u "$u.service" --since "@$SINCE" --until "@$UNTIL" --no-pager -o short-iso-precise
+  # SF7(开发阶段 4):一条日志都没有(空、或只有 journal 的「-- No entries --」这类说明行)不算拿到 ——
+  # 服务没跑、日志被轮转掉、或者 journal 丢了(12-03 重启后就是这样),都要记缺,不能报「齐」
+  if [ -f "$S/$L/$u.log" ] && ! grep -q -v -E '^(-- |$)' "$S/$L/$u.log"; then
+    miss "$L/$u.log" "这段时间一条日志都没有(服务没跑、日志被轮转掉或丢了)"
+  fi
 done
 run "$L/kernel.log" journalctl -k --since "@$SINCE" --until "@$UNTIL" --no-pager -o short-iso-precise
 run "$L/boots.txt" journalctl --list-boots --no-pager
@@ -100,11 +105,14 @@ done
 
 # ---- 打码(机密不离开这台机器)。只认「整段」的键名(api_key、token、wifi_psk),不碰 keyframes 这种
 K='(pin|pass|passwd|password|key|token|secret|psk)'
-LOGV='s/(bearer[[:space:]]+|token[=:][[:space:]]*|password[=:][[:space:]]*|passwd[=:][[:space:]]*|psk[=:][[:space:]]*)[^[:space:]"]+/\1***/Ig'
+LOGV='s/(bearer[[:space:]]+|token[=:][[:space:]]*|password[=:][[:space:]]*|passwd[=:][[:space:]]*|pass[=:][[:space:]]*|psk[=:][[:space:]]*|pin[=:][[:space:]]*)[^[:space:]"]+/\1***/Ig'
+# SF7(开发阶段 4):URL 里带的账号密码(rtsp://用户:口令@主机,热像 RTSP 就是这样)在哪种文件里都打码
+URLC='s#([[:alpha:]][[:alnum:]+.-]*://)[^/@[:space:]"'"'"':]+:[^/@[:space:]"'"'"']+@#\1***:***@#g'
 red() { find "$S" -type f \( "$@" \) -print0 | xargs -0 -r sed -i -E "${SEDARGS[@]}"; }
-SEDARGS=(-e "$LOGV" -e 's/\b([0-9a-fA-F]{8})[0-9a-fA-F]{16,}\b/\1…/g'); red -name '*.log' -o -name '*.txt'
-SEDARGS=(-e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"***\"/Ig" -e "$LOGV"); red -name '*.json'
-SEDARGS=(-e "s/^([[:space:]]*([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?:[[:space:]]+)[^[:space:]#].*/\1***/Ig" -e "$LOGV"); red -name '*.yaml' -o -name '*.yml'
-SEDARGS=(-e 's/^([^#=[:space:]]*(PIN|PASS|KEY|TOKEN|SECRET|PSK)[^=]*=).*/\1***/I'); red -name 'env'
+SEDARGS=(-e "$URLC" -e "$LOGV" -e 's/\b([0-9a-fA-F]{8})[0-9a-fA-F]{16,}\b/\1…/g'); red -name '*.log' -o -name '*.txt'
+# JSON:字符串值、以及不带引号的数字值(SF7:数字 PIN)都打
+SEDARGS=(-e "$URLC" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"***\"/Ig" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)-?[0-9][0-9.eE+-]*/\1\"***\"/Ig" -e "$LOGV"); red -name '*.json'
+SEDARGS=(-e "$URLC" -e "s/^([[:space:]]*([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?:[[:space:]]+)[^[:space:]#].*/\1***/Ig" -e "$LOGV"); red -name '*.yaml' -o -name '*.yml'
+SEDARGS=(-e "$URLC" -e 's/^([^#=[:space:]]*(PIN|PASS|KEY|TOKEN|SECRET|PSK)[^=]*=).*/\1***/I'); red -name 'env'
 date +%s.%N > "$S/clock/$ROLE.done"
 tar -C "$S" -czf - .

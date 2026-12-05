@@ -242,3 +242,41 @@ def test_insecure_tls_only_for_localhost():
     with pytest.raises(SystemExit):
         E.tls_context("https://10.0.0.5:8443", None, True)
     E.tls_context("https://127.0.0.1:8443", None, True)
+
+
+# ------------------------------------------------------------ SF7(开发阶段 4)
+
+SECRET_RTSP_PW = "rtspPw-9Q2"
+SECRET_NUM_PIN = 482913
+
+
+def test_sf7_rtsp_url_password_and_numeric_pin_are_redacted(world, monkeypatch):
+    """热像 RTSP 地址里带口令;JSON 里的数字 PIN 不带引号 —— 以前都会原样进包。"""
+    root = world["root"]
+    (root / "etc/nexwar/thermal.json").write_text(json.dumps(
+        {"url": f"rtsp://admin:{SECRET_RTSP_PW}@192.168.1.64:554/ch1", "device_pin": SECRET_NUM_PIN,
+         "fps": 25}))
+    (root / "etc/nexwar/env").write_text(
+        f"THERMAL_URL=rtsp://admin:{SECRET_RTSP_PW}@10.0.0.9/s\nDEVICE_PIN=1\n")
+    _exe(world["bin"] / "journalctl",
+         'case "$*" in *-u\\ nexwar_agent*) '
+         f'echo "2026-12-03T08:31:00 open rtsp://admin:{SECRET_RTSP_PW}@10.0.0.9/s '
+         f'pin={SECRET_NUM_PIN}";; '
+         '*--list-boots*) echo " 0 abc";; *) echo "line";; esac')
+    _, out = _run(world, monkeypatch)
+    text = _all_text(out)
+    assert SECRET_RTSP_PW not in text and str(SECRET_NUM_PIN) not in text
+    th = json.loads((out / "config/robot-C1/thermal.json").read_text())
+    assert th["url"].startswith("rtsp://***:***@192.168.1.64") and th["device_pin"] == "***"
+    assert th["fps"] == 25                                   # 不误打普通数字
+    assert "rtsp://***:***@" in (out / "logs/robot-C1/nexwar_agent.log").read_text()
+
+
+def test_sf7_service_with_no_log_lines_is_missing_not_complete(world, monkeypatch):
+    """journal 只回「-- No entries --」(服务没跑、日志被轮转、12-03 那样 journal 丢了):记缺。"""
+    _, out = _run(world, monkeypatch)
+    m = json.loads((out / "manifest.json").read_text())
+    items = {x["item"]: x["why"] for x in m["missing"]}
+    assert "logs/robot-C1/nexwar_agent.log" in items and "一条日志都没有" in \
+        items["logs/robot-C1/nexwar_agent.log"]
+    assert "logs/robot-C1/nexwar_localizer.log" not in items       # 有真日志的不算缺
