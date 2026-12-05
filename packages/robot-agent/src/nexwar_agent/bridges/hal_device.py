@@ -4,7 +4,9 @@
 ``stand/lie/walk`` 是 SDK 级动作,桥不做;``halt`` = ``hal.stop()``。
 
 ``step(dt)``:控制权由有变无 → ``ControlLostEvent``;电量跨过一个整数百分点或充电状态变了
-→ ``BatteryEvent``(引擎的低电返航/中止靠它;跨整数格就发,所以 15%/20% 这类门槛一跨过就到)。
+→ ``BatteryEvent``(引擎的低电返航/中止靠它;跨整数格就发,所以 15%/20% 这类门槛一跨过就到);
+HAL 报的致命故障**新出现** → ``FaultEvent(fatal=True)``(SF4:引擎规则表 fatal → ABORT,原来
+没人发;哪条算致命由 HAL 定。故障报站点的 ``robot_fault`` 那一路在运行时里,不动)。
 不每拍发:引擎暂停期间每条事件都落一笔 ``paused_event``,每拍一条会把归档刷成流水账。
 """
 
@@ -20,6 +22,7 @@ from nexwar_patrol.backends.base import (
     ControlLostEvent,
     DeviceBackend,
     DeviceBackendError,
+    FaultEvent,
     Frame,
     MediaError,
     OverheatEvent,
@@ -37,6 +40,10 @@ class HalDeviceBackend(DeviceBackend):
         self._light_warned = self._gimbal_warned = False
         self._connected = False
         self._last_battery: tuple[int, bool] | None = None
+        #: SF4:上一拍看见的致命故障(码, 文字);新出现的才发 ``FaultEvent``
+        #: (故障帧是状态,厂商一直重推)。
+        self._fatal: frozenset[tuple[str, str]] = frozenset()
+        self._faults_error = ""
         #: 上装主控板过热级别(W46):运行时接上 ``() -> (级别, 原因)``;变了发 :class:`OverheatEvent`。
         self.overheat: Callable[[], tuple[str, str]] | None = None
         self._last_heat: str | None = None
@@ -110,7 +117,7 @@ class HalDeviceBackend(DeviceBackend):
         return await self._hal.estop_status()
 
     async def step(self, dt_s: float) -> None:
-        """每拍:控制权丢失事件、电量事件。"""
+        """每拍:控制权丢失事件、电量事件、致命故障事件。"""
         held = (await self._hal.control_status()).held
         if self._had_control and not held:
             self.emit(ControlLostEvent(reason="HAL 报控制权不在手里"))
@@ -125,3 +132,24 @@ class HalDeviceBackend(DeviceBackend):
             if level != self._last_heat:
                 self._last_heat = level
                 self.emit(OverheatEvent(level=level, reason=why))
+        await self._watch_fatal()
+
+    async def _watch_fatal(self) -> None:
+        """SF4:HAL 报的致命故障里有上一拍没有的 → 一条 ``FaultEvent(fatal=True)``。
+        读不到这一拍不判(读控制权、电量出错照旧往上抛,这一路不能把它们一起拖垮)。"""
+        try:
+            now = frozenset((str(f.code), str(f.text)) for f in await self._hal.faults() if f.fatal)
+        except HalUnsupported:
+            return
+        except Exception as exc:  # noqa: BLE001 - 读不到就不判,同运行时 _watch_faults
+            why = f"{type(exc).__name__}: {exc}"
+            if why != self._faults_error:                 # 同一个毛病只记一次
+                self._faults_error = why
+                log.warning("读 HAL 故障失败,这一拍不判致命故障: %s", why)
+            return
+        self._faults_error = ""
+        new = now - self._fatal
+        self._fatal = now
+        if new:
+            items = tuple(f"{c}: {t}" if t else c for c, t in sorted(new))
+            self.emit(FaultEvent(items=items, fatal=True))
