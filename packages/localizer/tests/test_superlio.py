@@ -880,14 +880,55 @@ def test_后雷达关键帧按10厘米降采样_前雷达还是5厘米(tmp_path)
     assert 300 <= len(got) <= 500, len(got)
 
 
-def test_用户1205_手动离线回放_换隔离域并用大共享内存段_给了域的不动(tmp_path):
+def test_用户1205_手动离线回放_换隔离域并用大共享内存段(tmp_path):
     """E00:本机 UDP 下 2.2 MB 点云只收到三到五成;离线回放改走 64 MB 共享内存段(实测 846/846)。"""
-    e = S.offline_env({"PATH": "/usr/bin"}, tmp_path)
+    big = lambda: S.OFFLINE_SHM_NEED                                        # noqa: E731
+    e = S.offline_env({"PATH": "/usr/bin"}, tmp_path, free=big)
     assert e["ROS_DOMAIN_ID"] == S.OFFLINE_ENV["ROS_DOMAIN_ID"]
     xml = Path(e["FASTRTPS_DEFAULT_PROFILES_FILE"])
     assert xml.parent == tmp_path and "<segment_size>67108864</segment_size>" in xml.read_text()
     assert "<address>127.0.0.1</address>" in xml.read_text()
-    mine = S.offline_env({"FASTRTPS_DEFAULT_PROFILES_FILE": "/x.xml"}, tmp_path)
+    assert json.loads((tmp_path / S.TRANSPORT_FILE).read_text())["transport"] == "shm-64MB"
+    mine = S.offline_env({"FASTRTPS_DEFAULT_PROFILES_FILE": "/x.xml"}, tmp_path, free=big)
     assert mine["FASTRTPS_DEFAULT_PROFILES_FILE"] == "/x.xml"
-    orch = {"ROS_DOMAIN_ID": "77"}
-    assert S.offline_env(dict(orch), tmp_path) == orch, "建图编排给了域:不动"
+    assert json.loads((tmp_path / S.TRANSPORT_FILE).read_text())["transport"] == "caller"
+
+
+def test_用户1205_建图编排给了域_域不动但也补传输配置(tmp_path):
+    """M01:编排的环境(域 93 + localhost-only,没传输配置)半速建图只处理了 81% 的帧;
+    M02 补上传输配置 98.8%。"""
+    orch = {"ROS_DOMAIN_ID": "77", "RMW_IMPLEMENTATION": "rmw_fastrtps_cpp",
+            "ROS_LOCALHOST_ONLY": "1"}
+    e = S.offline_env(dict(orch), tmp_path, free=lambda: S.OFFLINE_SHM_NEED)
+    assert {k: e[k] for k in orch} == orch, "域、RMW、localhost-only 原样"
+    assert Path(e["FASTRTPS_DEFAULT_PROFILES_FILE"]).is_file()
+    assert json.loads((tmp_path / S.TRANSPORT_FILE).read_text())["domain"] == "77"
+
+
+def test_用户1205_共享内存不够或不是FastDDS_照旧默认传输_写明原因(tmp_path):
+    e = S.offline_env({"ROS_DOMAIN_ID": "93"}, tmp_path, free=lambda: 100 << 20)
+    assert "FASTRTPS_DEFAULT_PROFILES_FILE" not in e
+    note = json.loads((tmp_path / S.TRANSPORT_FILE).read_text())
+    assert note["transport"] == "default" and "100 MB" in note["why"]
+    z = S.offline_env({"ROS_DOMAIN_ID": "24", "RMW_IMPLEMENTATION": "rmw_zenoh_cpp"}, tmp_path,
+                      free=lambda: S.OFFLINE_SHM_NEED)
+    assert "FASTRTPS_DEFAULT_PROFILES_FILE" not in z
+    assert "zenoh" in json.loads((tmp_path / S.TRANSPORT_FILE).read_text())["why"]
+
+
+def test_用户1205_回放完补帧数_从录包元数据读(tmp_path):
+    bag, out = tmp_path / "bag", tmp_path / "out"
+    bag.mkdir()
+    out.mkdir()
+    (bag / "metadata.yaml").write_text(
+        "rosbag2_bagfile_information:\n  topics_with_message_count:\n    - topic_metadata:\n"
+        f"        name: {S.LIDAR_TOPIC}\n        type: sensor_msgs/msg/PointCloud2\n"
+        "        serialization_format: cdr\n        offered_qos_profiles: \"x\"\n"
+        "      message_count: 3591\n    - topic_metadata:\n        name: /front_lidar/imu\n"
+        "      message_count: 72663\n")
+    (out / "metadata.yaml").write_text("    - topic_metadata:\n        name: /lio/odom\n"
+                                       "      message_count: 2947\n")
+    (tmp_path / S.TRANSPORT_FILE).write_text('{"transport": "default"}')
+    note = S.note_frames(tmp_path, bag, out)
+    assert note["frames"] == {"lidar": 3591, "odom": 2947, "ratio": 0.8207}
+    assert note["transport"] == "default"

@@ -153,8 +153,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--odom", default="/nexwar_loc/lio/odom")
     ap.add_argument("--imu", default="/front_lidar/imu")
     ap.add_argument("--json", type=Path, default=None)
+    ap.add_argument("--lidar-bag", type=Path, default=None,
+                    help="雷达 / IMU 从这个录包读(台式机回放:位姿在回放输出 lio_bag 里,"
+                         "配 --odom /lio/odom)")
     a = ap.parse_args(argv)
-    got = read(a.bag, [a.lidar, a.odom, a.imu])
+    if a.lidar_bag is not None:
+        got = read(a.lidar_bag, [a.lidar, a.imu]) | read(a.bag, [a.odom])
+    else:
+        got = read(a.bag, [a.lidar, a.odom, a.imu])
     rep: dict = {"bag": str(a.bag)}
     for name, t in (("lidar", a.lidar), ("imu", a.imu), ("odom", a.odom)):
         rep[name] = series(got[t]) if t in got else {"n": "UNKNOWN(录包里没有 " + t + ")"}

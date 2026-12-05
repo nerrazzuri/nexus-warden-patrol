@@ -21,9 +21,11 @@ Super-LIO 只用前雷达 + 它自带的 IMU(跟竞品一样)。它是 GPL-3.0,*
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -82,10 +84,12 @@ MIN_KF_POINTS = 500
 #: 离线回放默认的隔离域(调用方环境里没设 ROS_DOMAIN_ID 时用)。
 OFFLINE_ENV = {"ROS_DOMAIN_ID": "93", "RMW_IMPLEMENTATION": "rmw_fastrtps_cpp",
                "ROS_LOCALHOST_ONLY": "1"}
-#: 手动离线回放的 FastDDS 传输(用户 12-05 后端对照 E00):``ROS_LOCALHOST_ONLY`` 下只走本机 UDP,
+#: 离线回放的 FastDDS 传输(用户 12-05 后端对照 E00):``ROS_LOCALHOST_ONLY`` 下只走本机 UDP,
 #: 一帧 Airy 点云 2.2 MB 撑爆内核接收缓冲(rmem_max 208 KB),Super-LIO 的 best-effort 订阅只收到
-#: 846 帧里的 261–408 帧,回放结果全不可信。数据改走共享内存(段 64 MB,装得下一帧),UDP 只认
-#: 127.0.0.1;台式机实测 846/846。只给没传域的手动离线回放;机器人上、建图编排都不碰。
+#: 846 帧里的 261–408 帧(1 倍速),回放结果全不可信。数据改走共享内存(段 64 MB,装得下一帧),UDP
+#: 只认 127.0.0.1;台式机实测 846/846。12-05 M01:建图编排的环境(给了域)半速建图也只处理了 81% 的帧
+#: (patrol3-1120,3591 帧),所以给了域的也补上(用户 12-05「确认缺陷再单独修」);只影响
+#: :func:`run_offline` 自己起的回放、Super-LIO、录位姿三个进程,机器人上实时链路不碰。
 OFFLINE_FASTDDS_XML = """<?xml version="1.0" encoding="UTF-8" ?>
 <profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
   <transport_descriptors>
@@ -105,17 +109,79 @@ OFFLINE_FASTDDS_XML = """<?xml version="1.0" encoding="UTF-8" ?>
 """
 
 
-def offline_env(e: dict[str, str], work: Path) -> dict[str, str]:
-    """离线回放的环境:环境里没有 ROS_DOMAIN_ID(手动跑)才换隔离域 :data:`OFFLINE_ENV`,并且(没指定
-    传输配置时)写一份 :data:`OFFLINE_FASTDDS_XML` 到 ``work`` 用上。给了域的(建图编排)原样不动。"""
-    if "ROS_DOMAIN_ID" in e:
-        return e
-    e.update(OFFLINE_ENV)
-    if not e.get("FASTRTPS_DEFAULT_PROFILES_FILE"):
-        xml = Path(work) / "fastdds_offline.xml"
+#: 三个参与者(回放、Super-LIO、录位姿)各一个共享内存段,再留 64 MB 余量;``/dev/shm`` 空余不够就不用。
+OFFLINE_SHM_NEED = 4 * 67108864
+#: 写在离线回放目录里:这一遍用的传输、为什么,回放完再补帧数(打包抄进 build.json,
+#: 见 :func:`run_offline`)。
+TRANSPORT_FILE = "lio_transport.json"
+
+
+def shm_free(path: str = "/dev/shm") -> int:
+    """``/dev/shm`` 空余字节;读不到当 0(就不用共享内存)。"""
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return 0
+    return st.f_bavail * st.f_frsize
+
+
+def offline_env(e: dict[str, str], work: Path, *,
+                free: Callable[[], int] = shm_free) -> dict[str, str]:
+    """离线回放的环境。
+
+    * 环境里没有 ROS_DOMAIN_ID(手动跑)→ 换隔离域 :data:`OFFLINE_ENV`;给了域的(建图编排、回归台)
+      域、RMW、localhost-only 都原样不动。
+    * 传输:RMW 是 FastDDS、调用方没指定传输配置时,写一份 :data:`OFFLINE_FASTDDS_XML` 到 ``work``
+      用上;``/dev/shm`` 空余不到 :data:`OFFLINE_SHM_NEED` 就照旧用默认传输。用了什么、为什么写进
+      ``work/`` :data:`TRANSPORT_FILE`。"""
+    if "ROS_DOMAIN_ID" not in e:
+        e.update(OFFLINE_ENV)
+    work = Path(work)
+    if e.get("FASTRTPS_DEFAULT_PROFILES_FILE"):
+        note = {"transport": "caller", "profile": e["FASTRTPS_DEFAULT_PROFILES_FILE"],
+                "why": "调用方指定了传输配置"}
+    elif e.get("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp") != "rmw_fastrtps_cpp":
+        note = {"transport": "default", "why": f"RMW 是 {e['RMW_IMPLEMENTATION']},不是 FastDDS"}
+    elif (got := free()) < OFFLINE_SHM_NEED:
+        note = {"transport": "default", "why": f"/dev/shm 空余 {got >> 20} MB,"
+                f"不到 {OFFLINE_SHM_NEED >> 20} MB:可能丢帧,看 frames"}
+    else:
+        xml = work / "fastdds_offline.xml"
         xml.write_text(OFFLINE_FASTDDS_XML, encoding="utf-8")
         e["FASTRTPS_DEFAULT_PROFILES_FILE"] = str(xml)
+        note = {"transport": "shm-64MB", "profile": str(xml),
+                "sha256": hashlib.sha256(OFFLINE_FASTDDS_XML.encode()).hexdigest()[:16]}
+    note["domain"] = e.get("ROS_DOMAIN_ID")
+    (work / TRANSPORT_FILE).write_text(json.dumps(note, ensure_ascii=False) + "\n",
+                                       encoding="utf-8")
     return e
+
+
+def bag_count(bag: Path, topic: str) -> int | None:
+    """录包 ``metadata.yaml`` 里这个话题的消息数(不读包);读不到是 None。"""
+    try:
+        text = (Path(bag) / "metadata.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.search(r"name: " + re.escape(topic) + r"\n(?:.*\n){0,12}?\s*message_count: (\d+)", text)
+    return int(m.group(1)) if m else None
+
+
+def note_frames(work: Path, bag: Path, out: Path) -> dict[str, Any]:
+    """回放完:录包里的雷达帧数、录到的位姿数,补进 :data:`TRANSPORT_FILE`(帧完整性跟着图走)。
+
+    位姿数 / 雷达帧数是**上限估计**:Super-LIO 一帧雷达出一条位姿;少了就是有帧没处理(传输丢、
+    来不及算)。逐帧核对用 ``tools/lio_frame_match.py``。"""
+    f = Path(work) / TRANSPORT_FILE
+    try:
+        note = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        note = {}
+    lidar, odom = bag_count(bag, LIDAR_TOPIC), bag_count(out, "/lio/odom")
+    note["frames"] = {"lidar": lidar, "odom": odom,
+                      "ratio": round(odom / lidar, 4) if lidar and odom is not None else None}
+    f.write_text(json.dumps(note, ensure_ascii=False) + "\n", encoding="utf-8")
+    return note
 
 
 #: 位姿要盖住几成的扫描、两头最多差几秒(Super-LIO 中途退了、录位姿断了,不出残缺的图;外审 W67-1)。
@@ -1112,6 +1178,7 @@ def run_offline(bag: Path, work: Path, *, cfg: Path, root: Path = ROOT, rate: fl
         signal.signal(signal.SIGTERM, old)
     if not out.is_dir():
         raise SuperLioError(f"Super-LIO 的位姿没录下来,日志见 {logs['record']}")
+    note_frames(work, bag, out)
     return out
 
 

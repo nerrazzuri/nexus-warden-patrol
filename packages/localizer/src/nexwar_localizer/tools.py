@@ -397,10 +397,30 @@ def _superlio_front(bag: Path, work: Path, *, reuse: bool, replay: bool = False,
     t1 = time.monotonic()
     info = S.prepare(work, bag, poses, cfg=cfg, prior_pipeline=build.PRIOR_PIPELINE,
                      plugin=build._plugin(), source=source + why, level=lv)
+    if source == "replay":
+        _note_replay(work)
     q = info["quality"]
     print(f"Super-LIO({source}):{q['duration_s']} s、路程 {q['path_m']} m、首尾相距 "
           f"{q['start_end_m']} m(回到起点的话这就是误差)、关键帧 {info['keyframes']}")
     return {"superlio_s": round(t1 - t0, 1), "prepare_s": info["prepare_s"]}
+
+
+def _note_replay(work: Path) -> None:
+    """回放重算的:这一遍的传输和帧数(``superlio.TRANSPORT_FILE``)抄进 ``mola.json``,打包时进
+    ``build.json``(用户 12-05:回放要绑定帧完整性)。"""
+    from nexwar_localizer import superlio as S
+    try:
+        note = json.loads((work / S.TRANSPORT_FILE).read_text(encoding="utf-8"))
+        info = json.loads((work / "mola.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    info["replay_transport"] = note
+    (work / "mola.json").write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n",
+                                    encoding="utf-8")
+    fr = note.get("frames") or {}
+    print(f"回放传输:{note.get('transport')}(域 {note.get('domain')});雷达 {fr.get('lidar')} 帧、"
+          f"位姿 {fr.get('odom')} 条、比例 {fr.get('ratio')}"
+          + (f";{note['why']}" if note.get("why") else ""))
 
 
 def _calibrate(a: argparse.Namespace) -> int:
