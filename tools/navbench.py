@@ -242,6 +242,8 @@ async def run_planned(sc: dict[str, Any], defaults: dict[str, Any], seed: int,
         st = t.status
         if backend == "nav2":
             res.extra["fallback"] = getattr(t.nav, "fallback_reason", "")
+            # SF10 方案 1 原型(DEV-41):路线身份拦下几次 / 发现越权执行几次(越权应为 0)
+            res.extra["route_events"] = dict(getattr(t.nav, "route_events", None) or {})
             if t.status and t.status[-1] not in (NavStatus.STANDBY,):
                 await t.nav.stop()
         if NavStatus.SUCCEED in st:

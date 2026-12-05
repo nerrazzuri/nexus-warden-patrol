@@ -82,6 +82,9 @@ class RouteCheck:
     #: 靠局部搜索放行时:要执行的整条路(地图系 (x, y, 朝向),≤ 5 cm 一个,已逐个查过);
     #: 原路线本身就够的是 None(照常交给 Nav2 规划)
     path: tuple[tuple[float, float, float], ...] | None = None
+    #: SF10 原型(方案 1):这次**逐个位姿查过**的整条路(地图系 (x, y, 朝向))。放行时(``ok``)由
+    #: :func:`check_route` 填;要执行的路 = ``path``(局部搜索放行的)或者这一条,派发只用这两者之一
+    checked: tuple[tuple[float, float, float], ...] | None = None
 
 
 def unchecked(code: str, why: str) -> RouteCheck:
@@ -152,7 +155,8 @@ def check_route(poses: Sequence[Sequence[float]], walls: Any, res: float,
     if not dense:
         return unchecked("no_route", "没拿到有效路线(空路线),没法查")
     if len(poses) == 1:
-        return RouteCheck(True, CAP_M, dense[0], "at_goal")   # 已在终点、不用动
+        return RouteCheck(True, CAP_M, dense[0], "at_goal",    # 已在终点、不用动
+                          checked=(tuple(dense[0]),))
     along = np.concatenate([[0.0], np.cumsum([math.dist(a[:2], b[:2])
                                               for a, b in zip(dense, dense[1:], strict=False)])])
     keep = along >= min(SKIP_START_M, along[-1])
@@ -162,7 +166,9 @@ def check_route(poses: Sequence[Sequence[float]], walls: Any, res: float,
     j = int(np.argmin(m))
     worst, at = float(m[j]), dense[int(idx[j])]
     if worst >= need:
-        return RouteCheck(True, worst, at, tight=worst < want)
+        # 起步 SKIP_START_M 不查余量(机身底下),但照样是要执行的同一条路
+        return RouteCheck(True, worst, at, tight=worst < want,
+                          checked=tuple(tuple(map(float, q)) for q in dense))
     found = None
     for level in _search_levels(need, want):
         found = _searched(dense, along, idx, m, walls, res, origin, need, level)

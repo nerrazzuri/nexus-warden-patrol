@@ -198,8 +198,11 @@ def 路线几何放行(monkeypatch):
     替身的直线规划穿墙)真查几何会被拒。以前靠「替身不规划 → 没查成 → 放行」走通,现在没查成不派发,
     所以在这几条里显式把几何检查换成「通过」。生产代码里没有这个开关。"""
     from nexwar_agent import route_check
+    # SF10 原型(DEV-41):放行时带上「查过的那条」(要执行的就是它)
     monkeypatch.setattr(route_check, "check_route",
-                        lambda *a, **k: route_check.RouteCheck(True, route_check.CAP_M, None))
+                        lambda poses, *a, **k: route_check.RouteCheck(
+                            True, route_check.CAP_M, None,
+                            checked=tuple(route_check.densify(poses))))
 
 
 def _台(tmp_path, link, **kw):
@@ -2298,7 +2301,10 @@ async def test_外审1114_拐角原地转余量不够_局部搜索给了路_带�
 
 def _只前进(t):
     """局部搜索在拐角给的是带倒车的三点掉头;换成一条只前进的(_L路线)来测换 RPP 这条链。"""
-    t.nav._goal_msg = {**t.nav._goal_msg, "path": [list(q) for q in _L路线()]}
+    path = [list(q) for q in _L路线()]
+    t.nav._goal_msg = {**t.nav._goal_msg, "path": path}
+    # SF10 原型:换成的这条当成查过的(给它身份),不然重发闸门会拦下
+    t.nav._bind_route(path, getattr(t.nav, "loc_session", None), t.nav._map_ver(), "测试")
     t.nav._resend_goal()
 
 
@@ -2801,3 +2807,51 @@ async def test_真机1120_用户_没有视野表先关遮挡限速_走起来自�
     assert await _遮挡(t) == pytest.approx(V_FAST), "学好了:空地不压"
     t.world.dyn["car"] = (2.6, 4.45, 3.2, 5.4)
     assert await _遮挡(t) < 0.9, "车后面的阴影照样压"
+
+
+# ---- SF10 方案 1 原型(DEV-41,分支 sf10-followpath-proto)----
+# 下面这些测的是原型**故意去掉**的旧语义:退回自己的规划、交终点 / 途经点让 Nav2 另规划、执行行为树
+# 脱困动作的速度、Nav2 规划失败的重试口径。原型里这些都不再发生(或改成 MPPI→RPP→重查),所以按类
+# 标 strict xfail —— 哪天又过了说明旧语义回来了,会报出来。不是生产选型;回到主线前要按研究线 L2
+# 的结论重新决定每一条。
+_SF10_PROTO_CHANGED = {
+    "不退回自己的规划(那条路没经过 Route Validator)": [
+        "test_真机1120_关了退回_Nav2没就绪_这一段直接失败_原因写清楚_不走",
+        "test_Nav2没就绪_一米走廊退回自己的规划_也到得了_跟站点查路线一个口径",
+        "test_Nav2没就绪_这一段退回自己的规划_照样到",
+        "test_W70_Nav2一直取消不完_等够了才退回自己的规划",
+    ],
+    "不交途经点(NavigateThroughPoses),沿路网查过的折线按 FollowPath 走": [
+        "test_W48_有路网_交给Nav2的目标带上路网上的途经点_没路网不带",
+        "test_W48复查M1_很长的路网_加密以后途经点也不超过协议上限",
+        "test_外审POC_I5_有路网_走廊够宽_查过照常带途经点交给Nav2",
+        "test_外审POC_r2_I5_路网拐角在走廊出口外的空地上_直段照直走_拐角原地转_能过",
+    ],
+    "照路走不经行为树:行为树脱困动作(BackUp/Spin)的速度不执行": [
+        "test_复查三P4_脱困动作的速度不用等路线_目标号照样要对",
+        "test_脱困_走着走着卡住_重新规划不管用_沿原路退回去再规划",
+        "test_脱困_有进展就从头算_不往下一级走",
+        "test_脱困_一米三死胡同_Nav2规划不出_自己挪着掉头_再交给Nav2_不撞",
+    ],
+    "Nav2 放弃 = 控制器放弃:先换 RPP 跟同一条、再重查,不是 NavigateToPose 的规划失败口径": [
+        "test_Nav2放弃_FAILED写清楚_取消时告诉它",
+        "test_W70_Nav2失败而狗没挪窝_说规划不出_照旧再试一次",
+        "test_W70_Nav2失败但走了一大段_照旧让引擎重试",
+        "test_W70_目标点上有箱子_Nav2失败_说目标点被占_不再重试",
+        "test_W71_机器人自己四周都被判成挡_Nav2失败_说机器人被困_不说目标点被占",
+        "test_现场1105_站在地图残影上_Nav2说起点致命_机身底下临时当空_说清楚再试",
+    ],
+    "换目标先重查,不直接交终点": [
+        "test_W74_走着换目标_Nav2收到新目标号_旧的取消_不在走就不换",
+    ],
+    "一律带查过的路(原来直路不带 path、让 Nav2 规划)": [
+        "test_窄巷尽头的点_要的朝向转不过来_按开进去的方向到点_不拒",
+    ],
+    "Nav2 自己规划出调头路线的场景在 FollowPath 下不出现;出现了就是越权(回报的路不是查过的那条)": [
+        "test_刚出发_下一段就在身后_也接过来原地掉头",
+        "test_走廊里Nav2路线调头_代理接过来原地掉头_转过来再交回Nav2_不撞",
+    ],
+}
+for _why, _names in _SF10_PROTO_CHANGED.items():
+    for _n in _names:
+        globals()[_n] = pytest.mark.xfail(strict=True, reason=f"SF10 原型:{_why}")(globals()[_n])

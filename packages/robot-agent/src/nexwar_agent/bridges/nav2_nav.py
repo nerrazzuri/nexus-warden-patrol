@@ -30,21 +30,22 @@ import math
 import os
 import time
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from nexwar_agent import obstacles as obstacles_mod
-from nexwar_agent import route_check
+from nexwar_agent import route_check, route_ident
 from nexwar_agent.bridges.hal_nav import HalNavBackend
 from nexwar_agent.bridges.planned_nav import PlannedNavBackend, _heading
 from nexwar_contract import errcodes
 from nexwar_contract.footprint import BASE_MARGIN, BODY_LEN, BODY_WID
-from nexwar_contract.navbridge import MAX_GOAL_PATH, MAX_VIA
+from nexwar_contract.navbridge import MAX_GOAL_PATH
 from nexwar_contract.obsbridge import pack_bits
 from nexwar_contract.planning import costmap as cmod
-from nexwar_contract.routenet import densify, route
+from nexwar_contract.routenet import route
 from nexwar_contract.zones import ZoneSet, point_in_polygon, segments_cross
 from nexwar_patrol.backends.base import NavRequestError
 from nexwar_patrol.protocol.nav_types import NavStatus, Pose
@@ -162,7 +163,11 @@ UNVERIFIED_CODES = {
     "route_check_unavailable": "nav_unavailable", # 转接节点不支持规划请求 / 没有地图
     "route_check_error": "nav_unavailable",       # 查的时候出错
     "route_check_stale_session": "nav_unavailable",  # 查的时候定位会话切了(查的是旧坐标系)
+    "route_check_stale_map": "nav_unavailable",   # SF10 原型:查的时候地图换了
 }
+#: SF10 原型(DEV-41):路线身份对不上而拦下、或者重查以后接着走,一次 goto 里最多重查这么多回,
+#: 再不行就停下判失败(不让「拦 → 重查 → 拦」一直转)
+ROUTE_GATE_RECHECKS = 4
 PLAN_POLL_S = 0.02
 #: 等规划、查路线、找绕路的时候,后台每这么久送一拍时钟、里程(真机 11-20:重新查路线卡在一拍里 2 s 多,
 #: 转接节点判「代理未在送时钟」= Nav2 未就绪,关了退回就直接失败)。
@@ -583,16 +588,11 @@ class Nav2NavBackend(PlannedNavBackend):
                         break
             finally:
                 self._settling = False
-        if why and not self.fallback_ok:
-            log.warning("%s:%s,关了退回自己的规划(NEXWAR_NAV2_FALLBACK=0):这一段不走", op, why)
-            raise NavRequestError(op, f"{why}(关了退回自己的规划)", code="nav_unavailable")
         if why:
-            self.fallback_reason = why
-            log.warning("%s:%s,这一段退回自己的规划导航 code=0x040F nav.fallback_planner", op, why)
-            if self.on_event is not None:
-                self.on_event("nav_fallback", {"reason": why[:200]})
-            self._nav2_goal = None
-            await super()._go(pose, op)
+            # SF10 原型(DEV-41):不自动退回自己的规划 —— 那条路没经过 Route Validator,
+            # 紧急任务也一样。NEXWAR_NAV2_FALLBACK 在这个原型里不起作用
+            log.warning("%s:%s,不退回自己的规划(未验证的路线不执行):这一段不走", op, why)
+            raise NavRequestError(op, f"{why}(不退回未验证的规划)", code="nav_unavailable")
             return
         here = await self._here()        # 先取位置:下面查状态到发目标之间不再让出(不让两次派发都过)
         if self._status is not NavStatus.STANDBY or self._planning:
@@ -620,7 +620,11 @@ class Nav2NavBackend(PlannedNavBackend):
             if self.route_net is not None and here is not None else []
         got = None
         sess0 = getattr(self, "loc_session", None)
-        if here is not None:
+        mv0 = self._map_ver()
+        if here is None:
+            # SF10 原型:不知道此刻在哪儿就查不了路 —— 原来照样交给 Nav2 自己规划
+            got = route_check.unchecked("route_check_unavailable", "不知道此刻在哪儿,没法查路线")
+        else:
             # SF6(开发阶段 4):紧急任务也查路线 —— 紧急 ≠ 免检(用户 11-09「走最快的路」只保留不限
             # 巡逻速度那一半;硬安全门跟普通任务同一道)
             # 导航 V1 第 2 节:出发前查路线几何;拒了不交给 Nav2,原因码给引擎、不重试。
@@ -663,40 +667,36 @@ class Nav2NavBackend(PlannedNavBackend):
                 if alt is None:
                     raise NavRequestError(op, got.why, code=got.code, final=True)
                 got = alt
-        stale = self._same_session(got, sess0) if got is not None else None
-        if stale is not None and stale is not got:
-            # 绕路也要等规划:等的时候会话切了,查过的路也作废
+        stale = self._same_route(got, sess0, mv0)
+        if stale is not got:
+            # 绕路也要等规划:等的时候会话 / 地图换了,查过的路也作废
             code = self._unverified(stale, op)
             raise NavRequestError(op, f"{stale.why},查过的路作废,不出发;可以再派", code=code)
         wire = None
-        if got is not None and got.ok and got.path:
-            wire = _wire_path(got.path)
+        if backout is None or got.ok:
+            wire = self._wire_checked(got)
             if wire is None:
-                raise NavRequestError(op, _TOO_LONG, code="goal_unreachable", final=True)
+                raise NavRequestError(op, _TOO_LONG if (got.path or got.checked) else
+                                      "查过的路没有可执行的位姿,不出发", code="goal_unreachable",
+                                      final=True)
         self._goal_id += 1
         self._nav2_goal = self._goal_id if backout is None else None
         self._goal_from = (here.x, here.y) if here is not None else None
+        self._route_gate_rechecks = 0
+        if wire is not None:
+            self._bind_route(wire, sess0, mv0, op)
         self.link.goal_states.clear()
         self.link.cmd = None                 # 外审 R7:上一个目标晚到的速度不许驱动这一个
         msg: dict[str, Any] = {"type": "goal", "goal_id": self._goal_id, "x": pose.position.x,
                                "y": pose.position.y, "yaw": pose.yaw}
         if wire is not None:
-            # 外审 11-14:路线靠局部搜索放行 —— 让控制器照这条查过的路走,不让 Smac 另规划
-            # (有路网时查的就是沿途经点那条,拼好的路已经沿着路网走)
+            # SF10 方案 1 原型(DEV-41):**一律**照查过的这一条走(FollowPath + FollowTight),
+            # 不交 NavigateToPose / NavigateThroughPoses 让 Nav2 另规划。
+            # 有路网时查的就是沿途经点那条
             msg["path"] = wire
             msg["controller"] = PATH_CONTROLLER
-            log.info("%s:路线靠局部搜索放行(最窄处剩 %.2f m),照查过的这条走(%d 个位姿)", op,
-                     got.margin, len(msg["path"]))
-        elif via:
-            # 沿路加密(每隔不到 1 m):Nav2 离途经点 1.5 m 内就算经过、直奔下一个,点稀了拐角切一块
-            # 点数按实际加密结果管(外审 W48-M1:每段各自向上取整,按总长算的间距保不住 500 个以内):
-            # 超了就把间隔放大;放到不加密(原来的点)还超,只留最后 MAX_VIA 个
-            step, dense = VIA_STEP_M, densify(via, step=VIA_STEP_M)
-            while len(dense) > MAX_VIA and len(dense) > len(via):
-                step *= 1.5
-                dense = densify(via, step=step)
-            dense = dense[-MAX_VIA:]
-            msg["via"] = [[round(x, 3), round(y, 3)] for x, y in dense]
+            log.info("%s:照查过的这条走(%d 个位姿,最窄处剩 %.2f m,路线 %s 代次 %d)", op,
+                     len(wire), got.margin, self._route_ident.digest, self._route_ident.gen)
         if backout is None:
             self.link.send(msg)
         self._goal_msg, self._resends, self._quiet_since = dict(msg), 0, None
@@ -818,6 +818,81 @@ class Nav2NavBackend(PlannedNavBackend):
             return got
         return route_check.unchecked("route_check_stale_session",
                                      f"查路线的时候定位会话从 {sess0} 切到了 {now}")
+
+    def _map_ver(self) -> str:
+        """SF10 原型:地图版本 = 地图目录 + floor.pgm 的大小和修改时间(纳秒)。
+        换图、同目录重写都会变。"""
+        d = self._map_dir
+        if d is None:
+            return "-"
+        try:
+            st = (Path(d) / "floor.pgm").stat()
+            return f"{d}#{st.st_size}:{st.st_mtime_ns}"
+        except OSError:
+            return f"{d}#?"
+
+    def _same_route(self, got: Any, sess0: Any, mv0: str) -> Any:
+        """SF10 原型:查路线期间定位会话或地图换了 → 查过的不算(``unchecked``)。"""
+        got = self._same_session(got, sess0)
+        if got.status != "unchecked" and self._map_ver() != mv0:
+            return route_check.unchecked("route_check_stale_map",
+                                         f"查路线的时候地图换了({mv0} → {self._map_ver()})")
+        return got
+
+    def _wire_checked(self, got: Any) -> list[list[float]] | None:
+        """SF10 原型:要执行的那条 = 局部搜索放行的 ``path``,没有就是整条查过的 ``checked``。
+        两个都没有、压不进 :data:`MAX_GOAL_PATH`、不到两个位姿 → None(不派)。"""
+        src = got.path or got.checked
+        if not got.ok or not src:
+            return None
+        wire = _wire_path(src)
+        if wire is None or len(wire) < 2:
+            return None
+        return wire
+
+    def _bind_route(self, wire: list[list[float]], sess: Any, mv: str, task: str) -> None:
+        """SF10 原型:给这条路发身份(新代次);之前发出去的一律作废。"""
+        self._route_gen = getattr(self, "_route_gen", 0) + 1
+        self._route_wire = wire
+        self._route_echo_ok = None
+        self._route_ident = route_ident.RouteIdent(
+            route_ident.digest(wire), route_ident.FRAME, mv, sess, self._goal_id, task[:60],
+            self._route_gen)
+        if self.on_event is not None:
+            self.on_event("route_bound", self._route_ident.as_dict())
+
+    def _route_gate(self, msg: dict[str, Any] | None) -> str:
+        """SF10 原型:这条目标此刻能不能交给 Nav2;能 → ``""``,不能 → 原因。重发前每次都过。"""
+        ident = getattr(self, "_route_ident", None)
+        if msg is None or not msg.get("path"):
+            return "目标里没有查过的路(只给了终点:Nav2 会自己规划)"
+        if ident is None:
+            return "这条路没有身份"
+        if route_ident.digest(msg["path"]) != ident.digest:
+            return "要发的路跟查过的那条内容不一样"
+        why = ident.stale_why(map_ver=self._map_ver(), loc_session=getattr(self, "loc_session",
+                                                                            None),
+                              gen=getattr(self, "_route_gen", 0))
+        if why:
+            return why
+        here = getattr(self, "_here_seen", None)
+        if here is not None:
+            d = route_ident.off_path(msg["path"], here.x, here.y)
+            if d > route_ident.REJOIN_M:
+                return (f"机器人离查过的路 {d:.2f} m(> {route_ident.REJOIN_M:g} m):"
+                        "接回去那一段没人查过")
+        return ""
+
+    def _route_note(self, kind: str, why: str) -> None:
+        """SF10 原型:记一次路线身份事件。``blocked`` = 拦下了、没执行;``unauthorized`` = 发现
+        Nav2 那边在执行别的路(应为 0)。"""
+        cnt = self.__dict__.setdefault("route_events", {"blocked": 0, "unauthorized": 0})
+        cnt[kind] = cnt.get(kind, 0) + 1
+        ident = getattr(self, "_route_ident", None)
+        log.warning("路线身份:%s —— %s", "拦下" if kind == "blocked" else "越权执行", why)
+        if self.on_event is not None:
+            self.on_event("route_" + kind, {"reason": why[:200],
+                                            "ident": ident.as_dict() if ident else None})
 
     def _unverified(self, got: Any, op: str) -> str:
         """SF10:路线没查成 → 记一笔、发 ``route_unchecked``(``dispatched: false``),
@@ -1173,6 +1248,21 @@ class Nav2NavBackend(PlannedNavBackend):
         if getattr(self, "_back", None) is not None:
             await self._back_step(here, dt_s)
             return
+        self._here_seen = here
+        due = getattr(self, "_recheck_due", None)
+        if due is not None:
+            # SF10 原型:重发被拦下、换目标、走偏了 —— 停在这儿,从这儿重查一条
+            self._recheck_due = None
+            n = getattr(self, "_route_gate_rechecks", 0) + 1
+            self._route_gate_rechecks = n
+            tgt = self._target
+            if tgt is None or n > ROUTE_GATE_RECHECKS:
+                await self._send(0.0, 0.0, dt_s)
+                await self._fail(f"路线身份对不上({due[:80]}),重查 {n - 1} 次还不行,停在这儿",
+                                 code="nav_unavailable")
+                return
+            await self._recheck_route(here, tgt, due)
+            return
         if self._nav2_goal is None:
             await super()._drive(here, dt_s)              # 这一段走的是自己的规划
             return
@@ -1221,6 +1311,8 @@ class Nav2NavBackend(PlannedNavBackend):
         if getattr(self, "_unready_since", None) is not None:
             log.info("Nav2 又能用了(等了 %.1f 秒),接着走", self._secs() - self._unready_since)
             self._unready_since = None
+        if await self._route_watch(here, dt_s):
+            return
         tgt = self._target
         if tgt is not None and math.dist((here.x, here.y), (tgt.position.x, tgt.position.y)) \
                 <= TURN_ONLY_M and abs(math.remainder(tgt.yaw - here.yaw, 2 * math.pi)) \
@@ -1261,6 +1353,14 @@ class Nav2NavBackend(PlannedNavBackend):
             await self._send(0.0, 0.0, dt_s)
             return
         src = c[6] if len(c) > 6 else "ctl"
+        if src == "beh":
+            # SF10 原型:照查过的路走是直接调控制器(FollowPath),不经行为树 —— 行为树脱困动作
+            # (BackUp / Spin)的速度不该出现;出现了不执行
+            if getattr(self, "_beh_noted", None) != self._nav2_goal:
+                self._beh_noted = self._nav2_goal
+                self._route_note("blocked", "照路走时收到行为树脱困动作的速度(没经过查路线)")
+            await self._send(0.0, 0.0, dt_s)
+            return
         if src != "beh":
             # 复查 P1:控制器的速度要等这个目标自己的规划路线来了、而且比路线**晚到**才认 —— 控制器
             # 拿到新路线之后才出新目标的速度;路线之前收到(门槛打开前缓存着的)不管标的是谁都可能是
@@ -1841,7 +1941,11 @@ class Nav2NavBackend(PlannedNavBackend):
         self._target = pose
         self._goal_msg = {"type": "goal", "goal_id": self._goal_id, "x": pose.position.x,
                           "y": pose.position.y, "yaw": pose.yaw}
-        self._resend_goal()
+        # SF10 原型:换目标也要先查新路线 —— 停下、取消旧的,_drive 里重查(不直接交终点给 Nav2)
+        self._cancel_nav2()
+        self.link.cmd = None
+        self._recheck_due = "换目标"
+        self._route_gen = getattr(self, "_route_gen", 0) + 1    # 旧路作废
         self._resends = 0
         self._prog_reset()
         self._near_best = None
@@ -1859,6 +1963,7 @@ class Nav2NavBackend(PlannedNavBackend):
         await self._send(0.0, 0.0, 0.0)
         self._planning = True
         sess0 = getattr(self, "loc_session", None)
+        mv0 = self._map_ver()
         try:
             got = await self._route_check(here, tgt, "重查路线")
         finally:
@@ -1893,19 +1998,22 @@ class Nav2NavBackend(PlannedNavBackend):
                 await self._fail(got.why[:200], code=got.code)
                 return
             got = alt
-        stale = self._same_session(got, sess0)
+        stale = self._same_route(got, sess0, mv0)
         if stale is not got:
             code = self._unverified(stale, "重查路线")
             await self._fail(f"{stale.why},查过的路作废,停在这儿;可以再派"[:200], code=code)
             return
-        if got.ok and got.path:
-            wire = _wire_path(got.path)
-            if wire is None:
-                self.fail_final = True
-                await self._fail(_TOO_LONG, code="goal_unreachable")
-                return
-            msg["path"] = wire
-            msg["controller"] = PATH_CONTROLLER
+        # SF10 原型:一律照查过的这一条走
+        wire = self._wire_checked(got)
+        if wire is None:
+            self.fail_final = True
+            await self._fail(_TOO_LONG if (got.path or got.checked) else
+                             "重查的路没有可执行的位姿,停在这儿", code="goal_unreachable")
+            return
+        msg["path"] = wire
+        msg["controller"] = PATH_CONTROLLER
+        self._here_seen = here
+        self._bind_route(wire, sess0, mv0, "重查路线")
         self._goal_msg = msg
         self._goal_from = (here.x, here.y)
         self._resend_goal()
@@ -1915,12 +2023,58 @@ class Nav2NavBackend(PlannedNavBackend):
         msg = getattr(self, "_goal_msg", None)
         if msg is None or self.link is None:
             return
+        why = self._route_gate(msg)
+        if why:
+            # SF10 原型:不发。先取消旧的、旧速度作废,停下从这儿重查(_drive 里接着做)
+            self._cancel_nav2()
+            self.link.cmd = None
+            self._route_note("blocked", why)
+            self._recheck_due = why
+            return
         self._cancel_nav2()
         self._goal_id += 1
         self._nav2_goal = self._goal_id
+        ident = getattr(self, "_route_ident", None)
+        if ident is not None:
+            self._route_ident = replace(ident, goal_id=self._goal_id)
+            self._route_echo_ok = None
         self.link.goal_states.clear()
         self.link.cmd = None
         self.link.send({**msg, "goal_id": self._goal_id})
+
+    async def _route_watch(self, here: Any, dt_s: float) -> bool:
+        """SF10 原型,每拍:① 转接节点回报的本目标路线必须是交出去的那条(BT / 控制器私自换路 →
+        越权,停车、判失败);② 机器人离查过的路超过 :data:`route_ident.DEVIATE_M` → 停下从这儿重查。
+        处理了(这一拍不再往下走)回 True。"""
+        wire = getattr(self, "_route_wire", None)
+        link = self.link
+        if wire is None or link is None:
+            return False
+        p = getattr(link, "plan", None)
+        # 每条新回报都核(按报文本身认新旧:替身、老转接节点不一定有 plan_rx)
+        if p is not None and p[0] == self._nav2_goal and p is not getattr(self, "_route_echo_seen",
+                                                                          None):
+            self._route_echo_seen = p
+            why = route_ident.echo_why(wire, p[1])
+            if why:
+                self._cancel_nav2()
+                link.cmd = None
+                self._route_note("unauthorized", why)
+                await self._send(0.0, 0.0, dt_s)
+                self.fail_final = True
+                await self._fail(f"Nav2 在执行的不是查过的那条路({why[:80]}),停车",
+                                 code="nav_unavailable")
+                return True
+            self._route_echo_ok = True
+        d = route_ident.off_path(wire, here.x, here.y)
+        if d > route_ident.DEVIATE_M:
+            self._cancel_nav2()
+            link.cmd = None
+            await self._send(0.0, 0.0, dt_s)
+            self._route_note("blocked", f"离查过的路 {d:.2f} m(> {route_ident.DEVIATE_M:g} m)")
+            self._recheck_due = f"走偏了 {d:.2f} m"
+            return True
+        return False
 
     async def _near_stalled(self, here: Any, tgt: Any, dt_s: float) -> bool:
         """离终点 :data:`NEAR_GOAL_M` 以内、:data:`NEAR_STALL_S` 秒没再靠近(W70):停在这儿算到。"""
