@@ -82,6 +82,9 @@ def main():
     lines.append("| 有效性：Nav2 超时拍 / 激活拍 | | " + " | ".join(
         (f"{late[n][0]}/{late[n][1]}" if late[n][1] else
          ("不适用（仿真时钟）" if V[n][0].get("backend") == "planned" else "未记录")) for n in V) + " |")
+    fb = {n: sum(1 for rs in by.values() for r in rs if (r.get("extra") or {}).get("fallback")) for n, (_, by) in V.items()}
+    lines.append("| 有效性：回退运行数（Nav2 不可用，结果不是被测配置；>0 则该列**无效**） | | " + " | ".join(
+        (f"**{fb[n]}（无效）**" if fb[n] else "0") for n in V) + " |")
     lines.append("")
     lines.append("`*` 不是所有变体都有这个场景，不计入合计。动中撞 = 接触时机器人速度 > 0.05 m/s（不区分是谁撞谁）；停着被撞 = 机器人已停，移动的人撞上来。")
     md = "\n".join(lines)
