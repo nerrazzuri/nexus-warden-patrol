@@ -932,5 +932,6 @@ def test_用户1205_回放完补帧数_从录包元数据读(tmp_path):
     note = S.note_frames(tmp_path, bag, out)
     assert note["frames"] == {"lidar": 3591, "odom": 2947, "ratio": 0.8207,
                               "min_ratio": S.REPLAY_MIN_FRAME_RATIO}
-    assert note["integrity"].startswith("待复核")            # 用户 12-05:不悄悄当正式基线
+    assert S.frames_verdict(note).startswith("待复核")       # 用户 12-05:不悄悄当正式基线
+    assert S.frames_verdict({"frames": {"ratio": 0.998}}) == "ok"
     assert note["transport"] == "default"

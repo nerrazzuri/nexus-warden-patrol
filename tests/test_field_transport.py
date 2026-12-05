@@ -166,3 +166,30 @@ def test_帧完整性要求_工具和定位包同一个值():
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     assert m.REPLAY_MIN_FRAME_RATIO == FM.MIN_FRAME_RATIO
+
+
+def _db3(d, topic, stamps):
+    import sqlite3
+    d.mkdir()
+    con = sqlite3.connect(d / "x_0.db3")
+    con.execute("CREATE TABLE topics(id INTEGER, name TEXT)")
+    con.execute("CREATE TABLE messages(id INTEGER, topic_id INTEGER, timestamp INTEGER, data BLOB)")
+    con.execute("INSERT INTO topics VALUES (1, ?)", (topic,))
+    for i, t in enumerate(stamps):
+        s = int(t)
+        cdr = b"\x00\x01\x00\x00" + struct.pack("<iI", s, round((t - s) * 1e9)) + b"x" * 64
+        con.execute("INSERT INTO messages VALUES (?, 1, ?, ?)", (i, i, cdr))
+    con.commit()
+    con.close()
+    return d
+
+
+def test_用户1205_重定位起步等初值不算丢_中途停顿照算(tmp_path):
+    """12-05 B02:按条数 82%(起步那段等初值没位姿),逐帧对时 98.4%。"""
+    lidar = [100 + i * 0.1 for i in range(200)]
+    bag = _db3(tmp_path / "bag", "/front_lidar", lidar)
+    late = _db3(tmp_path / "late", "/lio/odom", lidar[40:])            # 起步 40 帧没位姿
+    d = FM.integrity(bag, late)
+    assert d["method"].startswith("逐帧") and d["ratio"] == 1.0 and "invalid" not in d
+    stall = _db3(tmp_path / "stall", "/lio/odom", lidar[:80] + lidar[120:])   # 中途停 40 帧
+    assert "80.0%" in FM.integrity(bag, stall)["invalid"]

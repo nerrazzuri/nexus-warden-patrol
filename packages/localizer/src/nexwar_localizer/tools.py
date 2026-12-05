@@ -414,6 +414,7 @@ def _note_replay(work: Path) -> None:
         info = json.loads((work / "mola.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
+    note["integrity"] = S.frames_verdict(note)                  # 这里是建图模式,按条数可用
     info["replay_transport"] = note
     (work / "mola.json").write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n",
                                     encoding="utf-8")

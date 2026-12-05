@@ -133,16 +133,30 @@ def meta_count(bag: Path, topic: str) -> int | None:
 
 def integrity(bag: Path, lio_bag: Path, *, lidar: str = "/front_lidar",
               odom: str = "/lio/odom") -> dict:
-    """回放用的录包 vs 回放输出:位姿输出 / 录包雷达帧数,跟 :data:`MIN_FRAME_RATIO` 比。
-    不跟被测代码走(老代码的产物也能核);不够或数不出来都带 ``invalid``。"""
-    n_lidar, n_odom = meta_count(bag, lidar), meta_count(lio_bag, odom)
-    ratio = round(n_odom / n_lidar, 4) if n_lidar and n_odom is not None else None
-    d: dict = {"bag_lidar": n_lidar, "odom_out": n_odom, "ratio": ratio,
-               "min_ratio": MIN_FRAME_RATIO, "what": "位姿输出数 / 录包雷达帧数(代理指标)"}
-    if ratio is None:
-        d["invalid"] = f"帧数 UNKNOWN({lidar} 或 {odom} 在 metadata 里没有)"
-    elif ratio < MIN_FRAME_RATIO:
-        d["invalid"] = f"位姿输出只有录包雷达帧的 {ratio:.1%}(要求 ≥ {MIN_FRAME_RATIO:.0%})"
+    """回放用的录包 vs 回放输出,跟 :data:`MIN_FRAME_RATIO` 比;不跟被测代码走(老代码的产物也能核)。
+
+    优先**逐帧对时**,只算位姿第一帧到最后一帧之间的雷达帧(重定位模式起步时等初值、不出位姿,
+    那段不算丢;12-05 B02 按条数只有 82%,逐帧 98.4%),中途的停顿照算。读不出时刻才退回按条数
+    (``metadata.yaml``,建图模式适用)。不够或数不出来都带 ``invalid``。"""
+    d: dict = {"min_ratio": MIN_FRAME_RATIO}
+    try:
+        got = read(Path(bag), [lidar]) | read(Path(lio_bag), [odom])
+        m = match(got[lidar], got[odom])
+        ratio = round(m["processed_pct"] / 100.0, 4) if m.get("processed_pct") is not None else None
+        d.update({"method": "逐帧对时(位姿首尾之间,代理指标)", "ratio": ratio,
+                  "lidar_in_window": m.get("lidar_in_window"), "processed": m.get("processed"),
+                  "stalls": m.get("stalls"), "bag_lidar": len(got[lidar]),
+                  "odom_out": len(got[odom])})
+    except Exception:                                        # noqa: BLE001 读不了时刻 → 按条数
+        n_lidar, n_odom = meta_count(bag, lidar), meta_count(lio_bag, odom)
+        ratio = round(n_odom / n_lidar, 4) if n_lidar and n_odom is not None else None
+        d.update({"method": "按条数(位姿输出数 / 录包雷达帧数,代理指标;重定位模式偏低)",
+                  "ratio": ratio, "bag_lidar": n_lidar, "odom_out": n_odom})
+    if d["ratio"] is None:
+        d["invalid"] = f"帧数 UNKNOWN({lidar} 或 {odom} 读不到)"
+    elif d["ratio"] < MIN_FRAME_RATIO:
+        d["invalid"] = (f"{d['method'].split('(')[0]}:只有 {d['ratio']:.1%} 的雷达帧有位姿"
+                        f"(要求 ≥ {MIN_FRAME_RATIO:.0%})")
     return d
 
 
@@ -159,7 +173,8 @@ def read(bag: Path, topics: Sequence[str]) -> dict[str, list[float]]:
                 if t in ids:
                     out.setdefault(t, []).extend(
                         header_stamp(d) for (d,) in con.execute(
-                            "SELECT data FROM messages WHERE topic_id=? ORDER BY timestamp",
+                            "SELECT substr(data, 1, 16) FROM messages WHERE topic_id=? "
+                            "ORDER BY timestamp",
                             (ids[t],)))
             con.close()
         return out
