@@ -64,6 +64,7 @@ def test_SF9_legacy_站了15秒_盲带只有站着以前的旧记忆说空_原�
 
 def test_SF9_范围_legacy_刚停下不到门槛_原地转照旧降速放行():
     v = _standing("legacy", 0)
+    v._depart_at = None                   # 阶段 4:已经走出了出发窗口、刚停下(不是开机)
     verdict = G.check(0.0, 0.6, 0.0, v, (0, 0, 0))
     assert verdict.cause == "unknown" and not verdict.stops, verdict
 

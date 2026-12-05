@@ -89,6 +89,11 @@ MEMORY_STILL_M = 0.15
 #: 前后雷达都看不见,出发前路线检查、``_turn_hits_map``、Nav2 代价图都只认地图或看见过的东西 ——
 #: legacy 放行就没有一层拦。行驶中的 legacy 规则不变。
 DEPART_STILL_S = 3.0
+#: SF9 开发阶段 4:「出发」不是挪出 :data:`MEMORY_STILL_M` 就结束 —— 桥的 ``_look_go`` 先直着挪
+#: 1.2 m(``LOOK_M``)看清再转,挪完那一下转身要是又回到 legacy(看不见放行),先挪那一步就白做、还成了
+#: 绕过去的路。所以久站(:data:`DEPART_STILL_S`)或**代理刚起来、站了多久不知道**之后,离出发点不到
+#: 这么远(米)都算出发窗口:窗口里的转身、倒车按 ``strict`` 判。研究常数,没标定(> ``LOOK_M``)。
+DEPART_CLEAR_M = 1.5
 FRESH_S = 0.3
 LOST_S = 2.0
 ODOM_KEEP_S = 12.0
@@ -178,6 +183,8 @@ class ObstacleView:
     #: 工单 21:狗最近一次挪窝(离上次站的地方超过 :data:`MEMORY_STILL_M`)的位置和时刻。
     _still_at: tuple[float, float] | None = None
     _still_since: float = -math.inf
+    #: SF9 阶段 4:出发窗口的起点(久站的地方 / 代理起来时的位置);None = 不在窗口里
+    _depart_at: tuple[float, float] | None = None
     #: ``sealed``:封住时的参考帧、从哪一刻起没变、往回认多久(停下 = memory_s;被打破 = 0)。
     _seal_ref: Any = None
     _seal_at: float = math.inf
@@ -197,9 +204,17 @@ class ObstacleView:
 
     def note_odom(self, x: float, y: float, yaw: float) -> None:
         now = self.monotonic()
+        if self._still_at is None:
+            # 代理刚起来(第一帧里程):之前站了多久不知道 → 按久站,开出发窗口
+            self._depart_at = (float(x), float(y))
         if self._still_at is None or math.hypot(x - self._still_at[0],
                                                 y - self._still_at[1]) > MEMORY_STILL_M:
             self._still_at, self._still_since = (float(x), float(y)), now     # 挪了窝
+        elif now - self._still_since >= DEPART_STILL_S:
+            self._depart_at = self._still_at                                  # 久站:开窗口
+        if self._depart_at is not None and math.hypot(
+                x - self._depart_at[0], y - self._depart_at[1]) > DEPART_CLEAR_M:
+            self._depart_at = None                                            # 走出窗口
         self.odom.append((now, (float(x), float(y), float(yaw))))
         while self.odom and now - self.odom[0][0] > ODOM_KEEP_S:
             self.odom.popleft()
@@ -343,6 +358,10 @@ class ObstacleView:
         if self._still_at is None:
             return 0.0
         return max(0.0, self.monotonic() - self._still_since)
+
+    def departing(self) -> bool:
+        """SF9 阶段 4:在出发窗口里(久站或代理刚起来之后,离出发点不到 :data:`DEPART_CLEAR_M`)。"""
+        return self._depart_at is not None
 
     def age(self) -> float:
         return math.inf if not self.frames else self.monotonic() - self.frames[0].at
@@ -715,12 +734,22 @@ class ObstacleGuard:
                        hits=hits, unknown=len(unknown), kind=kind, band=band)
 
     def _depart_turn(self, vx: float, wz: float, view: Any) -> bool:
-        """SF9:``legacy`` 下站了 :data:`DEPART_STILL_S` 以上再转身(原地转、或弧线半径小于机身外角
-        半径,车角甩进两侧盲带)→ 这一拍按 ``strict`` 判。别的规矩、行驶中、直着走都不管。"""
-        if getattr(view, "band_policy", "strict") != "legacy" or abs(wz) < self.still_rps:
+        """SF9:``legacy`` 下在出发窗口里(久站 :data:`DEPART_STILL_S` 以上、或代理刚起来,之后离出发点
+        不到 :data:`DEPART_CLEAR_M`)的**转身**(原地转、弧线半径小于机身外角半径,车角甩进两侧盲带)
+        和**倒车** → 这一拍按 ``strict`` 判。别的规矩、窗口外的行驶、直着往前都不管。"""
+        if getattr(view, "band_policy", "strict") != "legacy":
             return False
-        stood = getattr(view, "stood_s", None)
-        if stood is None or stood() < DEPART_STILL_S:
+        departing = getattr(view, "departing", None)
+        if callable(departing):
+            inside = departing()
+        else:                                     # 老的观察者(测试替身):只认站的时长
+            stood = getattr(view, "stood_s", None)
+            inside = stood is not None and stood() >= DEPART_STILL_S
+        if not inside:
+            return False
+        if vx <= -self.still_mps:
+            return True                           # 倒车:身后两侧同样看不见
+        if abs(wz) < self.still_rps:
             return False
         corner = math.hypot(self.body_len / 2 + self.margin, self.body_wid / 2 + self.margin)
         return abs(vx) < self.still_mps or abs(vx / wz) < corner

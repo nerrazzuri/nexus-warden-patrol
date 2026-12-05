@@ -214,13 +214,20 @@ def _legacy(v):
     return v
 
 
+def _行驶中(v):
+    """SF9 阶段 4:开机第一帧里程起算出发窗口(站了多久不知道)。这几条钉的是 legacy **行驶中**的
+    对照行为,先当它已经走出了出发窗口。"""
+    v._depart_at = None
+    return v
+
+
 def test_旧策略_原地转盲带看不见_降速走不停():
-    v = G.check(0.0, 0.6, 0.0, _legacy(_view(_band)), (0, 0, 0))
+    v = G.check(0.0, 0.6, 0.0, _行驶中(_legacy(_view(_band))), (0, 0, 0))
     assert v.cause == "unknown" and not v.stops and not v.band_only, v
 
 
 def test_旧策略_没后雷达后退_身后看不见_也是降速():
-    v = _legacy(_view(_behind))
+    v = _行驶中(_legacy(_view(_behind)))
     verdict = G.check(-0.2, 0.0, 0.0, v, (0, 0, 0))
     assert verdict.cause == "unknown" and not verdict.stops, verdict
 
