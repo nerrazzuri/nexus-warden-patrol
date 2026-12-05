@@ -82,6 +82,13 @@ def field_band_policy(env: Any = None) -> str:
 #: 「封住」看机器人周围多大一圈(米)。
 SEAL_R = 2.0
 MEMORY_STILL_M = 0.15
+#: SF9(导航研究 2026-12-05,``docs/research/navigation-benchmark/work/sf-list.md``):``legacy`` 下
+#: 站着没挪窝(:data:`MEMORY_STILL_M` 以内,原地转也算)超过这么久(秒)再**转身**(原地转、半径小于
+#: 机身外角半径的弧线),按 ``strict`` 的规矩判:两侧盲带里看不见的停(桥先直着挪、看清再转),站着
+#: 以前超过 ``memory_s`` 的旧帧只认「有东西」。开机第一次出发、巡逻点停留以后的转身,扫过的两侧
+#: 前后雷达都看不见,出发前路线检查、``_turn_hits_map``、Nav2 代价图都只认地图或看见过的东西 ——
+#: legacy 放行就没有一层拦。行驶中的 legacy 规则不变。
+DEPART_STILL_S = 3.0
 FRESH_S = 0.3
 LOST_S = 2.0
 ODOM_KEEP_S = 12.0
@@ -330,6 +337,13 @@ class ObstacleView:
 
     # ------------------------------------------------------------ 状态与查询
 
+    def stood_s(self) -> float:
+        """站着没挪窝(离上次站的地方不到 :data:`MEMORY_STILL_M`,原地转也算)多久了(秒);
+        还没收过里程是 0。"""
+        if self._still_at is None:
+            return 0.0
+        return max(0.0, self.monotonic() - self._still_since)
+
     def age(self) -> float:
         return math.inf if not self.frames else self.monotonic() - self.frames[0].at
 
@@ -404,9 +418,11 @@ class ObstacleView:
 
     def lookup(self, pts: list[tuple[float, float]], pose_now: tuple[float, float, float],
                *, max_age: float | None = None,
-               free_s: float | None = None) -> tuple[list[int], list[int]]:
+               free_s: float | None = None,
+               strict_stale: bool = False) -> tuple[list[int], list[int]]:
         """此刻狗身系的点 → (挡的点的下标, 未知的点的下标)。numpy 一批算(内审应修 7:逐点逐帧
-        在狗上一拍要几十毫秒,事件循环上)。``max_age``:只认这么多秒以内的帧(遮挡限速用)。"""
+        在狗上一拍要几十毫秒,事件循环上)。``max_age``:只认这么多秒以内的帧(遮挡限速用)。
+        ``strict_stale``:不管哪套规矩,超过 ``memory_s`` 的旧帧都只认「有东西」(SF9 出发转身)。"""
         if not pts:
             return [], []
         P = np.asarray(pts, dtype=float)
@@ -424,7 +440,7 @@ class ObstacleView:
                 break
             # 外审 11-14:站着不动留下来的旧帧(超过 memory_s)只能说「那儿有东西」,不能单独证明
             # 「那儿现在是空的」—— 站着的时候人可能从侧面走进盲带
-            stale = (self.band_policy in ("strict", "sealed")
+            stale = ((strict_stale or self.band_policy in ("strict", "sealed"))
                      and now - f.at > (self.memory_s if free_s is None else free_s)
                      and not (self.band_policy == "sealed"
                               and f.at >= self._seal_at - self._seal_back))
@@ -681,25 +697,41 @@ class ObstacleGuard:
         if st != "ok":
             return Verdict(False, f"障碍数据{_STATE_TEXT.get(st, st)}", kind="data")
         pts = self.swept(vx, wz, v_meas, w_now, moving=moving)
-        hit, unknown = view.lookup(pts, pose_now, free_s=free_s)
+        depart = self._depart_turn(vx, wz, view)
+        if depart:
+            hit, unknown = view.lookup(pts, pose_now, free_s=free_s, strict_stale=True)
+        else:
+            hit, unknown = view.lookup(pts, pose_now, free_s=free_s)
         if not hit and not unknown:
             return Verdict(True)
         hits = tuple(pts[i] for i in hit)
         ups = [pts[i] for i in unknown]
         front = self.body_len / 2 + BAND_TOL_M
         band = sum(1 for x, _ in ups if abs(x) <= front)
-        kind = "hit" if hit else self._unknown_kind(vx, ups, view)
+        kind = "hit" if hit else self._unknown_kind(vx, ups, view, as_strict=depart)
         where = {"blind": f"(盲带 {band} 处 / 后退 / 原地转,不降速放行)"}.get(kind, "")
         return Verdict(False, f"扫过区有挡 {len(hit)} 处、看不见 {len(unknown)} 处{where}"
                               f"{_nearest(hits)}",
                        hits=hits, unknown=len(unknown), kind=kind, band=band)
 
-    def _unknown_kind(self, vx: float, ups: Sequence[tuple[float, float]], view: Any) -> str:
+    def _depart_turn(self, vx: float, wz: float, view: Any) -> bool:
+        """SF9:``legacy`` 下站了 :data:`DEPART_STILL_S` 以上再转身(原地转、或弧线半径小于机身外角
+        半径,车角甩进两侧盲带)→ 这一拍按 ``strict`` 判。别的规矩、行驶中、直着走都不管。"""
+        if getattr(view, "band_policy", "strict") != "legacy" or abs(wz) < self.still_rps:
+            return False
+        stood = getattr(view, "stood_s", None)
+        if stood is None or stood() < DEPART_STILL_S:
+            return False
+        corner = math.hypot(self.body_len / 2 + self.margin, self.body_wid / 2 + self.margin)
+        return abs(vx) < self.still_mps or abs(vx / wz) < corner
+
+    def _unknown_kind(self, vx: float, ups: Sequence[tuple[float, float]], view: Any, *,
+                      as_strict: bool = False) -> str:
         """外审 11-14:只有看不见的时候按方向、按动作分。前进、看不见的全在车头前雷达视野里(机身
         前沿 + :data:`BAND_TOL_M` 之外)→ ``unknown``(降速走,人一进视野就看得见);后退同理,但要
         有后雷达、外参标过。别的 → ``blind``:两侧盲带里转身、急弯车角甩进去看不见人;没后雷达
         往后退是瞎退;原地转降速也不让车角撞人变安全。"""
-        if getattr(view, "band_policy", "strict") == "legacy":
+        if getattr(view, "band_policy", "strict") == "legacy" and not as_strict:
             return "unknown"                      # 第六批以前:看不见的一律降速走(只做对照)
         front = self.body_len / 2 + BAND_TOL_M
         if vx >= self.still_mps and all(x > front for x, _ in ups):
