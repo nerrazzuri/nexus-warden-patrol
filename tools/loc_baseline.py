@@ -49,6 +49,7 @@ import json
 import math
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -575,6 +576,24 @@ def _yaw(q: Sequence[float]) -> float:
     return math.atan2(2 * (q[3] * q[2] + q[0] * q[1]), 1 - 2 * (q[1] * q[1] + q[2] * q[2]))
 
 
+#: 设了就复用这个目录(另一次基线的 ``work``)里同一用例、同一遍的 Super-LIO 输出,不再跑 Super-LIO
+#: (12-05:同一程序同一配置,人给初值那一段 8 遍落点有 4 种,两版各跑各的比不出代码差别)。
+LIO_FROM_ENV = "NEXWAR_LOCBL_LIO_FROM"
+
+
+def _lio_from(case_id: str, work: Path) -> Path | None:
+    """``$NEXWAR_LOCBL_LIO_FROM/<用例>/<repeat-NN>/lio_bag`` 拷进 ``work``;没设返回 None。设了但缺
+    那份输出就报错(不悄悄退回自己跑)。"""
+    base = os.environ.get(LIO_FROM_ENV)
+    if not base:
+        return None
+    src = Path(base) / case_id / work.name / "lio_bag"
+    if not (src / "metadata.yaml").is_file():
+        raise FileNotFoundError(f"{LIO_FROM_ENV} 指的 {src} 没有 Super-LIO 输出")
+    shutil.copytree(src, work / "lio_bag")
+    return src
+
+
 def run_chain(c: Case, store: Path, work: Path) -> Outcome:
     """实验 B:真实录包走 Super-LIO → 定位核心 → 代理。只回放被测的这几层,覆盖范围写进结果。"""
     p = c.params
@@ -634,6 +653,10 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
             "--out", str(work),
             "--superlio-root", str(root), "--superlio-config", str(cfg),
             "--lidar-topic", p.get("lidar_topic", "/front_lidar")]
+    lio_from = _lio_from(c.id, work)
+    if lio_from is not None:
+        argv.append("--reuse")
+        notes.append(f"Super-LIO 输出复用 {lio_from}(A/B 只比代码:两版吃同一份输出)")
     ns = tools.parser().parse_args(argv)
     frames = tools._replay_superlio(ns)
     if not frames:
@@ -673,6 +696,7 @@ def run_chain(c: Case, store: Path, work: Path) -> Outcome:
     obs.update({
         "frames": len(frames), "engine": "superlio", "quality_scale": "SLIO_QUALITY",
         "superlio_root": str(root), "superlio_config_sha256": cfg_sha,
+        "superlio_output_from": str(lio_from) if lio_from is not None else "这一遍自己跑",
         "superlio_nodes_sha256": nodes, "field_exact": exact,
         "odom": "odom_tum" if odom else "absent", "odom_mode_configured": configured,
         "odom_mode_source": "manifest" if p.get("odom_mode") in ("on", "off") else "inferred",

@@ -9,6 +9,8 @@
 #   A_REV=7ef68c0e B_REV=01a866a4 tools/loc_ab.sh runs/loc-ab/X
 #
 # 环境:PY = 装好依赖的 python(默认 python3);NEXWAR_BAG_STORE = 录包库(默认 ~/nexwar-bags)。
+# NEXWAR_LOCBL_LIO_FROM=<另一次基线的 work 目录>:两版都复用那份 Super-LIO 输出(只比代码;Super-LIO
+# 自己不确定,12-05 同一初值 8 遍落点有 4 种)。
 set -euo pipefail
 OUT=${1:?用法: tools/loc_ab.sh <输出目录>}
 A_REV=${A_REV:-7ef68c0e}

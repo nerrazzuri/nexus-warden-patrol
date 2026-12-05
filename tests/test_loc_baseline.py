@@ -241,3 +241,20 @@ def test_真实录包_真值元数据不全是_INVALID(tmp_path):
     o = B.run_cases([B.Case("R5", "chain", "t", (), "", params=p)], root=None, store=store,
                     work=tmp_path / "w")["outcomes"][0]
     assert o["result"] == "INVALID" and "元数据" in o["note"]
+
+
+def test_用户1205_AB只比代码_复用同一份SuperLIO输出(tmp_path, monkeypatch):
+    """同一程序同一配置,人给初值那一段 8 遍落点有 4 种:两版各跑各的,差别归不到代码。"""
+    work = tmp_path / "B" / "work" / "B02" / "repeat-02"
+    work.mkdir(parents=True)
+    monkeypatch.delenv(B.LIO_FROM_ENV, raising=False)
+    assert B._lio_from("B02", work) is None
+    src = tmp_path / "A" / "work"
+    (src / "B02" / "repeat-02" / "lio_bag").mkdir(parents=True)
+    (src / "B02" / "repeat-02" / "lio_bag" / "metadata.yaml").write_text("x")
+    monkeypatch.setenv(B.LIO_FROM_ENV, str(src))
+    got = B._lio_from("B02", work)
+    assert got == src / "B02" / "repeat-02" / "lio_bag"
+    assert (work / "lio_bag" / "metadata.yaml").read_text() == "x"
+    with pytest.raises(FileNotFoundError):
+        B._lio_from("B03", tmp_path / "w" / "B03" / "repeat-01")
