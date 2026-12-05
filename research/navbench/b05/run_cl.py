@@ -17,6 +17,26 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+_LOCK = None
+
+
+def _domain_lock():
+    """One closed-loop run per ROS domain (12-05: two lanes ran the same fixed-domain script concurrently and their
+    Nav2 stacks cross-talked). Exclusive flock on /dev/shm/navbench-domain-<id>.lock, held for the process lifetime;
+    a second run on the same domain waits."""
+    global _LOCK
+    import fcntl
+    dom = os.environ.get("NAVBENCH_DOMAIN", "77")
+    _LOCK = open(f"/dev/shm/navbench-domain-{dom}.lock", "a+")
+    try:
+        fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"[run_cl] ROS domain {dom} busy (another run holds the lock); waiting", file=sys.stderr, flush=True)
+        t0 = time.time()
+        fcntl.flock(_LOCK, fcntl.LOCK_EX)
+        print(f"[run_cl] got domain {dom} after {time.time() - t0:.0f} s", file=sys.stderr, flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=str(HERE.parents[2]))
@@ -36,6 +56,7 @@ def main():
     ap.add_argument("--no-guard", action="store_true",
                     help="research: agent guard always says ok (controller's own behaviour; NOT a safe config)")
     a = ap.parse_args()
+    _domain_lock()
     src = Path(a.src).resolve()
     for p in ("packages/robot-agent/tests", "packages/robot-agent/src", "packages/contract/src",
               "packages/localizer/src", "packages/adapter-sim/src", "src", "tools"):

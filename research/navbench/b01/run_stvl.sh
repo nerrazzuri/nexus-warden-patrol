@@ -10,7 +10,7 @@ R=$PWD
 N=${N:-3}
 OUT=$R/runs/navigation-benchmark/b01-stvl
 OVL=/media/liang/E/navbench-wt/overlay-stvl/root/opt/ros/humble
-export NAVBENCH_DOMAIN=90
+export NAVBENCH_DOMAIN=${NAVBENCH_DOMAIN:-90}   # overridable; run_cl.py also locks the domain
 for G in guard noguard; do
   D=$OUT/$G; [ -s $D/cl.json ] && { echo "skip $G (done)"; continue; }
   [ -e $D/RUNNING ] && { echo "skip $G (running elsewhere)"; continue; }

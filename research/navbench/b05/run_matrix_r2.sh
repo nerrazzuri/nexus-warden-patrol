@@ -5,7 +5,7 @@ set -u
 cd "$(dirname "$0")/../../.."
 N=${N:-3}
 OUT=runs/navigation-benchmark/b05/cl01-r2
-export NAVBENCH_DOMAIN=92
+export NAVBENCH_DOMAIN=${NAVBENCH_DOMAIN:-92}   # overridable; run_cl.py also locks the domain
 for V in legacy strict sealed legacy-sf9fix; do
   D=$OUT/$V; [ -s $D/cl.json ] && { echo "skip $V (done)"; continue; }
   [ -e $D/RUNNING ] && { echo "skip $V (running elsewhere)"; continue; }

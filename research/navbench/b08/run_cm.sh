@@ -8,7 +8,7 @@ R=$PWD
 N=${N:-3}
 OUT=$R/runs/navigation-benchmark/b08-cm-r2   # r1 (b08-cm) ran under high load: PROVISIONAL
 PF=$R/research/navbench/params/params-cm.yaml
-export NAVBENCH_DOMAIN=88
+export NAVBENCH_DOMAIN=${NAVBENCH_DOMAIN:-88}   # overridable; run_cl.py also locks the domain
 for G in guard noguard; do
   D=$OUT/$G; [ -s $D/cl.json ] && { echo "skip $G (done)"; continue; }
   [ -e $D/RUNNING ] && { echo "skip $G (running elsewhere)"; continue; }

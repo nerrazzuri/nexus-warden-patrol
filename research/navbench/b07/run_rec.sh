@@ -15,7 +15,7 @@ cd "$(dirname "$0")/../../.."
 R=$PWD
 N=${N:-3}
 OUT=$R/runs/navigation-benchmark/b07-rec
-export NAVBENCH_DOMAIN=89
+export NAVBENCH_DOMAIN=${NAVBENCH_DOMAIN:-89}   # overridable; run_cl.py also locks the domain
 M=nexwar_agent.bridges.nav2_nav
 ONLY=u_trap,dead_end,goal_unreachable,narrow_backout,road_closure_alt,door_085,corridor_120,sf9_side_person_turn_L,l_corner,two_side_boxes
 declare -A SETS=(
