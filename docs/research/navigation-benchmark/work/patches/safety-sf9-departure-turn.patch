@@ -1,0 +1,240 @@
+From e8e5f26034c8f19be8a87475725359bca1143bb0 Mon Sep 17 00:00:00 2001
+From: Liang <liang@liang-linux-22.04-lts>
+Date: Sat, 5 Dec 2026 12:10:47 +0800
+Subject: [PATCH] SF9: legacy blind band judges departure turns by strict rules
+
+Research finding SF9 (docs/research/navigation-benchmark/work/sf-list.md on
+research/navigation-benchmark): with the field default band policy legacy,
+a robot that has stood still and then turns in place (or on an arc tighter
+than its corner radius) sweeps side cells that neither lidar sees. The
+pre-departure route check and _turn_hits_map only know map walls, the Nav2
+costmap only knows what was seen, and legacy passes unknown cells, so an
+unmapped object or a person beside the body is hit (synthetic repro with
+production code; closed-loop repro on tools/navbench with Nav2).
+
+Minimal change, legacy only: after standing still >= DEPART_STILL_S (3 s),
+a turn-like command is judged with strict semantics (side-band unknown ->
+blind, band_only, the bridge creeps forward to look first; frames older
+than memory_s only count as occupied). Driving behaviour under legacy is
+unchanged; strict and sealed are unchanged.
+
+Cost (counterfactual open-loop replay of 3 field bags, 216 m): legacy
++36.5 s/km stopped, versus strict +130 s/km. Not merged, not deployed:
+needs user approval.
+
+Counterexample tests: test_sf9_departure_turn.py (3 fail before the fix,
+5 scope tests pin what must not change).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QVvDQ5saX28S7siBGJYSY6
+---
+ .../robot-agent/src/nexwar_agent/obstacles.py | 46 +++++++--
+ .../tests/test_sf9_departure_turn.py          | 95 +++++++++++++++++++
+ 2 files changed, 134 insertions(+), 7 deletions(-)
+ create mode 100644 packages/robot-agent/tests/test_sf9_departure_turn.py
+
+diff --git a/packages/robot-agent/src/nexwar_agent/obstacles.py b/packages/robot-agent/src/nexwar_agent/obstacles.py
+index 85d1cde4..46e18d1b 100644
+--- a/packages/robot-agent/src/nexwar_agent/obstacles.py
++++ b/packages/robot-agent/src/nexwar_agent/obstacles.py
+@@ -82,6 +82,13 @@ def field_band_policy(env: Any = None) -> str:
+ #: 「封住」看机器人周围多大一圈(米)。
+ SEAL_R = 2.0
+ MEMORY_STILL_M = 0.15
++#: SF9(导航研究 2026-12-05,``docs/research/navigation-benchmark/work/sf-list.md``):``legacy`` 下
++#: 站着没挪窝(:data:`MEMORY_STILL_M` 以内,原地转也算)超过这么久(秒)再**转身**(原地转、半径小于
++#: 机身外角半径的弧线),按 ``strict`` 的规矩判:两侧盲带里看不见的停(桥先直着挪、看清再转),站着
++#: 以前超过 ``memory_s`` 的旧帧只认「有东西」。开机第一次出发、巡逻点停留以后的转身,扫过的两侧
++#: 前后雷达都看不见,出发前路线检查、``_turn_hits_map``、Nav2 代价图都只认地图或看见过的东西 ——
++#: legacy 放行就没有一层拦。行驶中的 legacy 规则不变。
++DEPART_STILL_S = 3.0
+ FRESH_S = 0.3
+ LOST_S = 2.0
+ ODOM_KEEP_S = 12.0
+@@ -330,6 +337,13 @@ class ObstacleView:
+ 
+     # ------------------------------------------------------------ 状态与查询
+ 
++    def stood_s(self) -> float:
++        """站着没挪窝(离上次站的地方不到 :data:`MEMORY_STILL_M`,原地转也算)多久了(秒);
++        还没收过里程是 0。"""
++        if self._still_at is None:
++            return 0.0
++        return max(0.0, self.monotonic() - self._still_since)
++
+     def age(self) -> float:
+         return math.inf if not self.frames else self.monotonic() - self.frames[0].at
+ 
+@@ -404,9 +418,11 @@ class ObstacleView:
+ 
+     def lookup(self, pts: list[tuple[float, float]], pose_now: tuple[float, float, float],
+                *, max_age: float | None = None,
+-               free_s: float | None = None) -> tuple[list[int], list[int]]:
++               free_s: float | None = None,
++               strict_stale: bool = False) -> tuple[list[int], list[int]]:
+         """此刻狗身系的点 → (挡的点的下标, 未知的点的下标)。numpy 一批算(内审应修 7:逐点逐帧
+-        在狗上一拍要几十毫秒,事件循环上)。``max_age``:只认这么多秒以内的帧(遮挡限速用)。"""
++        在狗上一拍要几十毫秒,事件循环上)。``max_age``:只认这么多秒以内的帧(遮挡限速用)。
++        ``strict_stale``:不管哪套规矩,超过 ``memory_s`` 的旧帧都只认「有东西」(SF9 出发转身)。"""
+         if not pts:
+             return [], []
+         P = np.asarray(pts, dtype=float)
+@@ -424,7 +440,7 @@ class ObstacleView:
+                 break
+             # 外审 11-14:站着不动留下来的旧帧(超过 memory_s)只能说「那儿有东西」,不能单独证明
+             # 「那儿现在是空的」—— 站着的时候人可能从侧面走进盲带
+-            stale = (self.band_policy in ("strict", "sealed")
++            stale = ((strict_stale or self.band_policy in ("strict", "sealed"))
+                      and now - f.at > (self.memory_s if free_s is None else free_s)
+                      and not (self.band_policy == "sealed"
+                               and f.at >= self._seal_at - self._seal_back))
+@@ -681,25 +697,41 @@ class ObstacleGuard:
+         if st != "ok":
+             return Verdict(False, f"障碍数据{_STATE_TEXT.get(st, st)}", kind="data")
+         pts = self.swept(vx, wz, v_meas, w_now, moving=moving)
+-        hit, unknown = view.lookup(pts, pose_now, free_s=free_s)
++        depart = self._depart_turn(vx, wz, view)
++        if depart:
++            hit, unknown = view.lookup(pts, pose_now, free_s=free_s, strict_stale=True)
++        else:
++            hit, unknown = view.lookup(pts, pose_now, free_s=free_s)
+         if not hit and not unknown:
+             return Verdict(True)
+         hits = tuple(pts[i] for i in hit)
+         ups = [pts[i] for i in unknown]
+         front = self.body_len / 2 + BAND_TOL_M
+         band = sum(1 for x, _ in ups if abs(x) <= front)
+-        kind = "hit" if hit else self._unknown_kind(vx, ups, view)
++        kind = "hit" if hit else self._unknown_kind(vx, ups, view, as_strict=depart)
+         where = {"blind": f"(盲带 {band} 处 / 后退 / 原地转,不降速放行)"}.get(kind, "")
+         return Verdict(False, f"扫过区有挡 {len(hit)} 处、看不见 {len(unknown)} 处{where}"
+                               f"{_nearest(hits)}",
+                        hits=hits, unknown=len(unknown), kind=kind, band=band)
+ 
+-    def _unknown_kind(self, vx: float, ups: Sequence[tuple[float, float]], view: Any) -> str:
++    def _depart_turn(self, vx: float, wz: float, view: Any) -> bool:
++        """SF9:``legacy`` 下站了 :data:`DEPART_STILL_S` 以上再转身(原地转、或弧线半径小于机身外角
++        半径,车角甩进两侧盲带)→ 这一拍按 ``strict`` 判。别的规矩、行驶中、直着走都不管。"""
++        if getattr(view, "band_policy", "strict") != "legacy" or abs(wz) < self.still_rps:
++            return False
++        stood = getattr(view, "stood_s", None)
++        if stood is None or stood() < DEPART_STILL_S:
++            return False
++        corner = math.hypot(self.body_len / 2 + self.margin, self.body_wid / 2 + self.margin)
++        return abs(vx) < self.still_mps or abs(vx / wz) < corner
++
++    def _unknown_kind(self, vx: float, ups: Sequence[tuple[float, float]], view: Any, *,
++                      as_strict: bool = False) -> str:
+         """外审 11-14:只有看不见的时候按方向、按动作分。前进、看不见的全在车头前雷达视野里(机身
+         前沿 + :data:`BAND_TOL_M` 之外)→ ``unknown``(降速走,人一进视野就看得见);后退同理,但要
+         有后雷达、外参标过。别的 → ``blind``:两侧盲带里转身、急弯车角甩进去看不见人;没后雷达
+         往后退是瞎退;原地转降速也不让车角撞人变安全。"""
+-        if getattr(view, "band_policy", "strict") == "legacy":
++        if getattr(view, "band_policy", "strict") == "legacy" and not as_strict:
+             return "unknown"                      # 第六批以前:看不见的一律降速走(只做对照)
+         front = self.body_len / 2 + BAND_TOL_M
+         if vx >= self.still_mps and all(x > front for x, _ in ups):
+diff --git a/packages/robot-agent/tests/test_sf9_departure_turn.py b/packages/robot-agent/tests/test_sf9_departure_turn.py
+new file mode 100644
+index 00000000..09b49256
+--- /dev/null
++++ b/packages/robot-agent/tests/test_sf9_departure_turn.py
+@@ -0,0 +1,95 @@
++"""SF9(导航研究 2026-12-05,`docs/research/navigation-benchmark/work/sf-list.md`):现场缺省 legacy
++盲带下,机器人**站了一会儿再出发**时转身(原地转、半径小于机身外角的弧线),扫过两侧盲带里看不见、
++或只有站着以前旧记忆说「空」的格子,整条安全链没有一层拦:
++
++- 出发前路线检查只看地图墙,起步 0.5 m 不查;
++- 桥的 ``_turn_hits_map`` 只看地图墙;
++- Nav2 代价图里没有从没看见过的东西;
++- 守卫 legacy:看不见 → ``unknown`` → 原地转不降速放行;站着时 60 s 内的旧「空」照样算。
++
++最小修复(只在这一种情形收紧,行驶中的 legacy 规则不变):legacy 下站着不动(没挪窝)
++≥ :data:`~nexwar_agent.obstacles.DEPART_STILL_S` 以后的转身,按 strict 的规矩判 —— 两侧盲带里
++看不见的停(``blind``、``band_only``,桥先直着挪、看清再转),站着以前超过 ``memory_s`` 的旧帧只认
++「有东西」。
++"""
++from __future__ import annotations
++
++from test_guard_unknown_rules import N, _band, _c
++from test_obstacle_avoid import _grid
++
++from nexwar_agent.obstacles import DEPART_STILL_S, MEMORY_S, ObstacleGuard, ObstacleView
++
++G = ObstacleGuard()
++
++
++def _standing(policy: str, seconds: float, *, first_all_known: bool = False,
++              see_band: bool = False) -> ObstacleView:
++    """机器人在原点站 ``seconds`` 秒,每秒一帧。每帧只看得见盲带以外(真机可见区是前后两个锥,
++    两侧几乎从来看不见);``first_all_known``:第 0 秒那一帧全看过、空(走到这儿时看过);
++    ``see_band``:每帧连盲带也看得见、空(对照:看得见就不该被拦)。"""
++    t = [0.0]
++    v = ObstacleView(monotonic=lambda: t[0], latency_s=0.0, band_policy=policy)
++    v.note_odom(0.0, 0.0, 0.0)
++    see = [(r, k) for r in range(N) for k in range(N) if see_band or not _band(_c(r), _c(k))]
++    v.on_grid(_grid(size=N) if first_all_known else _grid(cells_known=see, size=N))
++    for i in range(1, int(seconds) + 1):
++        t[0] = float(i)
++        v.note_odom(0.0, 0.0, 0.0)
++        v.on_grid(_grid(cells_known=see, seq=i + 1, size=N))
++    return v
++
++
++# ---------------------------------------------------------------- 反例:修复前放行,修复后要停
++
++def test_SF9_legacy_开机站着_盲带从没看见_原地转_停():
++    v = _standing("legacy", DEPART_STILL_S + 2)
++    verdict = G.check(0.0, 0.6, 0.0, v, (0, 0, 0))
++    assert verdict.cause == "blind" and verdict.stops and verdict.band_only, verdict
++
++
++def test_SF9_legacy_开机站着_盲带从没看见_小半径弧线_停():
++    v = _standing("legacy", DEPART_STILL_S + 2)
++    verdict = G.check(0.15, 0.6, 0.0, v, (0, 0, 0))
++    assert verdict.cause == "blind" and verdict.stops, verdict
++
++
++def test_SF9_legacy_站了15秒_盲带只有站着以前的旧记忆说空_原地转_停():
++    """人从看不见的侧面走进盲带:旧帧(> memory_s)说空不能证明现在是空的。"""
++    v = _standing("legacy", 15, first_all_known=True)
++    verdict = G.check(0.0, 0.6, 0.0, v, (0, 0, 0))
++    assert verdict.cause == "blind" and verdict.stops, verdict
++
++
++# ---------------------------------------------------------------- 范围:这些照旧(不扩大成 strict)
++
++def test_SF9_范围_legacy_刚停下不到门槛_原地转照旧降速放行():
++    v = _standing("legacy", 0)
++    verdict = G.check(0.0, 0.6, 0.0, v, (0, 0, 0))
++    assert verdict.cause == "unknown" and not verdict.stops, verdict
++
++
++def test_SF9_范围_legacy_站久了_直着往前出发_车头视野外看不见照旧降速():
++    v = _standing("legacy", DEPART_STILL_S + 2)
++    verdict = G.check(0.4, 0.0, 0.0, v, (0, 0, 0))
++    assert not verdict.stops, verdict
++
++
++def test_SF9_范围_legacy_站久了_盲带看得见且空_原地转放行():
++    v = _standing("legacy", DEPART_STILL_S + 2, see_band=True)
++    verdict = G.check(0.0, 0.6, 0.0, v, (0, 0, 0))
++    assert verdict.ok, verdict
++
++
++def test_SF9_范围_legacy_站着以内的旧记忆没过memory_s_原地转照旧():
++    """站了 DEPART_STILL_S 多一点,第 0 秒那一帧全看过、空,还在 memory_s 以内:算数,放行。"""
++    assert DEPART_STILL_S + 2 < MEMORY_S
++    v = _standing("legacy", DEPART_STILL_S + 2, first_all_known=True)
++    verdict = G.check(0.0, 0.6, 0.0, v, (0, 0, 0))
++    assert verdict.ok, verdict
++
++
++def test_SF9_范围_strict_sealed_不受影响():
++    for pol in ("strict", "sealed"):
++        v = _standing(pol, DEPART_STILL_S + 2)
++        verdict = G.check(0.0, 0.6, 0.0, v, (0, 0, 0))
++        assert verdict.cause == "blind" and verdict.stops, (pol, verdict)
+-- 
+2.34.1
+

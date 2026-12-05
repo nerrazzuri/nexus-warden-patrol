@@ -22,20 +22,22 @@
 
 | 编号 | 能力 | 层 | ODD | 数据 | 问题 | 基线 / 候选 | 判据 | 状态 |
 |---|---|---|---|---|---|---|---|---|
-| CI1-{contract,agent,site,core} | B07–B10 | CI-1 | — | 仓库 | 研究起点的 CI-1 原样能否全绿；W00c1 xfail 是否生效 | HEAD `61adc848` | 退出码；junit 计数 | contract / agent / core **PASS**；site **FAIL**（94 个：92 个宿主盘 ≥ 90% 的环境问题，2 个过时测试），W00c1 XFAIL（见 `05`） |
+| CI1-{contract,agent,site,core} | B07–B10 | CI-1 | — | 仓库 | 研究起点的 CI-1 原样能否全绿；W00c1 xfail 是否生效 | HEAD `61adc848` | 退出码；junit 计数 | contract / agent / core **PASS**；site **FAIL**（94 个；原始记录保留）。受控对照（只换磁盘采样）：注入 50% → 92 过，注入 95% → 94 挂；另 2 个是按 12-05 决定过时的控制权测试。修复在分支 `ci/site-test-isolation`（见 `work/ci1-classification.md`） |
 | **E-B02-AMB-01** | B02 | OA | A/C | SD1203-B02（静止 86 s） | 12-03 起点到底有几个可区分的候选；A、B 是否最优 | 独立多带 BEV 相关 + small_gicp；对比 A、B、人给初值、现场全图搜索结果 | inlier@0.2、歧义比、Hessian 条件数；无真值 → 只报可区分性 | **DONE**（结论见 `05`） |
 | E-B02-INIT-01 | B02 | L1 | A/C | SD1203-B02、1120-PATROL3 | 人给初值扰动（xy ±3 m、yaw 全周 15° 步长、z ±0.3 m）下，生产 Super-LIO 重定位 + 先验核对的错误接受次数 | 生产链；候选：MOLA reloc 3.4+（聚类 + 拉开门）、自研 small_gicp 多假设核对 | 以 AMB 的一致解为**参照**（非真值），报「接受了远离参照 > 0.5 m 的解」事件数 | NOT_RUN（Super-LIO 回放与另一 Agent 抢 CPU，排在它后面） |
 | E-B02-DIST-01 | B02/B03 | OA | 全部 | 6 张真实地图 | 地图辨识度：哪些位置在 ±1 m / ±30° 外存在高分替身 | 自相关歧义图（同一 BEV 相关器） | 报歧义区面积比例；与 12-03 失败位置是否重合 | **DONE**（5 张图；MALL3 61.5% 有远处替身） |
 | E-B02-SEP-01 | B02 | L1 | A/C | 12-07 CAL 组（标记点 P1–P4） | 3D / 2D 质量分能否分开正确 / 错误位姿 | 生产分数；候选：inlier@τ、中值距离、退化度 | 正误样本 ROC；分不开 → 换指标，不调门槛 | NOT_RUN（等数据） |
 | E-B02-TRK-01 | B02 | L1 | C | 1120-PATROL3、1105-PLAZA | 跟踪候选之间的**相互不一致**区段（不当真值） | Super-LIO；MOLA-LO 3.x；KISS-ICP 1.3（里程基线） | 两两 APE 差的分布；不一致段落给人工核查 | NOT_RUN |
 | E-B01-BAND-01 | B01/B08 | L1 | A/C | 1105-AVOID*、1120-NARROW | 盲带策略 legacy / strict / sealed 在真实录包上的决策差异 | 生产 `ObstacleGuard` 三策略离线回放 | 每公里「策略分歧」次数、strict 多停的次数和时长 | **DONE**（约 130 s/km；sealed ≈ strict） |
+| E-B01-BAND-02 / 03 | B01/B08 | L1 | A/C | 同上（用 BAND-01 缓存的栅格，只跑守卫） | SF9 修复候选的代价 | 生产三策略 + 研究候选（站后转身按 strict / 所有转身按 strict）；BAND-03 用修复分支代码 | 多停 s/km；与完整回放逐拍一致率 ≥ 98.6% | **DONE**：strict +130、所有转身 +78、**修复分支 +36.5** s/km |
+| E-B08-SF9-01 | B08 | L2（合成，生产代码） | A/C | 真实可见区域（BAND-01 三份） | 起步转身时的四层安全链能否拦住 | 生产守卫三策略 + `_turn_hits_map` + `route_check` | 物理机身碰撞（硬） | **DONE**：legacy 下未建图侧面物体全撞；见 `work/sf-list.md` |
 | E-B01-GND-01 | B01 | L1 | A/C/D | 1105-AVOIDP1（草坪边误报）、1120-NARROW | 地面分割误报 / 漏报 | 生产单平面 RANSAC；Patchwork++（BSD-2）；GSeg3D（BSD-3） | 人工标注小样本：平地误挡率、10–40 cm 物体漏检率 | NOT_RUN |
 | **E-B04-PLAN-01** | B04 | L2（单次规划，无闭环） | A/C | 6 张真实地图（SD1203、MALL3、OFFICE3、HALL-OUT、HALL-IN、PLAZA2） | 生产规划 + 路线检查对「该过 / 该拒」目标的判断；候选规划器 | 生产 Smac Lattice；Lattice 禁倒车；Smac Hybrid（Reeds-Shepp）；Smac 2D；NavFn A*；Theta* | 该过成功率；该拒误收（硬）；不安全接受（硬）；未查即发；倒车距离；规划时间 | **DONE**：6 个变体硬门 0 违规；生产版 284/288 该过被接受，64% 带倒车 |
-| E-B05-CL-01 | B05 | L2 | A/C/E | 同上地图 + 合成动态行人 | 闭环局部规划：MPPI / RPP / Graceful 在窄道、横穿行人下的碰撞、振荡、超时 | 生产 MPPI→RPP | 碰撞（硬）、振荡率、完成率、最小间距 | NOT_RUN（需运动学仿真器；不用 Gazebo 以省资源） |
+| E-B05-CL-01 | B05/B08 | L2 | A/C/E | 仓库 `tools/navbench.py` 的 15 个场景 + 研究补充 8 个（起步侧面有人、两侧箱子、L 形拐角、迎面来人、封路改道、U 形、窄巷倒出） | 闭环局部规划与避障：每种盲带策略下的碰撞、完成率、停车 | 生产 Nav2（MPPI→RPP）+ 生产代理桥 / 守卫；盲带 legacy / strict / sealed / legacy+SF9 修复 | 碰撞（硬）、完成率、用时、停车次数 | **RUNNING**（23 × 3 × 4；见 `05`） |
 | E-B06-PROF-01 | B06 | OA | — | 代码 | 能力参数在各模块的取值一致性（约 13 处） | — | 列出冲突对 | 审计已做（`work/audit-B01-B06.md` §3.2），待整理成表 |
 | E-B07-REC-01 | B07 | L2 | A | 真实地图死胡同 / 窄道 | 恢复梯子在原因不同的卡住场景下的选择与次数上限 | 生产 `Nav2NavBackend` + 仿真 HAL | 是否超过「同动作 3 次」；是否按原因换策略 | NOT_RUN |
 | E-B08-STOP-01 | B08 | OA | — | 代码参数 + 真机记录 | 占位刹车参数下，1.0 m/s 的停车包络与实测 0.31 m/s 外推的差距 | 解析计算 | 报差距；**不改阈值** | **DONE** |
-| E-B09-FI-01 | B09/B08 | CI-1 + 仿真 HAL | — | 合成 | 故障注入矩阵：断流、旧时间戳、钟跳、杀进程、SDK 致命故障、控制权被抢 | 现有测试 + 补缺 | 每格：是否停、多久停、是否锁存 | NOT_RUN（矩阵见 `work/audit-B07-B08-B09.md` §4） |
+| E-B09-FI-01 | B09/B08 | CI-1 + 仿真 HAL | — | 合成 | 故障注入矩阵：断流、旧时间戳、钟跳、杀进程、SDK 致命故障、控制权被抢 | 现有测试 + 补缺 | 每格：是否停、多久停、是否锁存 | **第一版 DONE**（`work/fi-matrix.md`）：15 格中 11 格有测试且通过；**F8 SDK 致命故障端到端不中止（FAIL）**；杀 Nav2、事件循环卡顿 NOT_RUN |
 | E-B10-EVD-01 | B10 | OA | — | 合成目录（无真实口令） | 证据工具脱敏、缺失检测、大文件 | `tools/nexwar_evidence.py` | 复现 R3/R4；内存峰值 | NOT_RUN |
 | E-B11-MISSION-01 | B11 | L2 | A/C | 真实地图 + 示例巡逻任务 | 站点 → 代理（仿真 HAL）→ Nav2 → 运动学仿真整趟 | build 39 配置 | 完成率、接管、碰撞（硬）、与合成 1000 例口径对照 | NOT_RUN（依赖 E-B05 仿真器） |
 
