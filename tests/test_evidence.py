@@ -280,3 +280,75 @@ def test_sf7_service_with_no_log_lines_is_missing_not_complete(world, monkeypatc
     assert "logs/robot-C1/nexwar_agent.log" in items and "一条日志都没有" in \
         items["logs/robot-C1/nexwar_agent.log"]
     assert "logs/robot-C1/nexwar_localizer.log" not in items       # 有真日志的不算缺
+
+
+# ---- DEV-42 SF7 补充:嵌套 / 编码的 URL、日志里的明文(合成假机密,不是真口令)----
+SECRET_NEST = "nestPW-6Q1"
+SECRET_ESC = "escPW-8T4"
+SECRET_PCT = "pctPW-2K7"
+SECRET_BASIC_RAW = "admin:basicPW-5R2"
+SECRET_JLOG = "jlogPW-9W3"
+SECRET_PWD = "pwdQ-4V8"
+
+
+def _sf7_more(world):
+    import base64
+    b64 = base64.b64encode(SECRET_BASIC_RAW.encode()).decode()
+    lines = [
+        f"open http://gw.local/?u=rtsp://admin:{SECRET_NEST}@10.0.0.9/s",       # 嵌套 URL
+        f'cfg {{"url": "rtsp:\\/\\/admin:{SECRET_ESC}@10.0.0.9\\/s"}}',          # JSON 转义的斜杠
+        f"redirect=rtsp%3A%2F%2Fadmin%3A{SECRET_PCT}%40cam.local%2Fs",       # 百分号编码
+        f"Authorization: Basic {b64}",                                           # Basic 认证
+        f'resp {{"user": "ops", "password": "{SECRET_JLOG}"}}',                  # 日志里的 JSON
+        f"GET /api?user=ops&pwd={SECRET_PWD}&x=1",                               # 查询参数
+    ]
+    body = "; ".join(f'echo \'{ln}\'' for ln in lines)
+    _exe(world["bin"] / "journalctl",
+         'case "$*" in *-u\\ nexwar_agent*) ' + body + ';; '
+         '*--list-boots*) echo " 0 abc";; *) echo "line";; esac')
+    (world["root"] / "etc/nexwar/cam.json").write_text(
+        '{"url": "rtsp:\\/\\/admin:' + SECRET_ESC + '@10.0.0.9\\/s", "fps": 25}')
+    return b64
+
+
+def test_sf7_nested_and_encoded_urls_and_log_plaintext_are_redacted(world, monkeypatch):
+    b64 = _sf7_more(world)
+    _, out = _run(world, monkeypatch)
+    text = _all_text(out)
+    for s in (SECRET_NEST, SECRET_ESC, SECRET_PCT, SECRET_JLOG, SECRET_PWD, b64):
+        assert s not in text, s
+    log = (out / "logs/robot-C1/nexwar_agent.log").read_text()
+    assert "rtsp://***:***@10.0.0.9" in log and "%3A%2F%2F***%3A***%40" in log
+    m = json.loads((out / "manifest.json").read_text())
+    assert m["shareable"] is True and not m["redaction_residue"]
+    assert json.loads((out / "config/robot-C1/cam.json").read_text())["fps"] == 25
+
+
+def test_sf7_secret_value_that_survives_redaction_makes_pack_not_shareable(world, monkeypatch):
+    """打码规则管不到的形式(二次编码、随手写进日志的口令):机器上已知的机密值还在包里
+    → 整包标不可外发,只列文件名和行号,不列值。"""
+    root = world["root"]
+    (root / "etc/nexwar/env").write_text(f"NEXWAR_SITE=10.0.0.1\nCAM_PASS={SECRET_NEST}\n")
+    _exe(world["bin"] / "journalctl",
+         'case "$*" in *-u\\ nexwar_agent*) '
+         f'echo "debug: camera login ok with {SECRET_NEST} (double %25{SECRET_NEST})";; '
+         '*--list-boots*) echo " 0 abc";; *) echo "line";; esac')
+    rc, out = _run(world, monkeypatch)
+    m = json.loads((out / "manifest.json").read_text())
+    assert m["shareable"] is False and rc == 3
+    hits = m["redaction_residue"]
+    assert any(h["path"].endswith("nexwar_agent.log") for h in hits)
+    assert SECRET_NEST not in json.dumps(m)                  # manifest 本身不带值
+
+
+def test_sf7_residual_url_credentials_pattern_makes_pack_not_shareable(tmp_path):
+    """桌面这头最后一道:打码以后还剩「scheme://用户:口令@」这类格式(不管值是不是已知)→ 不可外发。"""
+    d = tmp_path / "p"
+    (d / "logs").mkdir(parents=True)
+    (d / "logs/a.log").write_text("x ftp://bob:leftover@h/ y\nok rtsp://***:***@h\n")
+    (d / "logs/b.log").write_text("Authorization: Basic Ym9iOmxlZnRvdmVy\n")
+    hits = E.residue_scan(d)
+    kinds = {(h["path"], h["kind"]) for h in hits}
+    assert ("logs/a.log", "url_userinfo") in kinds and ("logs/b.log", "basic_auth") in kinds
+    assert all("leftover" not in json.dumps(h) for h in hits)
+    assert not [h for h in hits if h["line"] == 2 and h["path"] == "logs/a.log"]

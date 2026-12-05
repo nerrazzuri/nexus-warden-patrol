@@ -105,14 +105,36 @@ done
 
 # ---- 打码(机密不离开这台机器)。只认「整段」的键名(api_key、token、wifi_psk),不碰 keyframes 这种
 K='(pin|pass|passwd|password|key|token|secret|psk)'
-LOGV='s/(bearer[[:space:]]+|token[=:][[:space:]]*|password[=:][[:space:]]*|passwd[=:][[:space:]]*|pass[=:][[:space:]]*|psk[=:][[:space:]]*|pin[=:][[:space:]]*)[^[:space:]"]+/\1***/Ig'
+LOGV='s/(bearer[[:space:]]+|authorization:[[:space:]]*basic[[:space:]]+|token[=:][[:space:]]*|password[=:][[:space:]]*|passwd[=:][[:space:]]*|pwd[=:][[:space:]]*|pass[=:][[:space:]]*|secret[=:][[:space:]]*|psk[=:][[:space:]]*|pin[=:][[:space:]]*)[^[:space:]"&]+/\1***/Ig'
 # SF7(开发阶段 4):URL 里带的账号密码(rtsp://用户:口令@主机,热像 RTSP 就是这样)在哪种文件里都打码
 URLC='s#([[:alpha:]][[:alnum:]+.-]*://)[^/@[:space:]"'"'"':]+:[^/@[:space:]"'"'"']+@#\1***:***@#g'
+# DEV-42:JSON 转义了斜杠的(rtsp:\/\/用户:口令@)、百分号编码的(rtsp%3A%2F%2F用户%3A口令%40)也打
+URLE='s#(:\\/\\/)[^/@[:space:]"'"'"'\\:]+:[^/@[:space:]"'"'"'\\]+@#\1***:***@#g'
+URLP='s#(%3A%2F%2F)[^%[:space:]"'"'"'&/]+%3A[^[:space:]"'"'"'&/]+%40#\1***%3A***%40#Ig'
+# 日志里夹着的 JSON(「"password": "…"」)跟 JSON 文件一样打
+JSTR="s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"***\"/Ig"
 red() { find "$S" -type f \( "$@" \) -print0 | xargs -0 -r sed -i -E "${SEDARGS[@]}"; }
-SEDARGS=(-e "$URLC" -e "$LOGV" -e 's/\b([0-9a-fA-F]{8})[0-9a-fA-F]{16,}\b/\1…/g'); red -name '*.log' -o -name '*.txt'
+SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e "$JSTR" -e "$LOGV" -e 's/\b([0-9a-fA-F]{8})[0-9a-fA-F]{16,}\b/\1…/g'); red -name '*.log' -o -name '*.txt'
 # JSON:字符串值、以及不带引号的数字值(SF7:数字 PIN)都打
-SEDARGS=(-e "$URLC" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"***\"/Ig" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)-?[0-9][0-9.eE+-]*/\1\"***\"/Ig" -e "$LOGV"); red -name '*.json'
-SEDARGS=(-e "$URLC" -e "s/^([[:space:]]*([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?:[[:space:]]+)[^[:space:]#].*/\1***/Ig" -e "$LOGV"); red -name '*.yaml' -o -name '*.yml'
-SEDARGS=(-e "$URLC" -e 's/^([^#=[:space:]]*(PIN|PASS|KEY|TOKEN|SECRET|PSK)[^=]*=).*/\1***/I'); red -name 'env'
+SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"***\"/Ig" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)-?[0-9][0-9.eE+-]*/\1\"***\"/Ig" -e "$LOGV"); red -name '*.json'
+SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e "s/^([[:space:]]*([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?:[[:space:]]+)[^[:space:]#].*/\1***/Ig" -e "$LOGV"); red -name '*.yaml' -o -name '*.yml'
+SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e 's/^([^#=[:space:]]*(PIN|PASS|KEY|TOKEN|SECRET|PSK)[^=]*=).*/\1***/I'); red -name 'env'
+# DEV-42 SF7:打完码再核一遍 —— 这台机器上已知的机密值(env 里 PIN/PASS/KEY/TOKEN/SECRET/PSK 的值、
+# /etc/nexwar/*.json 里这类键的字符串值,4 个字以上)还出现在哪个文件哪一行。只记文件名和行号,不记值;
+# 桌面那头有一条就整包标「不可外发」。值清单放在包外的临时文件,用完删
+VALS=$(mktemp "${TMPDIR:-/tmp}/nexwar-ev-v.XXXXXX") || exit 3
+trap 'rm -rf "$S" "$VALS"' EXIT
+{
+  [ -r "$ROOT/etc/nexwar/env" ] && grep -h -i -E '^[^#=[:space:]]*(PIN|PASS|KEY|TOKEN|SECRET|PSK)[^=]*=' "$ROOT/etc/nexwar/env" | cut -d= -f2- | sed -E "s/^[\"']//; s/[\"']$//"
+  for j in "$ROOT"/etc/nexwar/*.json; do
+    [ -r "$j" ] && grep -h -o -i -E "\"[^\"]*$K[^\"]*\"[[:space:]]*:[[:space:]]*\"[^\"]+\"" "$j" | sed -E 's/.*:[[:space:]]*"([^"]*)"$/\1/'
+  done
+} 2>/dev/null | awk 'length($0) >= 4' | sort -u > "$VALS"
+mkdir -p "$S/redaction"
+if [ -s "$VALS" ]; then
+  grep -r -n -F -f "$VALS" "$S" 2>/dev/null | cut -d: -f1,2 | while IFS=: read -r f n; do
+    printf '%s\t%s\tknown_secret_value\n' "${f#$S/}" "$n"
+  done > "$S/redaction/$ROLE.residue.tsv"
+fi
 date +%s.%N > "$S/clock/$ROLE.done"
 tar -C "$S" -czf - .

@@ -38,6 +38,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import ssl
@@ -66,6 +67,56 @@ SYSTEM_UNITS = ("ssh", "chrony", "systemd-timesyncd", "wg-quick@nexwar", "tailsc
 
 #: 在被采集的那台机器上跑的脚本(机器人经 ssh,本机直接跑),见脚本开头的说明。
 COLLECT_SH = (Path(__file__).resolve().parent / "nexwar_evidence_collect.sh").read_text()
+
+#: DEV-42 SF7:打完码以后还像凭据的格式(桌面这头最后一道;值不管是不是已知)。
+#: 命中一条整包就「不可外发」。
+#: 已经打成 *** 的不算。
+RESIDUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("url_userinfo", re.compile(
+        r"[A-Za-z][A-Za-z0-9+.-]*://(?!\*\*\*:\*\*\*@)[^/@\s\"'\\:]+:[^/@\s\"'\\]+@")),
+    ("url_userinfo_escaped", re.compile(
+        r":\\/\\/(?!\*\*\*:\*\*\*@)[^/@\s\"'\\:]+:[^/@\s\"'\\]+@")),
+    ("url_userinfo_pct", re.compile(
+        r"%3A%2F%2F(?!\*\*\*%3A)[^%\s\"'&/]+%3A[^\s\"'&/]+?%40", re.I)),
+    ("basic_auth", re.compile(r"\bbasic\s+(?!\*\*\*)[A-Za-z0-9+/]{8,}={0,2}", re.I)),
+    ("kv_secret", re.compile(
+        r"\b(?:password|passwd|pwd|secret|psk)\b\"?\s*[:=]\s*\"?(?!\*\*\*)[^\s\"&,;]{4,}", re.I)),
+)
+#: 不扫的(二进制、点云、录包)
+RESIDUE_SKIP_SUFFIX = (".pcd", ".mcap", ".db3", ".bin", ".png", ".jpg", ".gz", ".pgm", ".pbm",
+                       ".mm", ".npz", ".npy", ".bt")
+
+
+def residue_scan(root: Path) -> list[dict[str, Any]]:
+    """打完码的包里还剩像凭据的东西:回 ``[{path, line, kind}]``(不带值)。"""
+    hits: list[dict[str, Any]] = []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or p.name == "manifest.json" or p.suffix.lower() in RESIDUE_SKIP_SUFFIX:
+            continue
+        if p.parent.name == "redaction":
+            continue
+        data = p.read_bytes()
+        if b"\0" in data[:4096]:
+            continue
+        rel = str(p.relative_to(root))
+        for i, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+            for kind, rx in RESIDUE_PATTERNS:
+                if rx.search(line):
+                    hits.append({"path": rel, "line": i, "kind": kind})
+    return hits
+
+
+def residue_from_machines(root: Path) -> list[dict[str, Any]]:
+    """各机器自己核的「已知机密值还在」(``redaction/<角色>.residue.tsv``)。"""
+    hits: list[dict[str, Any]] = []
+    d = root / "redaction"
+    for f in sorted(d.glob("*.residue.tsv")) if d.is_dir() else []:
+        for ln in f.read_text(errors="replace").splitlines():
+            parts = ln.split("\t")
+            if len(parts) == 3 and parts[1].isdigit():
+                hits.append({"path": parts[0], "line": int(parts[1]), "kind": parts[2]})
+    return hits
+
 
 #: 绝不进包的(打码之外再挡一道):解出来的路径里有这些就扔掉并记进 manifest。
 FORBIDDEN_PARTS = ("tls/", ".key", "sidecar.token", "persons.key", "/bind/", "id_rsa", "id_ed25519",
@@ -243,6 +294,7 @@ class Collect:
             self.miss("events.json", "没给事件记录:建了模板,要人填")
 
     def manifest(self, args: dict[str, Any]) -> dict[str, Any]:
+        residue = residue_from_machines(self.out) + residue_scan(self.out)
         files = []
         for p in sorted(self.out.rglob("*")):
             if not p.is_file() or p.name == "manifest.json":
@@ -261,6 +313,9 @@ class Collect:
             "clocks": self.clocks,
             "args": args,
             "complete": not self.missing,
+            # DEV-42 SF7:没法可靠打码的包不外发 —— 有一条残留就 False(只列文件、行号、类型,不列值)
+            "shareable": not residue,
+            "redaction_residue": residue,
             "missing": self.missing,
             "dropped_for_safety": self.dropped,
             "redaction": "机器上打码:键名含 PIN/PASS/KEY/TOKEN/SECRET/PSK 的值、"
@@ -403,6 +458,12 @@ def collect(argv: Sequence[str] | None = None) -> int:
         print(f"  钟差 {role}:{ck['offset_s']:+.3f} s(往返 {ck['rtt_s']:.3f} s)")
     if m["dropped_for_safety"]:
         print(f"  为安全扔掉 {len(m['dropped_for_safety'])} 个文件(见 manifest)")
+    if not m["shareable"]:
+        print(f"不可外发:打完码还有 {len(m['redaction_residue'])} 处像机密(manifest.json 的 "
+              "redaction_residue 里有文件和行号)。只在本机看,不要发给外部。")
+        for x in m["redaction_residue"][:20]:
+            print(f"  - {x['path']}:{x['line']}({x['kind']})")
+        return 3
     if m["complete"]:
         print("齐了。")
         return 0
