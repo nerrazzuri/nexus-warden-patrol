@@ -217,6 +217,9 @@ def main():
     # not localisation, is scored).
     ap.add_argument("--perturb", default="0,0,0,0,0,0", help="roll,pitch,yaw_deg,dx,dy,dz_m")
     ap.add_argument("--methods", default="prod,pwpp,elev")
+    ap.add_argument("--seed-offset", type=int, default=0,
+                    help="noise-floor control for E-B01-EXT: methods refit the ground with RANSAC seed i+K (scene/truth "
+                         "fit unchanged); with perturb 0 this isolates RANSAC sampling variation from extrinsic effect")
     a = ap.parse_args()
     import pypatchworkpp
     from rosbags.highlevel import AnyReader
@@ -260,8 +263,8 @@ def main():
                 continue
             plane_true = (g[0], g[1])              # scene construction (reference mount)
             p = P(p_true)                          # what the methods see
-            if not ident:
-                g = fit_ground(p, iters=LOCAL_ITERS, seed=i, max_pts=LOCAL_MAX_PTS, r_max=LOCAL_GROUND_R_M)
+            if not ident or a.seed_offset:
+                g = fit_ground(p, iters=LOCAL_ITERS, seed=i + a.seed_offset, max_pts=LOCAL_MAX_PTS, r_max=LOCAL_GROUND_R_M)
                 if g is None:
                     skipped += 1
                     continue
@@ -281,7 +284,7 @@ def main():
             for tk, (kind, v) in TERRAIN.items():
                 q = P(warp(p_true, kind, v))
                 if kind == "pitch":
-                    gq = fit_ground(q, iters=LOCAL_ITERS, seed=i, max_pts=LOCAL_MAX_PTS, r_max=LOCAL_GROUND_R_M)
+                    gq = fit_ground(q, iters=LOCAL_ITERS, seed=i + a.seed_offset, max_pts=LOCAL_MAX_PTS, r_max=LOCAL_GROUND_R_M)
                     if gq is None:
                         continue
                     pl = (gq[0], gq[1])

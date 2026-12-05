@@ -15,7 +15,7 @@ run() {  # name roll,pitch,yaw,dx,dy,dz
     --out $OUT/$1 --input "{\"bag\":\"$BAG\",\"frames\":\"$F1105\"}" --config "perturb $2 (deg,deg,deg,m,m,m); stride 20, max 150; methods prod,elev" \
     --notes "Extrinsic sensitivity, paired vs perturb 0. Constructed truth (ray-consistent insertion with the reference mount)." -- \
     env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 nice -n 19 $PY research/navbench/b01/seg_bench.py --bag "$BAG" --frames "$F1105" \
-      --stride 20 --max-frames 150 --methods prod,elev --perturb "$2" --out $OUT/$1/seg.json
+      --stride 20 --max-frames 150 --methods prod,elev --perturb="$2" --out $OUT/$1/seg.json
 }
 run base 0,0,0,0,0,0
 for a in 0.25 0.5 1 2; do
