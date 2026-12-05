@@ -31,6 +31,9 @@ def stamp(sec_f):
     return Time(sec=s, nanosec=int(round((sec_f - s) * 1e9)) % 1_000_000_000)
 
 
+ROT_Z_DEG = 0.0
+
+
 def convert(m):
     fmt = {7: "<f4", 4: "<u2", 8: "<f8"}
     dt = np.dtype({"names": [f.name for f in m.fields], "formats": [fmt[f.datatype] for f in m.fields],
@@ -42,6 +45,11 @@ def convert(m):
     o = np.zeros(len(a), OUT_DT)
     for k in ("x", "y", "z", "intensity"):
         o[k] = a[k]
+    if ROT_Z_DEG:
+        # research preprocessing (R-LIO, LIO-SAM): rotate about the lidar's own z (spin) axis; rings unchanged,
+        # azimuth shifted uniformly. Used to keep gravity off the x axis (pitch 90 deg Euler singularity).
+        c, s_ = np.cos(np.radians(ROT_Z_DEG)), np.sin(np.radians(ROT_Z_DEG))
+        o["x"], o["y"] = c * a["x"] - s_ * a["y"], s_ * a["x"] + c * a["y"]
     o["time"] = (a["timestamp"] - t0).astype("<f4")
     o["ring"] = a["ring"]
     pc = PointCloud2()
@@ -67,7 +75,13 @@ def main():
     ap.add_argument("--t0", type=float, default=0.0, help="skip this many seconds from bag start")
     ap.add_argument("--dur", type=float, default=0.0, help="play only this long (0 = to the end)")
     ap.add_argument("--warmup", type=float, default=3.0)
+    ap.add_argument("--odom-best-effort", action="store_true", help="subscribe the odometry best-effort (LIO-SAM)")
+    ap.add_argument("--rot-z-deg", type=float, default=0.0, help="rotate cloud about lidar z (research preprocessing)")
+    ap.add_argument("--acc-scale", type=float, default=1.0,
+                    help="multiply IMU acceleration (built-in IMU reports g; LIO-SAM needs m/s^2: 9.80511). Recorded.")
     a = ap.parse_args()
+    global ROT_Z_DEG
+    ROT_Z_DEG = a.rot_z_deg
     rclpy.init()
     node = rclpy.create_node("navbench_lio_player")
     qos = QoSProfile(depth=2000, reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST)
@@ -80,7 +94,9 @@ def main():
         with lock:
             rows.append((m.header.stamp.sec + m.header.stamp.nanosec * 1e-9, p.x, p.y, p.z, q.x, q.y, q.z, q.w,
                          time.monotonic()))
-    node.create_subscription(Odometry, a.odom_topic, on_odom, qos)
+    sub_qos = qos if not a.odom_best_effort else QoSProfile(depth=2000, reliability=ReliabilityPolicy.BEST_EFFORT,
+                                                           history=HistoryPolicy.KEEP_LAST)
+    node.create_subscription(Odometry, a.odom_topic, on_odom, sub_qos)
     ex = MultiThreadedExecutor(2)
     ex.add_node(node)
     th = threading.Thread(target=ex.spin, daemon=True)
@@ -118,7 +134,7 @@ def main():
                 out.header.stamp = Time(sec=m.header.stamp.sec, nanosec=m.header.stamp.nanosec)
                 out.header.frame_id = m.header.frame_id
                 for f in ("x", "y", "z"):
-                    setattr(out.linear_acceleration, f, getattr(m.linear_acceleration, f))
+                    setattr(out.linear_acceleration, f, getattr(m.linear_acceleration, f) * a.acc_scale)
                     setattr(out.angular_velocity, f, getattr(m.angular_velocity, f))
                 o = m.orientation
                 out.orientation.x, out.orientation.y, out.orientation.z, out.orientation.w = o.x, o.y, o.z, o.w
