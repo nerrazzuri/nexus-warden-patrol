@@ -1,0 +1,10 @@
+/front_lidar:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 50
+/front_lidar/imu:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 500

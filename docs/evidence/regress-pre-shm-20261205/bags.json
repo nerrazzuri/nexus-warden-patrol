@@ -1,0 +1,8 @@
+{"superlio_root": "/home/liang/d1max-superlio/current",
+ "bags": [
+  {"name": "mall3", "bag": "/media/liang/E/bags-level/superlio-mall3/raw-bag"},
+  {"name": "office1", "bag": "/media/liang/E/bags-level/superlio-office1/raw-bag"},
+  {"name": "plaza", "bag": "/media/liang/E/bags-level/plaza/lidar"},
+  {"name": "topglove", "bag": "/media/liang/E/bags-level/topglove/tg-1117-102734",
+   "rear_lidars": "/media/liang/E/bags-level/topglove/regress/lidars-1117.json"}
+ ]}

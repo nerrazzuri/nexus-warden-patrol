@@ -1,0 +1,1 @@
+{"transport": "shm-64MB", "profile": "/home/liang/Projects/D1_Max/wt-locimpl/runs/loc-backend/20261205-e05-lo-chain/fastdds_offline.xml", "sha256": "1eaec65c082379f7", "domain": "93", "frames": {"lidar": 10682, "odom": 10674, "ratio": 0.9993}}
