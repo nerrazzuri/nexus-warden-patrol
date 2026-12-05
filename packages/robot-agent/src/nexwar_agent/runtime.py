@@ -1171,9 +1171,11 @@ class AgentRuntime:
             out["mark_home"] = {"standby": True}
             # SF4:致命故障消了以后的人工确认(锁存着才有内容)
             fl = self.fault_latch
+            src = self._device_fault_contract()
             out["fault_ack"] = {"latched": fl.latched is not None, "items": fl.latched or "",
-                                "gen": fl.gen, "store_error": fl.store_error,
-                                "source": self._device_fault_contract()}
+                                "gen": fl.gen, "store_error": fl.store_error, "source": src}
+            # 记下发出去的是哪个状态:_watch_fault_latch 只在真变了时重发(不白白重发一遍能力)
+            self._latch_told = (fl.latched, fl.gen, fl.store_error, src)
             # W17:goto 到了能拍一张(事件派遣的现场照片,跟巡检点位的照片一样归档、传站点)。只报配了
             # 取流的相机;一路都没有就不报(站点不带 photo)。
             from nexwar_contract.mission import CAMERAS
