@@ -517,3 +517,22 @@ async def test_用户1127_整站撤防_排程巡逻暂停_记disarmed_布防了�
     await t.run(1)
     await _拍(t)
     assert "started" in [r["outcome"] for r in t.sched.runs("nightly")], "布防了:窗口里照常执行"
+
+
+# ------------------------------------------------------------ 起飞前存储检查的两头(导航研究 12-05)
+# 测试默认换成「盘还空」(``conftest._测试盘``;CI-1 的 92 个失败来自量了宿主机的盘)。这里两头都测:
+# 盘够照常派、走完(上面那些用例);盘用到 90% 以上拒绝出发,原因里写着 storage。生产照旧量真盘。
+
+
+async def test_盘用到95_起飞前检查拒绝出发_原因写storage(站, 盘用量):
+    t = 站
+    盘用量(0.95)
+    await _拍(t)
+    await t.run(15)
+    t.clock.ms = 毫秒(22, 0, 30)
+    await t.run(1)
+    await _拍(t)
+    await t.run(600)
+    assert t.sched.runs("nightly")[0]["result"] == "failed"
+    events = t.site.recent_events("A", 50)
+    assert any("storage" in str(e) for e in events), events

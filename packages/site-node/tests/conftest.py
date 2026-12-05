@@ -30,6 +30,14 @@ def find_mosquitto() -> str | None:
         "/usr/sbin/mosquitto" if Path("/usr/sbin/mosquitto").is_file() else None)
 
 
+def no_mosquitto(why: str) -> None:
+    """找不到 broker 时:平时跳过;``NEXWAR_REQUIRE_MOSQUITTO=1``(CI 集成层、发行闸)判失败 ——
+    SF8(开发阶段 4):装了 mosquitto 的那一层不许因为没找到它就静悄悄地全跳过。"""
+    if os.environ.get("NEXWAR_REQUIRE_MOSQUITTO") == "1":
+        pytest.fail(f"NEXWAR_REQUIRE_MOSQUITTO=1 但找不到 mosquitto:{why}", pytrace=False)
+    pytest.skip(why)
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -100,8 +108,8 @@ class Broker:
 def make_broker(root: Path, robots=("A", "B")) -> Broker:
     exe = find_mosquitto()
     if exe is None:
-        pytest.skip("没有 mosquitto(设 NEXWAR_MOSQUITTO 或 apt install mosquitto),"
-                    "跳过真 broker 测试")
+        no_mosquitto("没有 mosquitto(设 NEXWAR_MOSQUITTO 或 apt install mosquitto),"
+                     "跳过真 broker 测试")
     ca = SiteCA(root / "ca")
     ca.init(SITE)
     crt, key = ca.issue_server(["localhost", "127.0.0.1"])
@@ -160,6 +168,8 @@ def 真钟差(dispatcher) -> None:
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "new_site_unset: 新站点从「还未布防」起(用户 11-27),不换成老约定")
+    config.addinivalue_line(
+        "markers", "real_disk: 起飞前存储检查量宿主机真实磁盘(不换成测试替身)")
 
 
 @pytest.fixture(autouse=True)
@@ -276,3 +286,45 @@ def _测试隔离_故障锁存文件(monkeypatch):
     源码默认值由守卫测试核对。"""
     from nexwar_agent import fault_latch
     monkeypatch.setattr(fault_latch, "MISSING_POLICY", "clean")
+
+
+# -------------------------------------------- 起飞前存储检查:测试用的盘(导航研究 12-05)
+# 站点测试把真代理拉起来派任务,起飞前检查会量**宿主机**的盘(``shutil.disk_usage``)。开发机盘用到
+# 90% 时 92 个站点测试一起失败,同一份代码换台机器结果不同
+# (研究 CI-1:注入 50% 全过、注入 95% 全挂)。
+# 这里换成固定的「盘还空」;测低空间拒绝的用 ``盘用量`` 设比例;
+# 要量真盘的带 ``real_disk`` 标记。
+# 生产代码不变:起飞前检查照旧量真盘。
+
+_DISK_TOTAL = 256 * 2**30
+
+
+def _fake_disk(ratio: float):
+    import collections
+    usage = collections.namedtuple("usage", "total used free")
+    used = int(_DISK_TOTAL * ratio)
+    return lambda path: usage(_DISK_TOTAL, used, _DISK_TOTAL - used)
+
+
+@pytest.fixture(autouse=True)
+def _测试盘(request, monkeypatch):
+    if request.node.get_closest_marker("real_disk") is not None:
+        return
+    try:
+        from nexwar_agent.engine import preflight
+    except ImportError:                                  # 没装代理包的环境:用不着
+        return
+    from types import SimpleNamespace
+    monkeypatch.setattr(preflight, "shutil", SimpleNamespace(disk_usage=_fake_disk(0.5)))
+
+
+@pytest.fixture
+def 盘用量(monkeypatch):
+    """``盘用量(0.95)``:起飞前检查看到的盘用了这么多(测低空间拒绝)。"""
+    from types import SimpleNamespace
+
+    from nexwar_agent.engine import preflight
+
+    def set_ratio(ratio: float) -> None:
+        monkeypatch.setattr(preflight, "shutil", SimpleNamespace(disk_usage=_fake_disk(ratio)))
+    return set_ratio
