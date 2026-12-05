@@ -311,11 +311,12 @@ class HalNavBackend(NavBackend):
         raise NavRequestError("return_home", "直线桥不认返航,引擎沿来路回(W00c6b)")
 
     async def set_urgent(self, on: bool) -> None:
-        """两种走法(用户 11-09):紧急任务(``on``)不限巡逻速度、出发前不做路线检查,走最快的路;
-        普通任务最快 :data:`PATROL_MAX_MPS`、照查路线。每趟任务起跑时设,不带到下一趟。"""
+        """两种走法(用户 11-09):紧急任务(``on``)不限巡逻速度;普通任务最快 :data:`PATROL_MAX_MPS`。
+        SF6(开发阶段 4):紧急 ≠ 免检 —— 出发前路线检查、守卫、运动许可跟普通任务同一道。
+        每趟任务起跑时设,不带到下一趟。"""
         on = bool(on)
         if on != self.urgent:
-            log.info("走法:%s", "紧急(不限巡逻速度、不做路线检查)" if on
+            log.info("走法:%s", "紧急(不限巡逻速度,照查路线)" if on
                      else f"普通巡逻(最快 {self._patrol_max()} m/s、出发前查路线)")
         self.urgent = on
 

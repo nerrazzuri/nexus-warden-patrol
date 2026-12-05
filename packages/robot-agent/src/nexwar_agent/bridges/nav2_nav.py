@@ -151,6 +151,17 @@ TURN_ONLY_M = 0.2
 NAV2_SETTLE_S = 10.0
 #: 导航 V1 第 2 节:出发前等转接节点回路线最多多久(秒;Smac 规划一般 < 1 s);等不到就不查了。
 PLAN_WAIT_S = 3.0
+#: SF10(开发阶段 4):Nav2 规划器自己最多搜 5 s;:data:`PLAN_WAIT_S` 没等到的,同一个请求再等这么久
+#: (合计 6 s)。再不回就按「超时」**拒绝出发**(不再按「没查成」放行),不是只把超时拉长。
+PLAN_LATE_S = 3.0
+#: SF10/SF6(开发阶段 4):路线没查成的几种原因 → 拒绝时报的失败码。全都**不派发**(未验证的路线不交给
+#: Nav2 执行),都不是最终失败(``final=False``:规划器忙、代价图在变,可以等一会儿再派 / 重规划)。
+UNVERIFIED_CODES = {
+    "route_check_timeout": "nav_unavailable",     # 规划器没在时限里回
+    "no_route": "goal_unreachable",               # 规划器说没路
+    "route_check_unavailable": "nav_unavailable", # 转接节点不支持规划请求 / 没有地图
+    "route_check_error": "nav_unavailable",       # 查的时候出错
+}
 PLAN_POLL_S = 0.02
 #: 等规划、查路线、找绕路的时候,后台每这么久送一拍时钟、里程(真机 11-20:重新查路线卡在一拍里 2 s 多,
 #: 转接节点判「代理未在送时钟」= Nav2 未就绪,关了退回就直接失败)。
@@ -607,9 +618,9 @@ class Nav2NavBackend(PlannedNavBackend):
         via = route(self.route_net, (here.x, here.y), goal_xy) \
             if self.route_net is not None and here is not None else []
         got = None
-        if here is not None and self.urgent:
-            got = route_check.unchecked("urgent", "紧急任务不做路线检查(用户 11-09:走最快的路)")
-        elif here is not None:
+        if here is not None:
+            # SF6(开发阶段 4):紧急任务也查路线 —— 紧急 ≠ 免检(用户 11-09「走最快的路」只保留不限
+            # 巡逻速度那一半;硬安全门跟普通任务同一道)
             # 导航 V1 第 2 节:出发前查路线几何;拒了不交给 Nav2,原因码给引擎、不重试。
             # 外审 POC I5:有路网时查沿路网(途经点)走的那条,不是跳过
             self._planning = True                          # 等的时候不许再派一个
@@ -626,18 +637,11 @@ class Nav2NavBackend(PlannedNavBackend):
         if backout is not None:
             log.warning("%s:%s —— 先沿来路倒着退出来,转得开了再查路线", op, backout)
         elif got is not None and got.status == "unchecked":
-            # 外审 11-14(用户定):没查成不等于通过。降级规则:运行时守卫健康(障碍数据新鲜)
-            # 才继续,并上报 route_unchecked;守卫不健康就不出发(不是最终失败,可以再派)
-            healthy, why_g = self._guard_healthy()
-            log.warning("%s:路线没查成 code=%s:%s;守卫%s", op, got.code, got.why,
-                        "健康,继续" if healthy else f"不健康({why_g}),不出发")
-            if self.on_event is not None:
-                self.on_event("route_unchecked", {"code": got.code, "reason": got.why[:200],
-                                                  "guard_ok": healthy})
-            if not healthy:
-                raise NavRequestError(
-                    op, f"路线没查成({got.why}),运行时防护也不健康({why_g}),不出发",
-                    code="robot_not_ready")
+            # SF10(开发阶段 4):没查成 = 未验证,**不派发**。原来守卫健康就交给 Nav2 自己规划着走,
+            # 走的那条谁也没查过;规划器说没路也当「没查成」放行了
+            code = self._unverified(got, op)
+            raise NavRequestError(op, f"路线没查成({got.why}),不出发;可以等一会儿再派",
+                                  code=code)
         elif got is not None and not got.ok:
                 log.warning("%s:路线检查不过 code=%s:%s", op,
                             errcodes.tag(errcodes.nav(got.code)) if got.code else "-", got.why)
@@ -797,6 +801,18 @@ class Nav2NavBackend(PlannedNavBackend):
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
 
+    def _unverified(self, got: Any, op: str) -> str:
+        """SF10:路线没查成 → 记一笔、发 ``route_unchecked``(``dispatched: false``),
+        回拒绝用的失败码。
+        超时、没路、不支持、出错分开报(``code``),都不派发。"""
+        code = UNVERIFIED_CODES.get(got.code, "nav_unavailable")
+        log.warning("%s:路线没查成 code=%s:%s —— 未验证的路线不派发(%s)", op, got.code, got.why,
+                    code)
+        if self.on_event is not None:
+            self.on_event("route_unchecked", {"code": got.code, "reason": got.why[:200],
+                                              "dispatched": False, "fail_code": code})
+        return code
+
     async def _route_check(self, here: Any, pose: Pose, op: str) -> Any:
         async with self._feeding():
             return await self._route_check_now(here, pose, op)
@@ -804,8 +820,8 @@ class Nav2NavBackend(PlannedNavBackend):
     async def _route_check_now(self, here: Any, pose: Pose, op: str) -> Any:
         """导航 V1 第 2 节 Route Validator V1.0:向转接节点要一条路线(``plan``),沿路线查有效车身离
         地图墙的余量(:mod:`nexwar_agent.route_check`)。查不成(转接节点不支持、不回、规划器忙或说没路、
-        没地图、出错)回 ``status == "unchecked"`` 的结果 —— 不等于通过,:meth:`goto` 按降级规则处理;
-        规划器说没路的照常交给 Nav2,由它报 ``goal_unreachable``。"""
+        没地图、出错)回 ``status == "unchecked"`` 的结果 —— 不等于通过;开发阶段 4(SF10)起
+        :meth:`goto` 一律不派发(:meth:`_unverified`)。"""
         results = getattr(self.link, "plan_results", None)
         if results is None or self._map_dir is None:
             return route_check.unchecked("route_check_unavailable",
@@ -819,10 +835,16 @@ class Nav2NavBackend(PlannedNavBackend):
         deadline = time.monotonic() + PLAN_WAIT_S
         while rid not in results and time.monotonic() < deadline:
             await asyncio.sleep(PLAN_POLL_S)
+        if rid not in results:
+            # SF10:Nav2 规划器自己最多搜 5 s —— 同一个请求再等 PLAN_LATE_S(合计 6 s)
+            log.info("%s:%g 秒没等到规划结果,同一个请求再等 %g 秒", op, PLAN_WAIT_S, PLAN_LATE_S)
+            deadline = time.monotonic() + PLAN_LATE_S
+            while rid not in results and time.monotonic() < deadline:
+                await asyncio.sleep(PLAN_POLL_S)
         m = results.pop(rid, None)
         if m is None:
             return route_check.unchecked("route_check_timeout",
-                                         f"{PLAN_WAIT_S:g} 秒没等到规划结果")
+                                         f"{PLAN_WAIT_S + PLAN_LATE_S:g} 秒没等到规划结果")
         if not m["ok"]:
             return route_check.unchecked("no_route",
                                          f"规划器没给路线({m.get('reason', '')})")
@@ -1824,14 +1846,11 @@ class Nav2NavBackend(PlannedNavBackend):
             self._planning = False
         msg = {k: v for k, v in self._goal_msg.items() if k not in ("path", "controller")}
         if got.status == "unchecked":
-            healthy, why_g = self._guard_healthy()
-            if self.on_event is not None:
-                self.on_event("route_unchecked", {"code": got.code, "reason": got.why[:200],
-                                                  "guard_ok": healthy})
-            if not healthy:
-                await self._fail(f"路线没查成({got.why}),运行时防护也不健康({why_g})"[:200],
-                                 code="robot_not_ready")
-                return
+            # SF10(开发阶段 4):重查没查成也不把没查过的路交给 Nav2
+            code = self._unverified(got, "重查路线")
+            await self._fail(f"重查路线没查成({got.why}),停在这儿;可以等一会儿再派"[:200],
+                             code=code)
+            return
         elif not got.ok:
             if self.on_event is not None:
                 self.on_event("route_rejected", {"code": got.code, "reason": got.why[:200],

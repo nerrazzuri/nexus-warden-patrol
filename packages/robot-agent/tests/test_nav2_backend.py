@@ -152,12 +152,17 @@ async def test_服务端_握手不对就断(短目录):
 
 
 class 假转接:
-    def __init__(self, ready=True):
+    """SF10(开发阶段 4):真转接节点收到 ``plan`` 会回 ``plan_result``;路线没查成现在一律不派发,所以
+    替身默认也回(直线连到目标)。要测「转接节点不支持规划」的用 ``plans=False``。"""
+
+    def __init__(self, ready=True, *, plans=True):
         self.connected, self.ready, self.reason = True, ready, ""
         self.cmd = None
         self.goal_states: deque = deque()
         self.sent: list[dict] = []
         self.now = 0.0
+        if plans:
+            self.plan_results: dict = {}
 
     def _now(self):
         return self.now
@@ -165,6 +170,15 @@ class 假转接:
     def send(self, m):
         # 真链路发之前照契约查(真机 11-17:地图多带 clear、契约没加,每次都发不出去,测试全没拦住)
         nb.check(dict(m))
+        if m["type"] == "plan" and hasattr(self, "plan_results") \
+                and type(self).send is 假转接.send:
+            gx, gy, gyaw = m["goal"]
+            sx, sy, _ = m["start"]
+            n = max(1, int(math.dist((sx, sy), (gx, gy)) / 0.025))
+            self.plan_results[m["req_id"]] = {
+                "type": "plan_result", "req_id": m["req_id"], "ok": True,
+                "poses": [[sx + (gx - sx) * i / n, sy + (gy - sy) * i / n, gyaw]
+                          for i in range(n + 1)]}
         self.sent.append(m)
         if m["type"] == "goal" and getattr(self, "auto_plan", True):
             # 真 Nav2 收下目标就规划出路线(转接节点按目标号报);测 P1 的那条自己管
@@ -176,6 +190,16 @@ class 假转接:
 
     def kinds(self, k):
         return [m for m in self.sent if m["type"] == k]
+
+
+@pytest.fixture
+def 路线几何放行(monkeypatch):
+    """SF10 阶段 4:这几条测的是掉头、进展、路网点数、残影这些,不是路线几何;它们的测试图(目标贴墙、
+    替身的直线规划穿墙)真查几何会被拒。以前靠「替身不规划 → 没查成 → 放行」走通,现在没查成不派发,
+    所以在这几条里显式把几何检查换成「通过」。生产代码里没有这个开关。"""
+    from nexwar_agent import route_check
+    monkeypatch.setattr(route_check, "check_route",
+                        lambda *a, **k: route_check.RouteCheck(True, route_check.CAP_M, None))
 
 
 def _台(tmp_path, link, **kw):
@@ -867,7 +891,7 @@ async def test_W48_有路网_交给Nav2的目标带上路网上的途经点_没�
         "沿路每隔不到 1 m 一个途经点:Nav2 跳过一个(1.5 m 内算经过)下一个还在路上,不切角"
 
 
-async def test_W48复查M1_很长的路网_加密以后途经点也不超过协议上限(tmp_path):
+async def test_W48复查M1_很长的路网_加密以后途经点也不超过协议上限(路线几何放行, tmp_path):
     """外审 W48-M1:按总长算间距、每段各自向上取整,点数可能超 500,报文编不出来。"""
     from nexwar_contract.navbridge import MAX_VIA
     from nexwar_contract.routenet import RouteNet
@@ -1276,7 +1300,7 @@ async def test_W72_一直在往前走_绕远路也不算卡住(tmp_path):
     assert [d for k, d in t.events if k == "nav_blocked"] == []
 
 
-async def test_W72_换了新目标_进展从头算_不拿上一个目标的时刻误报(tmp_path):
+async def test_W72_换了新目标_进展从头算_不拿上一个目标的时刻误报(路线几何放行, tmp_path):
     from nexwar_agent.bridges.nav2_nav import NAV2_NO_PROGRESS_S
     link = 假转接()
     t = _台(tmp_path, link)
@@ -1310,7 +1334,8 @@ def _残影(tmp_path, x, y):
     (tmp_path / "floor.pgm").write_bytes(b"P5\n%d %d\n255\n" % (w, h) + img.tobytes())
 
 
-async def test_现场1105_站在地图残影上_Nav2说起点致命_机身底下临时当空_说清楚再试(tmp_path):
+async def test_现场1105_站在地图残影上_Nav2说起点致命_机身底下临时当空_说清楚再试(
+        路线几何放行, tmp_path):
     """11-05 商场原点、广场窄口:机器人站的那格在静态图上是挡(残影),Nav2「Starting point in lethal
     space」55 次,倒车脱困也被挡;原来报「身边一圈都被判成障碍」。机器人站着的地方一定是空的。"""
     link = 假转接()
@@ -1597,26 +1622,18 @@ async def test_V1_路线检查_走廊太窄_出发前拒绝_报最窄处_不发�
     assert t.nav._status is NavStatus.STANDBY and not t.nav._planning
 
 
-async def test_两种走法_紧急任务不做路线检查_直接交给Nav2_回到普通又查(tmp_path):
-    """用户 11-09:跟可疑人物、报警出动这类紧急任务不走路线检查,走最快的路;普通巡逻照查。"""
+async def test_SF6_紧急任务也查路线_窄走廊照样拒_不交给Nav2(tmp_path):
+    """开发阶段 4(SF6):紧急 ≠ 免检。用户 11-09「走最快的路」只保留不限巡逻速度那一半。"""
     from nexwar_patrol.backends.base import NavRequestError
     link = 会规划的转接()
     t = _台(tmp_path, link, walls=_窄走廊(0.7))
     await t.start(1.5, 4.0)
     link.here = (1.5, 4.0)
     await t.nav.set_urgent(True)
-    await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert not link.kinds("plan") and link.kinds("goal"), "紧急:不查,直接交给 Nav2"
-    link2 = 会规划的转接()
-    (tmp_path / "2").mkdir()
-    t2 = _台(tmp_path / "2", link2, walls=_窄走廊(0.7))
-    await t2.start(1.5, 4.0)
-    link2.here = (1.5, 4.0)
-    await t2.nav.set_urgent(True)
-    await t2.nav.set_urgent(False)
     with pytest.raises(NavRequestError) as e:
-        await t2.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert e.value.code == "route_too_narrow", "回到普通:照查"
+        await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
+    assert e.value.code == "route_too_narrow", e.value
+    assert link.kinds("plan") and not link.kinds("goal"), "紧急也查,查不过不交给 Nav2"
 
 
 def _走廊路网():
@@ -1641,9 +1658,10 @@ async def test_外审POC_I5_有路网的普通任务_照样查路线_查的是�
     assert e.value.code == "route_too_narrow" and e.value.final, e.value
     assert not link.kinds("goal"), "拒了就不交给 Nav2"
     assert t.nav._status is NavStatus.STANDBY and not t.nav._planning
-    await t.nav.set_urgent(True)                           # 紧急:照旧不查
-    await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert link.kinds("goal")[-1].get("via")
+    await t.nav.set_urgent(True)                           # SF6 阶段 4:紧急也查,照样拒
+    with pytest.raises(NavRequestError) as e:
+        await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
+    assert e.value.code == "route_too_narrow" and not link.kinds("goal")
 
 
 async def test_外审POC_I5_有路网_走廊够宽_查过照常带途经点交给Nav2(tmp_path):
@@ -1667,92 +1685,105 @@ async def test_V1_路线检查_走廊够宽_查过再交给Nav2(tmp_path):
     assert p["start"][:2] == pytest.approx([1.5, 4.0], abs=0.05)
 
 
-async def test_V1_路线检查_转接节点不回_等一会儿照常交给Nav2(tmp_path, monkeypatch):
+async def test_SF10_转接节点不回_同一请求再等_还不回就不出发_可以再派(tmp_path, monkeypatch):
+    """开发阶段 4(SF10):没查成 = 未验证,不派发。原来 3 s 没等到就交给 Nav2 自己规划着走。"""
     from nexwar_agent.bridges import nav2_nav
-    monkeypatch.setattr(nav2_nav, "PLAN_WAIT_S", 0.3)
+    from nexwar_patrol.backends.base import NavRequestError
+    monkeypatch.setattr(nav2_nav, "PLAN_WAIT_S", 0.2)
+    monkeypatch.setattr(nav2_nav, "PLAN_LATE_S", 0.2)
     link = 会规划的转接(answer="silent")
-    t = _台(tmp_path, link, walls=_窄走廊(0.85))
+    t = _台(tmp_path, link, walls=_窄走廊(1.4))
     await t.start(1.5, 4.0)
     link.here = (1.5, 4.0)
+    with pytest.raises(NavRequestError) as e:
+        await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
+    assert e.value.code == "nav_unavailable" and not e.value.final, e.value
+    assert len(link.kinds("plan")) == 1, "等的是同一个请求,不是另发一个"
+    assert not link.kinds("goal")
+    [ev] = _没查成(t)
+    assert ev["code"] == "route_check_timeout" and ev["dispatched"] is False, ev
+    assert t.nav._status is NavStatus.STANDBY and not t.nav._planning
+
+
+async def test_SF10_规划结果晚到_在再等的时间里_查过照常交给Nav2(tmp_path, monkeypatch):
+    from nexwar_agent.bridges import nav2_nav
+    monkeypatch.setattr(nav2_nav, "PLAN_WAIT_S", 0.2)
+    monkeypatch.setattr(nav2_nav, "PLAN_LATE_S", 2.0)
+    link = 会规划的转接(answer="silent")
+    t = _台(tmp_path, link, walls=_窄走廊(1.4))
+    await t.start(1.5, 4.0)
+    link.here = (1.5, 4.0)
+
+    async def 晚到():
+        await asyncio.sleep(0.5)
+        [m] = link.kinds("plan")
+        link.answer = None
+        link.send(m)                                  # 规划器晚回:同一个请求号
+    task = asyncio.create_task(晚到())
     await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert link.kinds("goal"), "检查做不成不挡路(Nav2 自己还有守卫、恢复)"
+    await task
+    assert link.kinds("goal") and not _没查成(t)
 
 
-async def test_V1_路线检查_规划器说没路_照常交给Nav2_由它报失败(tmp_path):
+async def test_SF10_规划器说没路_不出发_报目标到不了_不是最终失败(tmp_path):
+    """开发阶段 4(SF10):原来「没路」也算没查成、照常交给 Nav2。"""
+    from nexwar_patrol.backends.base import NavRequestError
     link = 会规划的转接(answer={"ok": False, "poses": [], "reason": "no_path"})
     t = _台(tmp_path, link, walls=_窄走廊(1.4))
     await t.start(1.5, 4.0)
     link.here = (1.5, 4.0)
-    await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert link.kinds("goal")
+    with pytest.raises(NavRequestError) as e:
+        await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
+    assert e.value.code == "goal_unreachable" and not e.value.final, e.value
+    assert not link.kinds("goal")
+    assert _没查成(t)[0]["code"] == "no_route"
 
+
+async def test_SF10_转接节点不支持规划_不出发(tmp_path):
+    from nexwar_patrol.backends.base import NavRequestError
+    link = 假转接(plans=False)
+    t = _台(tmp_path, link, walls=_窄走廊(1.4))
+    await t.start(1.5, 4.0)
+    with pytest.raises(NavRequestError) as e:
+        await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
+    assert e.value.code == "nav_unavailable" and not link.kinds("goal")
+    assert _没查成(t)[0]["code"] == "route_check_unavailable"
 
 
 def _没查成(t):
     return [d for k, d in t.events if k == "route_unchecked"]
 
 
-async def test_外审_路线没查成_守卫健康_上报没查成_照常交给Nav2(tmp_path, monkeypatch):
-    """外审 11-14(用户定):超时、检查不可用 → 标「未完成检查」;只在运行时守卫健康时继续。"""
-    from nexwar_agent.bridges import nav2_nav
-    monkeypatch.setattr(nav2_nav, "PLAN_WAIT_S", 0.3)
-    link = 会规划的转接(answer="silent")
-    t = _台(tmp_path, link, walls=_窄走廊(1.4))
-    await t.start(1.5, 4.0)
-    link.here = (1.5, 4.0)
-    await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert link.kinds("goal")
-    [ev] = _没查成(t)
-    assert ev["code"] == "route_check_timeout" and ev["guard_ok"] is True, ev
-
-
-async def test_外审_路线没查成_守卫不健康_不出发_可以再派(tmp_path, monkeypatch):
+async def test_SF10_路线没查成_守卫健康也不出发(tmp_path, monkeypatch):
+    """外审 11-14 的降级规则(守卫健康就照常交给 Nav2)在开发阶段 4 取消:
+    守卫只管眼前,管不了整条路。"""
     from nexwar_agent.bridges import nav2_nav
     from nexwar_patrol.backends.base import NavRequestError
-    monkeypatch.setattr(nav2_nav, "PLAN_WAIT_S", 0.3)
+    monkeypatch.setattr(nav2_nav, "PLAN_WAIT_S", 0.2)
+    monkeypatch.setattr(nav2_nav, "PLAN_LATE_S", 0.1)
     link = 会规划的转接(answer="silent")
     t = _台(tmp_path, link, walls=_窄走廊(1.4))
     await t.start(1.5, 4.0)
     link.here = (1.5, 4.0)
-    monkeypatch.setattr(t.nav.obstacles, "state", lambda: "lost")
-    with pytest.raises(NavRequestError) as e:
+    assert t.nav._guard_healthy()[0]
+    with pytest.raises(NavRequestError):
         await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert e.value.code == "robot_not_ready" and not e.value.final, e.value
-    assert "没查成" in str(e.value) and "障碍数据" in str(e.value)
     assert not link.kinds("goal")
-    assert _没查成(t)[0]["guard_ok"] is False
-    assert t.nav._status is NavStatus.STANDBY and not t.nav._planning
 
 
-async def test_外审_紧急任务不查路线_也算没查成_要守卫健康(tmp_path, monkeypatch):
+async def test_SF6_紧急任务_路线没查成_同样不出发(tmp_path, monkeypatch):
+    from nexwar_agent.bridges import nav2_nav
     from nexwar_patrol.backends.base import NavRequestError
-    link = 会规划的转接()
-    t = _台(tmp_path, link, walls=_窄走廊(0.7))
+    monkeypatch.setattr(nav2_nav, "PLAN_WAIT_S", 0.2)
+    monkeypatch.setattr(nav2_nav, "PLAN_LATE_S", 0.1)
+    link = 会规划的转接(answer="silent")
+    t = _台(tmp_path, link, walls=_窄走廊(1.4))
     await t.start(1.5, 4.0)
     link.here = (1.5, 4.0)
     await t.nav.set_urgent(True)
-    await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert _没查成(t)[0]["code"] == "urgent"
-    link2 = 会规划的转接()
-    (tmp_path / "2").mkdir()
-    t2 = _台(tmp_path / "2", link2, walls=_窄走廊(0.7))
-    await t2.start(1.5, 4.0)
-    link2.here = (1.5, 4.0)
-    await t2.nav.set_urgent(True)
-    monkeypatch.setattr(t2.nav.obstacles, "state", lambda: "stale")
     with pytest.raises(NavRequestError) as e:
-        await t2.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert e.value.code == "robot_not_ready" and not link2.kinds("goal")
-
-
-async def test_外审_规划器说没路_算没查成_守卫健康时交给Nav2报失败(tmp_path):
-    link = 会规划的转接(answer={"ok": False, "poses": [], "reason": "no_path"})
-    t = _台(tmp_path, link, walls=_窄走廊(1.4))
-    await t.start(1.5, 4.0)
-    link.here = (1.5, 4.0)
-    await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
-    assert link.kinds("goal")
-    assert _没查成(t)[0]["code"] == "no_route"
+        await t.nav.goto(Pose.from_xy_yaw(9.0, 4.0))
+    assert e.value.code == "nav_unavailable" and not link.kinds("goal")
 
 
 # ---------------------------------------- 导航 V1 第 3、4 节:卡住了自己脱困(恢复链)
@@ -2314,7 +2345,7 @@ async def _走着_Nav2改成往回走(t, link, *, ahead_s=6.0):
     return gid, x0
 
 
-async def test_走廊里Nav2路线调头_代理接过来原地掉头_转过来再交回Nav2_不撞(tmp_path):
+async def test_走廊里Nav2路线调头_代理接过来原地掉头_转过来再交回Nav2_不撞(路线几何放行, tmp_path):
     """用户 11-17:2 m 走廊前面被堵,Nav2 改走身后那条 —— 它边倒车边转、被守卫拦、两侧记忆过期,
     最后横在走廊里动不了。路线一调头代理就接过来,趁两侧刚看过原地转过去,再交回 Nav2。"""
     link = 假转接()
@@ -2359,7 +2390,7 @@ async def test_刚出发_下一段就在身后_也接过来原地掉头(tmp_path
     assert not t.crashed
 
 
-async def test_掉头每个目标最多接两回(tmp_path):
+async def test_掉头每个目标最多接两回(路线几何放行, tmp_path):
     from nexwar_agent.bridges import nav2_nav
     link = 假转接()
     t = _台(tmp_path, link, walls=_两米走廊())
@@ -2471,7 +2502,7 @@ async def test_先直走看清的路上经过了目标_接过来只差朝向时�
     assert math.dist((t.r.x, t.r.y), (3.3, 4.0)) < 0.3, (t.r.x, t.r.y)
 
 
-async def test_路线只调头一下又回来_人走过去了_不掉头(tmp_path):
+async def test_路线只调头一下又回来_人走过去了_不掉头(路线几何放行, tmp_path):
     """仿真 11-17 工厂种子 6:离终点不远,工人迎面走来,Nav2 的路线临时改往回绕;马上接过来掉头,
     转完背对着目标又卡住。调头要持续 UTURN_PERSIST_S 才接。"""
     link = 假转接()
@@ -2538,7 +2569,7 @@ async def test_终点朝向改成开进去的方向_按最后一米多的走向_
     assert abs(math.remainder(g["yaw"], 2 * math.pi)) < math.radians(8), math.degrees(g["yaw"])
 
 
-async def test_先直走看清_刚起步就被走过来的人挡住_不算一次_人走了还能挪(tmp_path):
+async def test_先直走看清_刚起步就被走过来的人挡住_不算一次_人走了还能挪(路线几何放行, tmp_path):
     """仿真 11-17 办公室种子 4:走廊尽头要掉头,两次「先直走看清」都在两个行人走到跟前时起步、一步没
     挪就被挡,次数用完;人走了盲带还拦着原地转,再也不挪,卡死。没挪出去的不算一次。"""
     link = 假转接()
