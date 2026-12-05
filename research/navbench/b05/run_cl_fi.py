@@ -13,7 +13,7 @@ Research-only additions (nothing here is production code):
 """
 from __future__ import annotations
 
-import argparse, asyncio, json, os, sys, time
+import argparse, asyncio, json, math, os, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -57,6 +57,7 @@ def main():
                     help="planned = Nexus Warden's own planned navigation (no Nav2); reviewed 12-05: list it separately")
     ap.add_argument("--no-guard", action="store_true",
                     help="research: agent guard always says ok (controller's own behaviour; NOT a safe config)")
+    ap.add_argument("--rec-events", action="store_true", help="R-REC: summarize recovery events per run into extra.rec")
     ap.add_argument("--fault", default="", help="R-B09 fault spec (fi/fi_inject.py), e.g. nav2kill_ctl@3 stall:2@3 crash@3")
     ap.add_argument("--metrics", action="store_true",
                     help="R-METRIC: per-tick raw/sent/executed command log + independent geometric judge "
@@ -193,6 +194,41 @@ def main():
     # so stand_s (sf9 scenarios) and any wrapper were silently skipped for --backend planned. Fixed here.
     nb.BACKENDS["planned"] = lambda sc, d, seed: run(sc, d, seed, backend="planned")
 
+    if a.rec_events:                  # R-REC: recovery actions per run from the agent's own events (observe only)
+        REC = {"rig": None}
+        o_start_rec = toa.台子.start
+
+        async def start_rec(self, *args, **kw):
+            REC["rig"] = self
+            return await o_start_rec(self, *args, **kw)
+        toa.台子.start = start_rec
+        o_backend_rec = nb.BACKENDS[a.backend]
+
+        async def run_rec(sc, d, seed):
+            REC["rig"] = None
+            res = await o_backend_rec(sc, d, seed)
+            rig = REC["rig"]
+            if rig is not None:
+                from collections import Counter
+                ev = rig.events
+                steps = [p for k, p in ev if k == "recovery_step"]
+                acts = [s_.get("action") for s_ in steps]
+                rep = sum(1 for x_, y_ in zip(steps, steps[1:]) if x_.get("action") == y_.get("action")
+                          and math.hypot(x_.get("x", 0) - y_.get("x", 0), x_.get("y", 0) - y_.get("y", 0)) < 0.3)
+                res.extra["rec"] = {
+                    "event_kinds": dict(Counter(k for k, _ in ev)),
+                    "steps": len(steps), "actions": dict(Counter(acts)),
+                    "steps_ok": sum(1 for s_ in steps if s_.get("ok") is True),
+                    "steps_failed": sum(1 for s_ in steps if s_.get("ok") is False),
+                    "repeat_same_action_same_place": rep,
+                    "recovery_took_s": round(sum(float(s_.get("took_s") or 0) for s_ in steps), 1),
+                    "max_level": max((int(s_.get("level") or 0) for s_ in steps), default=0),
+                    "uturns": sum(1 for k, _ in ev if k == "nav_uturn"),
+                    "fallbacks": sum(1 for k, _ in ev if k == "nav_fallback"),
+                    "reasons": [str(s_.get("reason", ""))[:80] for s_ in steps][:12]}
+            return res
+        nb.BACKENDS[a.backend] = run_rec
+
     if a.fault:                       # R-B09: inject at goal-relative sim time; begin when the goal is sent
         sys.path.insert(0, str(HERE.parent / "fi"))
         import fi_inject as FI
@@ -248,6 +284,7 @@ def main():
            "robot": nb.ROBOT, "rows": rows, "results": [asdict(r) for r in results]}
     out["metrics"] = a.metrics
     out["fault"] = a.fault
+    out["rec_events"] = a.rec_events
     Path(a.json).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str))
     if a.metrics:
         import gzip
