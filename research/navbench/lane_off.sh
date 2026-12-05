@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline lane: SF4 final full regression (commit 766aa190), then the rest of the extrinsic sweep.
 cd "$(dirname "$0")/../.."
-G=research/navbench/gate.sh
+G="env GATE_LOAD=100000 research/navbench/gate.sh"   # offline: results do not depend on load; gate on memory only
 R=$PWD/runs/navigation-benchmark/sf4fix-r3
 W=/media/liang/E/navbench-wt/sf4fix
 mkdir -p $R
@@ -9,7 +9,7 @@ echo "SF4 HEAD $(git -C $W rev-parse --short HEAD) status: $(git -C $W status --
 for P in robot-agent contract core site-node; do
   D=packages/$P/tests; [ "$P" = core ] && D=tests
   rm -rf /dev/shm/sf4b/r3-$P
-  ( cd $W && $OLDPWD/$G env -u PYTHONPATH -u AMENT_PREFIX_PATH nice -n 15 .venv/bin/python -m pytest $D -q -p no:cacheprovider \
+  ( cd $W && env GATE_LOAD=100000 $OLDPWD/research/navbench/gate.sh env -u PYTHONPATH -u AMENT_PREFIX_PATH nice -n 15 .venv/bin/python -m pytest $D -q -p no:cacheprovider \
       --basetemp=/dev/shm/sf4b/r3-$P --junitxml=$R/$P-junit.xml ) > $R/$P.log 2>&1
   echo "$P exit $? $(tail -1 $R/$P.log)"
 done
