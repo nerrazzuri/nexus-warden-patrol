@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""定位器到底处理了哪几帧雷达(用户 12-05「数据传输完整性」P0)。
+
+录包里的雷达帧 ↔ Super-LIO 位姿,逐帧对时刻。
+
+为什么:Super-LIO 输出稳定 10 Hz **不能**说明它没丢输入。它每处理一帧雷达发一条位姿,位姿时刻 = 那帧
+雷达的时刻(12-03 B02 实测差 -0.004 s);所以录包里同时有雷达和位姿时,对不上位姿的雷达帧就是定位器
+**没处理**的(或者位姿在路上丢了 —— 位姿很小,少见;两者在录包里分不开,照实写)。
+
+**只读录包**,不上 ROS 网、不订话题(现场不加负载)。只解析消息头(CDR 里 header 的
+时刻),点云不反序列化。
+
+    python3 tools/lio_frame_match.py <录包目录> [--lidar /front_lidar] [--odom /nexwar_loc/lio/odom]
+        [--imu /front_lidar/imu] [--json out.json]
+
+报:雷达 / IMU 的帧数、实际频率、断档、重复、乱序;位姿对上了几帧雷达;**定位器在输出期间漏了哪几帧**
+(只算位姿第一帧到最后一帧之间:之前之后是没在跑 / 在等初值,不算丢)。录包自己没收全(笔记本那头丢)
+时雷达帧本来就少 —— 那是录包链路的数,跟定位器分开报。
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import json
+import statistics as st
+import struct
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+#: 位姿时刻对雷达时刻,差这么多(秒,扣掉中位偏差后)以内算同一帧。雷达 10 Hz,半个周期以内。
+MATCH_TOL_S = 0.03
+#: 相邻两帧隔了超过这么多个周期算断档。
+GAP_PERIODS = 1.5
+#: 连续漏这么多帧以上算「停」(重启、等初值、重定位中):不在跟踪,跟「运行中漏帧」分开数。
+STALL_FRAMES = 10
+
+
+def header_stamp(cdr: bytes) -> float:
+    """CDR 序列化的带 header 消息(PointCloud2 / Imu / Odometry):4 字节封装头后面就是 stamp。"""
+    s, ns = struct.unpack_from("<iI", cdr, 4)
+    return s + ns * 1e-9
+
+
+def series(stamps: Sequence[float]) -> dict:
+    """一条话题按**到达顺序**的时刻:频率、断档、重复、乱序。"""
+    n = len(stamps)
+    if n < 2:
+        return {"n": n}
+    back = sum(b < a for a, b in zip(stamps, stamps[1:], strict=False))
+    dup = n - len(set(stamps))
+    s = sorted(set(stamps))
+    d = [b - a for a, b in zip(s, s[1:], strict=False)]
+    period = st.median(d)
+    gaps = [(a - s[0], b - a) for a, b in zip(s, s[1:], strict=False)
+            if b - a > GAP_PERIODS * period]
+    missing = sum(max(0, round(g / period) - 1) for _, g in gaps)
+    return {"n": n, "span_s": round(s[-1] - s[0], 2), "hz": round((len(s) - 1) / (s[-1] - s[0]), 3),
+            "period_s": round(period, 5), "duplicates": dup, "out_of_order": back,
+            "gaps": len(gaps), "gap_max_s": round(max(d), 3), "missing_by_gaps": missing,
+            "gaps_first": " ".join(f"{t:.1f}s+{g:.2f}" for t, g in gaps[:20])}
+
+
+def match(lidar: Sequence[float], odom: Sequence[float]) -> dict:
+    """每条位姿配最近的雷达帧;扣掉中位偏差后差 ≤ :data:`MATCH_TOL_S` 算对上。
+
+    只看位姿首尾之间的雷达帧。"""
+    ls = sorted(set(lidar))
+    os_ = sorted(set(odom))
+    if not ls or not os_:
+        return {"lidar": len(ls), "odom": len(os_), "note": "没有雷达或没有位姿,对不了"}
+
+    def nearest(o: float) -> float:
+        i = bisect.bisect_left(ls, o)
+        c = [ls[j] for j in (i - 1, i) if 0 <= j < len(ls)]
+        return min(c, key=lambda x: abs(o - x))
+    off = st.median(o - nearest(o) for o in os_)
+    hit: set[float] = set()
+    odom_unmatched = 0
+    for o in os_:
+        x = nearest(o - off)
+        if abs(o - off - x) <= MATCH_TOL_S:
+            hit.add(x)
+        else:
+            odom_unmatched += 1
+    lo, hi = os_[0] - off - MATCH_TOL_S, os_[-1] - off + MATCH_TOL_S
+    inside = [x for x in ls if lo <= x <= hi]
+    miss = [x for x in inside if x not in hit]
+    # 连续漏的段:(起点相对位姿首帧秒, 漏了几帧)
+    runs: list[list[float]] = []
+    for x in miss:
+        if runs and x - runs[-1][1] < 0.15:
+            runs[-1][1] = x
+            runs[-1][2] += 1
+        else:
+            runs.append([x, x, 1])
+    stalls = [r for r in runs if r[2] >= STALL_FRAMES]
+    short = [r for r in runs if r[2] < STALL_FRAMES]
+    stall_frames = int(sum(r[2] for r in stalls))
+    running = len(inside) - stall_frames
+    run_skip = int(sum(r[2] for r in short))
+    return {"offset_s": round(off, 4), "lidar_in_window": len(inside), "processed": len(hit),
+            "skipped": len(miss),
+            "processed_pct": round(100.0 * len(hit) / len(inside), 2) if inside else None,
+            "odom_unmatched": odom_unmatched, "skip_runs": len(runs),
+            # 停(连续 ≥ STALL_FRAMES 帧):不在跟踪;运行中漏帧(短的):在跟踪却没处理这一帧
+            "stalls": len(stalls), "stall_frames": stall_frames,
+            "stalls_list": " ".join(f"{a - lo:.1f}s+{(b - a) + 0.1:.1f}s" for a, b, _ in stalls),
+            "running_frames": running, "running_skipped": run_skip,
+            "running_skip_runs": len(short),
+            "running_processed_pct": round(100.0 * (running - run_skip) / running, 3)
+            if running > 0 else None,
+            "skip_runs_first": " ".join(f"{a - lo:.1f}s×{int(k)}" for a, _, k in runs[:30]),
+            "window_s": round(hi - lo, 1)}
+
+
+def read(bag: Path, topics: Sequence[str]) -> dict[str, list[float]]:
+    """``.db3`` 直接用 sqlite 读(不要 ROS 环境,现场笔记本少一处出错);mcap 走 rosbag2_py。"""
+    dbs = sorted(bag.glob("*.db3"))
+    if dbs:
+        import sqlite3
+        out: dict[str, list[float]] = {}
+        for db in dbs:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            ids = {n: i for i, n in con.execute("SELECT id, name FROM topics")}
+            for t in topics:
+                if t in ids:
+                    out.setdefault(t, []).extend(
+                        header_stamp(d) for (d,) in con.execute(
+                            "SELECT data FROM messages WHERE topic_id=? ORDER BY timestamp",
+                            (ids[t],)))
+            con.close()
+        return out
+    import rosbag2_py
+    storage = "mcap" if any(bag.glob("*.mcap")) else "sqlite3"
+    rd = rosbag2_py.SequentialReader()
+    rd.open(rosbag2_py.StorageOptions(uri=str(bag), storage_id=storage),
+            rosbag2_py.ConverterOptions("", ""))
+    have = {m.name for m in rd.get_all_topics_and_types()}
+    want = [t for t in topics if t in have]
+    rd.set_filter(rosbag2_py.StorageFilter(topics=want))
+    out: dict[str, list[float]] = {t: [] for t in want}
+    while rd.has_next():
+        t, data, _ = rd.read_next()
+        out[t].append(header_stamp(data))
+    return out
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("bag", type=Path)
+    ap.add_argument("--lidar", default="/front_lidar")
+    ap.add_argument("--odom", default="/nexwar_loc/lio/odom")
+    ap.add_argument("--imu", default="/front_lidar/imu")
+    ap.add_argument("--json", type=Path, default=None)
+    a = ap.parse_args(argv)
+    got = read(a.bag, [a.lidar, a.odom, a.imu])
+    rep: dict = {"bag": str(a.bag)}
+    for name, t in (("lidar", a.lidar), ("imu", a.imu), ("odom", a.odom)):
+        rep[name] = series(got[t]) if t in got else {"n": "UNKNOWN(录包里没有 " + t + ")"}
+    if a.lidar in got and a.odom in got:
+        rep["match"] = match(got[a.lidar], got[a.odom])
+    else:
+        rep["match"] = {"note": "UNKNOWN:录包里缺雷达或位姿,分不清定位器处理了几帧"}
+    print(json.dumps(rep, ensure_ascii=False, indent=1))
+    if a.json:
+        a.json.write_text(json.dumps(rep, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

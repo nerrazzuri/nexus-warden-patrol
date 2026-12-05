@@ -21,31 +21,31 @@ echo "##### Orin 磁盘只读盘点 $(date -Is) 笔记本=$(hostname) 目标=$OR
 sec() { echo; echo "===== $* ====="; }
 # du 读不到的(没权限)照记,不 sudo
 d() { du -sxB1M "$@" 2>/dev/null; }
-sec 总览; df -h --output=target,size,used,avail,pcent / /opt /var /home /tmp 2>/dev/null | sort -u
-sec 根下一级(MB); d /* | sort -n | tail -15
-sec /opt/nexwar(版本槽:current 和上一版禁止)
+sec "总览"; df -h --output=target,size,used,avail,pcent / /opt /var /home /tmp 2>/dev/null | sort -u
+sec "根下一级(MB)"; d /* | sort -n | tail -15
+sec "/opt/nexwar(版本槽:current 和上一版禁止)"
   echo "current -> $(readlink -f /opt/nexwar/current 2>/dev/null)"
   echo "previous -> $(readlink -f /opt/nexwar/previous 2>/dev/null)"
   for x in /opt/nexwar/releases/* /opt/nexwar/superlio/*; do [ -e "$x" ] && echo "$(d "$x" | cut -f1)	$x"; done
-sec /var/lib/nexwar(数据根:地图、数据库、证书禁止;录包看有没有备份)
+sec "/var/lib/nexwar(数据根:地图、数据库、证书禁止，录包看有没有备份)"
   d /var/lib/nexwar/* /var/lib/nexwar/agent/* 2>/dev/null | sort -n | tail -25
-sec 录包(找所有 rosbag2 目录:metadata.yaml 所在目录)
+sec "录包(找所有 rosbag2 目录:metadata.yaml 所在目录)"
   find / -xdev -name metadata.yaml -path "*" 2>/dev/null | while read -r m; do
     b=$(dirname "$m"); echo "$(d "$b" | cut -f1)	$(stat -c %y "$b" | cut -c1-16)	$b"; done | sort -n | tail -40
-sec 家目录(MB)
+sec "家目录(MB)"
   for h in /home/*; do d "$h"/* "$h"/.[!.]* 2>/dev/null; done | sort -n | tail -30
-sec 可再生缓存(候选)
+sec "可再生缓存(候选)"
   d /home/*/.cache /root/.cache /var/cache/apt /var/cache/* /home/*/.ros/log /root/.ros/log \
     /home/*/.colcon /tmp /var/tmp 2>/dev/null | sort -n | tail -20
-sec 系统日志
+sec "系统日志"
   journalctl --disk-usage 2>/dev/null; d /var/log/* | sort -n | tail -8
-sec 核心转储、旧内核、snap
+sec "核心转储、旧内核、snap"
   d /var/crash /var/lib/systemd/coredump /var/lib/snapd 2>/dev/null
   ls /boot 2>/dev/null | grep -E "^(vmlinuz|Image|initrd)" | head
-sec 大文件(>500 MB,任意位置)
+sec "大文件(>500 MB,任意位置)"
   find / -xdev -type f -size +500M -printf "%s\t%TY-%Tm-%Td\t%p\n" 2>/dev/null \
     | awk -F'\t' '{printf "%d\t%s\t%s\n", $1/1048576, $2, $3}' | sort -n | tail -30
-sec 机器人本地 sha256 清单(核备份用;只算 >500 MB 的录包文件太慢,不算,只列)
+sec "机器人本地 sha256 清单(核备份用，只算 >500 MB 的录包文件太慢,不算,只列)"
   echo "(按需在笔记本上对单个候选算:ssh … sha256sum <文件>)"
 REMOTE
 
