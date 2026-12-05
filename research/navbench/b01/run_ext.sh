@@ -10,6 +10,7 @@ OUT=runs/navigation-benchmark/b01-ext
 F1105=/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/maps-build/plaza-c40221-v2/frames.json
 BAG=/media/liang/E/archive/D1_Max/field-c40221/bags-1105/avoid-patrol1-cut-145530-150230/lidar
 run() {  # name roll,pitch,yaw,dx,dy,dz
+  [ -s $OUT/$1/seg.json ] && { echo "skip $1 (done)"; return; }
   research/.venv/bin/python research/navbench/ledger.py run --exp E-B01-EXT-01-$1 --cap B01 --layer L1-replay \
     --out $OUT/$1 --input "{\"bag\":\"$BAG\",\"frames\":\"$F1105\"}" --config "perturb $2 (deg,deg,deg,m,m,m); stride 20, max 150; methods prod,elev" \
     --notes "Extrinsic sensitivity, paired vs perturb 0. Constructed truth (ray-consistent insertion with the reference mount)." -- \
