@@ -148,7 +148,31 @@ async def test_外审r4_5_任意一台的方案_挑中了就按它的待命点�
     assert t.duty.forecast()["entries"][0]["lap_s"] >= actual
 
 
-async def test_外审r4_6_重连后第一次拿控制权失败_接着再拿(站, monkeypatch):
+async def test_用户1205_重连后第一次拿控制权失败_默认不再自己拿_等人确认(站, monkeypatch):
+    """用户 12-05(提交 1d9e2ca4):控制权状态说不清时不自动反复拿 —— 重连后试一次,没成就等人工确认
+    接管(或厂家明确释放)。不抢厂家 App,也不接着跑断线前的任务。"""
+    t = 站
+    r = t.dog
+    await t.run(12)
+    calls = []
+    real = r.acquire_control
+
+    async def 偶尔失败():
+        calls.append(t.clock())
+        if len(calls) == 1:
+            raise RuntimeError("一次性的 hold 回执失败")
+        await real()
+    monkeypatch.setattr(r, "acquire_control", 偶尔失败)
+    await r.close()
+    await t.run(220)
+    h = await r.health()
+    assert len(calls) == 1 and not h.control, "默认:重连后只试一次,没成不再自己拿"
+
+
+async def test_外审r4_6_台架定时再拿模式_重连后第一次拿控制权失败_接着再拿(站, monkeypatch):
+    """``NEXWAR_CTRL_RETAKE=periodic``(台架 / 仿真)才定时再拿;外审 r4-6 的原行为在这个模式下测。"""
+    from nexwar_agent import runtime as RT
+    monkeypatch.setattr(RT, "AUTO_RETAKE", True)
     t = 站
     r = t.dog
     await t.run(12)

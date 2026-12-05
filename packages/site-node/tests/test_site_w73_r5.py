@@ -216,7 +216,30 @@ async def test_guard_and_swap_stop_do_not_restart_endlessly(站):
     assert any(a['kind']=='swap_needed' for a in d.alerts.open)
 
 
+async def test_用户1205_人工接管不重拿_断线重连只试一次_急停保持(站,monkeypatch):
+    """用户 12-05(提交 1d9e2ca4)的默认:人工接管(没有 TCP 断线)不进入重拿;断线重连后只试一次,
+    被拒(厂家 App 是 master)就等人工确认,急停保持、不拿控制权。"""
+    t=站
+    await t.run(12)
+    calls=[]
+    async def denied():
+        calls.append(t.clock())
+        raise RuntimeError('Controlled denial of service (another master exists)')
+    monkeypatch.setattr(t.dog,'acquire_control',denied)
+    await t.dog.release_control()
+    await t.run(100)
+    assert not calls, '没有 TCP 断线的人工接管不进入重拿流程'
+    await t.dog.close()
+    await t.dog.emergency_stop(True)
+    await t.run(600)
+    h=await t.dog.health()
+    assert len(calls)==1 and h.estop and not h.control, calls
+
+
 async def test_reclaim_is_bounded_and_plain_manual_loss_not_reclaimed(站,monkeypatch):
+    """台架定时再拿模式(``NEXWAR_CTRL_RETAKE=periodic``)下重拿有上限;默认模式见上一条。"""
+    from nexwar_agent import runtime as RT
+    monkeypatch.setattr(RT, "AUTO_RETAKE", True)
     t=站
     await t.run(12)
     calls=[]
