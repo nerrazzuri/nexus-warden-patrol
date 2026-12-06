@@ -101,6 +101,9 @@ def main():
                     help="planned = Nexus Warden's own planned navigation (no Nav2); reviewed 12-05: list it separately")
     ap.add_argument("--no-guard", action="store_true",
                     help="research: agent guard always says ok (controller's own behaviour; NOT a safe config)")
+    ap.add_argument("--pace", type=float, default=0.0,
+                    help="research (stage 6 R65): cap the bench at PACE x real time (sim 0.1 s tick takes >= 0.1/PACE s "
+                         "wall). 0 = off (default, unchanged behaviour). Recorded in output research.pace")
     ap.add_argument("--metrics", action="store_true",
                     help="R-METRIC: per-tick raw/sent/executed command log + independent geometric judge "
                          "(observe only; metrics.py); ticks saved next to --json as .ticks.json.gz")
@@ -168,6 +171,12 @@ def main():
         assert k in code
         patches[k] = "            _mover_update(t, movers, now, tick)\n"
         code += MOVER_FN
+    if a.pace > 0:      # stage-6 R65: same sim/wall ratio for every arm (R56 arms ran at 0.77 vs 1.79 x real time)
+        k = "            await t.一拍(tick)\n"
+        assert code.count(k) == 1
+        patches[k] = (k + "            if k == 0:\n                _PACE_W0 = time.monotonic()\n"
+                      f"            _pw = _PACE_W0 + (k + 1) * tick / {a.pace!r} - time.monotonic()\n"
+                      "            if _pw > 0:\n                await asyncio.sleep(_pw)\n")
     for k, v in patches.items():
         code = code.replace(k, v)
     nb = types.ModuleType("navbench")
@@ -305,7 +314,7 @@ def main():
            "params": a.params or "deploy/nav2/params.yaml", "overlay": a.overlay, "no_guard": a.no_guard, "overrides": overrides, "launch": a.launch or "deploy/nav2/nexwar_nav2.launch.py",
            "robot": nb.ROBOT, "rows": rows, "results": [asdict(r) for r in results]}
     out["metrics"] = a.metrics
-    out["research"] = {"policy": a.policy, "yield_ttc": a.yield_ttc, "movers2": a.movers2,
+    out["research"] = {"policy": a.policy, "yield_ttc": a.yield_ttc, "movers2": a.movers2, "pace": a.pace,
                        "yield_verdicts": len(yield_log),
                        "sf_stats": dict(sys.modules["sf_policies"].STATS) if "sf_policies" in sys.modules else None}
     Path(a.json).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str))
