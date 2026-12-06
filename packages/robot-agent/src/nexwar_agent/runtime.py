@@ -431,6 +431,9 @@ class AgentRuntime:
         self.verifier = (prior_verifier if prior_verifier is not None
                          else prior_verify.PRODUCTION(self))
         self._verify_job: asyncio.Task | None = None
+        #: D54 三维影子(隔离原型;默认关):只旁听生产核对、写记录,不回写任何东西
+        from nexwar_agent import shadow3d as _sh3
+        self.shadow3d = _sh3.from_env(Path(store_dir) / "runs")
         self._verify_next = -math.inf
         #: 工单 10:人给的位置跟定位器稳住的地方对不上时,点云核对的后台活、下一次能核的时刻。
         self._conflict_job: asyncio.Task | None = None
@@ -1952,10 +1955,42 @@ class AgentRuntime:
             return
         if v.ok and a.confirm_verified(gen, pose, v.why):
             self.loc_stats.check("verify", "ok", self._mono() - t0)
+            self._shadow_offer(a, gen, pose, v, True, self._mono() - t0)
             return
         self.loc_stats.check("verify", "stale" if v.ok else "rejected", self._mono() - t0)
         a.verify_failed(gen, v.why if not v.ok else "核的时候定位器已经离开那里:再核")
         self._verify_next = self._mono() + VERIFY_RETRY_S
+        self._shadow_offer(a, gen, pose, v, False, self._mono() - t0)
+
+    def _shadow_offer(self, a: Any, gen: int, pose: Any, v: Any, committed: bool,
+                      dt: float) -> None:
+        """D54:生产判定**之后**把这一次的冻结快照交给影子(值的拷贝,影子拿不到任何对象)。"""
+        sh = getattr(self, "shadow3d", None)
+        if sh is None:
+            return
+        try:
+            from nexwar_agent.shadow3d import ShadowQuery
+            mr = getattr(a, "map_ref", None)
+            icp = getattr(a, "_icp", None)
+            sess = getattr(a, "session", None)
+            seq = getattr(a, "_src_last", None)
+            q = ShadowQuery(
+                qid=f"{self.boot_id}-{gen}-{self._now()}", wall_ms=int(self._now()),
+                mono_s=float(self._mono()), map_ref=tuple(mr) if mr is not None else None,
+                map_dir=str(getattr(a, "_dir", "") or ""),
+                loc_session=sess if isinstance(sess, int) else None,
+                src_epoch=getattr(a, "_src_epoch", None),
+                src_seq=seq if isinstance(seq, int) and seq > 0 else None,
+                candidate=(float(pose[0]), float(pose[1]), float(pose[2])),
+                candidate_gen=int(gen), prod_verify_ok=bool(v.ok), prod_verify_why=str(v.why),
+                prod_ambiguous=bool(getattr(v, "ambiguous", False)),
+                prod_detail_json=json.dumps(getattr(v, "detail", {}), ensure_ascii=False,
+                                            default=str)[:20000],
+                prod_committed=bool(committed), prod_verify_s=round(float(dt), 4),
+                icp_quality=float(icp) if isinstance(icp, (int, float)) else None)
+            sh.offer(q)
+        except Exception:                                 # 影子不许带坏生产
+            log.exception("影子快照出错(不影响生产)")
 
     def _mlock(self) -> asyncio.Lock:
         if self._motion_lock is None:
@@ -3929,6 +3964,11 @@ class AgentRuntime:
             self._find_job.cancel()
         if self._verify_job is not None and not self._verify_job.done():
             self._verify_job.cancel()
+        if getattr(self, "shadow3d", None) is not None:
+            try:
+                await self.shadow3d.close()
+            except Exception:
+                log.exception("关影子出错")
 
         async def _step(what: str, fn) -> None:
             try:
