@@ -25,6 +25,7 @@ import os
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from nexwar_agent import cmd_trace as _CT
 from nexwar_agent.localization import OdomAnchor
 from nexwar_agent.motion_permit import REJECT_CODES
 from nexwar_contract.hal import RobotHAL, VelocityCommand
@@ -473,6 +474,7 @@ class HalNavBackend(NavBackend):
 
     async def _send(self, vx: float, wz: float, dt_s: float) -> None:
         self._seq += 1
+        _CT.note("producer", backend=type(self).__name__, nav_seq=self._seq, vx=vx, wz=wz)
         # Phase 3:带上算这一拍位姿用的定位会话号(``_drive`` 同一拍从锚上取的);仲裁器对不上就零速
         got = await self._hal.set_velocity(VelocityCommand(
             seq=self._seq, ttl_ms=max(300, int(dt_s * 3000)), frame="base", vx=vx, vy=0.0, wz=wz,

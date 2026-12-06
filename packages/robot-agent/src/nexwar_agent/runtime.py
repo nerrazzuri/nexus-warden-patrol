@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from nexwar_agent import blackbox
+from nexwar_agent import cmd_trace as _CT
 from nexwar_agent import fault_latch as _FL
 from nexwar_agent.assembly import EngineParts, build_engine
 from nexwar_agent.bridge_localizer import BridgeLocalizer
@@ -303,6 +304,8 @@ class AgentRuntime:
         self._motion_lock: asyncio.Lock | None = None
         #: §7.5:任务进行中定位会话作废过,下一次提交算「恢复」(先保持 T_RESUME_HOLD 再签许可)
         self._recovering = False
+        #: D67 逐条运动指令追踪:默认关(``NEXWAR_CMDTRACE=1`` 才开);不阻塞、不抛,只记本机
+        self._cmdtrace: _CT.CmdTrace | None = _CT.from_env()
         self._guard_velocity(hal)
         self.boot_id = boot_id or f"boot-{uuid.uuid4().hex[:10]}"
         self._now = now_ms
@@ -1436,12 +1439,42 @@ class AgentRuntime:
           ``step``,不许把刚做完的停车盖掉;
         - 全狗限速(W29)有效:平移速度按比例压到上限以内(遥控、保持距离以前只有导航守)。"""
         inner = hal.set_velocity
+        inner_stop = hal.stop
+        st = _CT.CmdTrace.stage
 
         async def guarded(cmd: VelocityCommand) -> VelocityResult:
+            tr = getattr(self, "_cmdtrace", None)
+            r = None
+            if tr is not None:
+                try:
+                    r = tr.begin(cmd, self._trace_ctx())
+                except Exception:                       # noqa: BLE001 — 追踪不许挡控制
+                    r = None
             async with self._mlock():
-                return await gate(cmd)
+                out = await gate(cmd, r)
+            if tr is not None and r is not None:
+                tr.end(r, *out[1:])
+            return out[0]
 
-        async def gate(cmd: VelocityCommand) -> VelocityResult:
+        async def traced_stop() -> None:
+            tr = getattr(self, "_cmdtrace", None)
+            if tr is None:
+                await inner_stop()
+                return
+            try:
+                await inner_stop()
+            except Exception as exc:
+                try:
+                    tr.stop("hal.stop", self._trace_ctx(), ok=False, err=str(exc))
+                except Exception:                       # noqa: BLE001
+                    pass
+                raise
+            try:
+                tr.stop("hal.stop", self._trace_ctx(), ok=True)
+            except Exception:                           # noqa: BLE001
+                pass
+
+        async def gate(cmd: VelocityCommand, r: Any) -> tuple[VelocityResult, Any, Any]:
             why = self._force_gate()
             if why:
                 if cmd.vx or cmd.vy or cmd.wz:
@@ -1449,8 +1482,10 @@ class AgentRuntime:
                         await hal.stop()
                     except Exception:
                         log.exception("受力锁着时停车失败")
-                return VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
-                                      rejected=True, reason=why.split(":", 1)[0] or "force")
+                st(r, "force", "reject", why)
+                res = VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
+                                     rejected=True, reason=why.split(":", 1)[0] or "force")
+                return res, None, res
             code, why = self.arbiter.check(cmd, self.loaded_map)
             if code:
                 self.arbiter.rejected += 1
@@ -1459,8 +1494,11 @@ class AgentRuntime:
                         await hal.stop()
                     except Exception:
                         log.exception("仲裁拒了速度命令后停车失败")
-                return VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
-                                      rejected=True, reason=f"{code}: {why}")
+                st(r, "arbiter", "reject", f"{code}: {why}")
+                res = VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
+                                     rejected=True, reason=f"{code}: {why}")
+                return res, None, res
+            st(r, "arbiter", "pass")
             cap = self._cap_now()
             if getattr(cmd, "origin", "nav") == "teleop" and (cmd.vx or cmd.vy or cmd.wz):
                 tg = self._teleop_fault_gate()
@@ -1470,19 +1508,40 @@ class AgentRuntime:
                         await hal.stop()
                     except Exception:
                         log.exception("致命故障在时拒了遥控、停车失败")
-                    return VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
-                                          rejected=True, reason=f"teleop_fatal: {tg[1]}")
+                    st(r, "teleop_fault", "reject", tg[1])
+                    res = VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
+                                         rejected=True, reason=f"teleop_fatal: {tg[1]}")
+                    return res, None, res
                 if tg[0] == "cap":
                     cap = min(cap, TELEOP_UNKNOWN_MPS)
                     if abs(cmd.wz) > TELEOP_UNKNOWN_RADPS:
                         cmd = dataclasses.replace(
                             cmd, wz=math.copysign(TELEOP_UNKNOWN_RADPS, cmd.wz))
+                    st(r, "teleop_fault", "cap", tg[1])
             v = math.hypot(cmd.vx, cmd.vy)
             if v > cap:
                 k = cap / v
                 cmd = dataclasses.replace(cmd, vx=cmd.vx * k, vy=cmd.vy * k)
-            return await inner(cmd)
+                st(r, "speed_cap", "clamp", f"上限 {cap:.2f} m/s")
+            res = await inner(cmd)
+            return res, cmd, res
         hal.set_velocity = guarded  # type: ignore[method-assign]
+        if self._cmdtrace is not None:                  # 关着时 HAL 原样不动
+            hal.stop = traced_stop  # type: ignore[method-assign]
+
+    def _trace_ctx(self) -> dict[str, Any]:
+        """D67:这一刻的上游身份(任务、导航目标、许可代次、停车世代)。读不到就 None,不许抛。"""
+        cur = getattr(getattr(self, "processor", None), "current", None)
+        nav = getattr(getattr(self, "parts", None), "nav", None)
+        arb = getattr(self, "arbiter", None)
+        p = getattr(arb, "_permit", None)
+        return {"task_id": getattr(cur, "task_id", None), "task_kind": getattr(cur, "kind", None),
+                "nav_goal": getattr(nav, "_nav2_goal", None),
+                "loc_session": getattr(arb, "session", None),
+                "permit": None if p is None else [getattr(p, "kind", None),
+                                                  getattr(p, "session", None),
+                                                  getattr(p, "seq", None)],
+                "stop_gen": getattr(arb, "stop_gen", None)}
 
     # ------------------------------------------------------------ Phase 3:运动许可、撤销、提交事务
 
@@ -3589,6 +3648,11 @@ class AgentRuntime:
                 self._blackbox.box.close()      # 最多等 1 s,写线程是守护线程
             except Exception:                    # 收尾每一步单独兜
                 log.exception("关黑匣子出错")
+        if self._cmdtrace is not None:
+            try:
+                self._cmdtrace.close()
+            except Exception:                    # 收尾每一步单独兜
+                log.exception("关指令追踪出错")
         if self._devices_task is not None and not self._devices_task.done():
             self._devices_task.cancel()
         if self._scan_job is not None and not self._scan_job.done():
@@ -4121,6 +4185,12 @@ class AgentRuntime:
         await self._maybe_telemetry()
         if self._blackbox is not None:
             self._blackbox.tick(self)            # 自己吞异常、不阻塞
+        if self._cmdtrace is not None:
+            try:
+                o = await self.hal.odometry()
+                self._cmdtrace.feedback(o.vx, o.wz, o.stamp_ms)
+            except Exception:                     # noqa: BLE001 — 追踪不许带走这一拍
+                pass
 
     async def _watch_link(self) -> None:
         """跟运控断了(旁路进程重启、连接被关):过 :data:`HAL_RETRY_S` 在后台重连、核对控制权,

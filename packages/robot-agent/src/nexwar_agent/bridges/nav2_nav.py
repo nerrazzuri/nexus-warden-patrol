@@ -35,6 +35,7 @@ from typing import Any
 
 import numpy as np
 
+from nexwar_agent import cmd_trace as _CT
 from nexwar_agent import obstacles as obstacles_mod
 from nexwar_agent import route_check
 from nexwar_agent.bridges.hal_nav import HalNavBackend
@@ -1252,6 +1253,8 @@ class Nav2NavBackend(PlannedNavBackend):
                 and (len(c) <= 7 or c[7] <= self._loc_switch)):
             c = None                       # P3-I4:定位会话切换之前收到的(旧坐标上算的)
         if c is None or now - c[0] > CMD_FRESH_S:
+            _CT.note("controller", state="none_or_stale",
+                     age_s=None if c is None else now - c[0])
             await self._send(0.0, 0.0, dt_s)
             self._watch_stall(self._secs())
             return
@@ -1285,6 +1288,8 @@ class Nav2NavBackend(PlannedNavBackend):
                 await self._send(0.0, 0.0, dt_s)
                 return
         _, _, vx, _vy, wz = c[:5]
+        _CT.note("controller", state="ok", goal=c[5] if len(c) > 5 else None, src=src,
+                 rx_age_s=now - c[0], vx=vx, wz=wz)
         self._osc_note(wz)
         sign = 1 if vx >= 0 else -1
         if abs(vx) > 1e-6 and sign != moving:
@@ -1302,6 +1307,7 @@ class Nav2NavBackend(PlannedNavBackend):
                  "区域": self._zone_cap_to(here, sign), "限速区": self._slow}
         cap = min(parts.values())
         self._log_cap(cap, parts)
+        _CT.note("caps", cap=cap, parts=parts)
         # 工单 11-02-9:压前进、压转向都按同一个比例,走的还是 Nav2 算的那条弯(只压前进弯就变急,
         # 11-02 回程急拐向方块角、守卫一直拦)
         vx, wz = self._fit(vx, wz, cap)
@@ -1322,6 +1328,8 @@ class Nav2NavBackend(PlannedNavBackend):
             # 开始挪了就挪完:中间几拍 Nav2 发别的(倒车撞墙之类)也接着挪(仿真 11-14:只挪了 0.1 m)
             if (self._look is not None or v.band_only) and await self._look_go(v, here, dt_s):
                 return
+            _CT.note("guard", stops=bool(v.stops), cause=getattr(v, "cause", None),
+                     vx=vx, wz=wz)
             if v.stops:
                 self._guarded(v, here)
                 await self._send(0.0, 0.0, dt_s)
