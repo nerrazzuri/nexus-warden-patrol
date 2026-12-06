@@ -37,6 +37,7 @@ from typing import Any
 import numpy as np
 
 from nexwar_agent import obstacles as obstacles_mod
+from nexwar_agent import option2 as option2_mod
 from nexwar_agent import route_check, route_ident, route_task
 from nexwar_agent.bridges.hal_nav import HalNavBackend
 from nexwar_agent.bridges.planned_nav import PlannedNavBackend, _heading
@@ -303,6 +304,27 @@ RETREAT_ROUTE_M = 2.5
 #: 照查过的路走时交给哪个控制器(params.yaml 里跟紧路线的那套 MPPI,仿真 11-15 跟路试验 T2);
 #: 它放弃了照旧换 RPP 跟同一条。
 PATH_CONTROLLER = "FollowTight"
+#: D62(开发第 6 阶段)SF10 方案 2 隔离原型:默认关。开了:执行端握手 + D55 授权 + 每拍车体扫掠;
+#: 跟路时周期向 Nav2 要候选(不停车),当前路被挡 / 卡住时候选过了任务走廊 + 路线几何 + 授权才换;
+#: 控制器沿用 FollowPath(MPPI)→ RPP。
+D62_OPTION2 = os.environ.get("NEXWAR_D62_OPTION2") == "1"
+D62_CONTROLLER = "FollowPath"
+#: 扫掠里未知格怎么算(:attr:`sweep.GridSweepValidator.unknown`):默认 ``front``(行进方向前方的未知
+#: 算挡,指令要求「未知不能当空」);``guard`` = 未知全归原守卫的盲带规则,只作台架对照、要显式开
+D62_UNKNOWN = os.environ.get("NEXWAR_D62_UNKNOWN", "front")
+#: 停稳:里程实测线速度、角速度都低于这两个值(取消回执、零指令都不算停稳)
+D62_STILL_MPS = 0.02
+#: 每一拍真发出去的非零速度记一行(JSON lines),给独立执行裁判 ``tools/d62_exec_judge.py``;空 = 不记
+D62_LOG = os.environ.get("NEXWAR_D62_LOG", "")
+D62_STILL_RADPS = 0.05
+#: PROVISIONAL:跟路时每隔多久要一次候选;候选多旧还能用;起点离此刻多远还能用
+D62_CAND_S = 2.0
+D62_CAND_FRESH_S = 3.0
+D62_CAND_NEAR_M = 0.3
+#: PROVISIONAL:Nav2 的速度被授权 / 扫掠连着拦这么久(秒),有候选就换
+D62_BLOCK_S = 1.5
+#: PROVISIONAL:一趟里最多因「当前路被拦」换几次候选(之后照原 SF10 流程:卡住 → 重查 / 退路)
+D62_SWAPS = 6
 _TOO_LONG = (f"查过的路太长(去掉直线中间的点还超过 {MAX_GOAL_PATH} 个位姿),不交出去照走;"
              "把这个点拆成几段(中间加点)")
 RETREAT_MIN_M = 0.5
@@ -488,6 +510,12 @@ def _path_heading(path: list[list[float]], x: float, y: float, ahead: float = 0.
 
 
 class Nav2NavBackend(PlannedNavBackend):
+    #: D62 原型的默认值(测试里有用 ``__new__`` 造的后端)
+    _o2: Any = None
+    _o2_checked = False
+    _o2_cand: Any = None
+    _o2_here: Any = None
+    _o2_src: Any = None
     def __init__(self, *a: Any, link: Any = None, **kw: Any) -> None:
         kw.setdefault("robot_radius_m", FALLBACK_RADIUS_M)
         super().__init__(*a, **kw)
@@ -550,6 +578,17 @@ class Nav2NavBackend(PlannedNavBackend):
         self._map_dir: Path | None = None
         self._map_req = 0
         self._t_ms = 0
+        #: D62 原型(默认关)
+        self._o2: option2_mod.Option2 | None = (
+            # 跟 t_ms 同一个钟(代理自己的钟;墙钟跟仿真钟不一样,TF 新鲜度会算错)
+            option2_mod.Option2(lambda: self._secs(), self._o2_classify, unknown=D62_UNKNOWN)
+            if D62_OPTION2 else None)
+        #: (时刻, 起点, 查过的结果, wire)
+        self._o2_cand: tuple[float, Any, Any, Any] | None = None
+        self._o2_cand_task: asyncio.Task | None = None
+        self._o2_cand_at = -math.inf
+        self._o2_lock = asyncio.Lock()
+        self._o2_checked = False
         self._grid_at: float | None = None
         self._guard_since: float | None = None
         self._guard_told = False
@@ -580,6 +619,8 @@ class Nav2NavBackend(PlannedNavBackend):
         self._map_dir = map_dir
         super().load_grid(map_dir)
         self._send_map()
+        if self._o2 is not None:
+            self._o2.on_map(map_dir)
 
     def read_grid(self, map_dir: Path | None) -> tuple[Any, str | None]:   # type: ignore[override]
         """运行时换图:线程里读(:meth:`install_grid` 回到事件循环再装);记下目录,装的时候发给 Nav2。
@@ -592,6 +633,8 @@ class Nav2NavBackend(PlannedNavBackend):
         self._map_dir = getattr(self, "_reading_dir", self._map_dir) if base is not None else None
         self._clear_at = []                               # 换了图:以前临时擦的不算了
         self._send_map()
+        if getattr(self, "_o2", None) is not None:
+            self._o2.on_map(self._map_dir)
 
     async def set_zones(self, zs: ZoneSet | None) -> None:
         await super().set_zones(zs)
@@ -779,12 +822,15 @@ class Nav2NavBackend(PlannedNavBackend):
             # 不交 NavigateToPose / NavigateThroughPoses 让 Nav2 另规划。
             # 有路网时查的就是沿途经点那条
             msg["path"] = wire
-            msg["controller"] = PATH_CONTROLLER
+            msg["controller"] = self._path_ctl()
             log.info("%s:照查过的这条走(%d 个位姿,最窄处剩 %.2f m,路线 %s 代次 %d)", op,
                      len(wire), got.margin, self._route_ident.digest, self._route_ident.gen)
         pre = self._pre_rotate_due(wire, here) if backout is None else None
+        if self._o2 is not None:
+            self._o2_cand, self._o2_swaps, self._o2_blocked_since = None, 0, None
         if backout is None and pre is None:
             self.link.send(msg)
+            self._o2_grant()
         self._goal_msg, self._resends, self._quiet_since = dict(msg), 0, None
         self._prerot = None
         if pre is not None:
@@ -1024,13 +1070,18 @@ class Nav2NavBackend(PlannedNavBackend):
         self._here_seen = here
         self._resend_goal()
 
-    def _task_why(self, wire: list[list[float]]) -> str:
+    def _task_why(self, wire: list[list[float]], *, quiet: bool = False) -> str:
         """D61:这条路违不违反这趟任务的走廊;违反 → 记 ``route_events["task"]``、发
-        ``route_task_violation`` 事件、回原因(不派)。"""
+        ``route_task_violation`` 事件、回原因(不派)。``quiet``(D62 候选):只记
+        ``route_events["cand_task"]``,不发事件(候选本来就要筛)。"""
         task = getattr(self, "_task", None)
         if task is None:
             return ""
         why = task.violation(wire)
+        if why and quiet:
+            cnt = self.__dict__.setdefault("route_events", {"blocked": 0, "unauthorized": 0})
+            cnt["cand_task"] = cnt.get("cand_task", 0) + 1
+            return why
         if why:
             cnt = self.__dict__.setdefault("route_events", {"blocked": 0, "unauthorized": 0})
             cnt["task"] = cnt.get("task", 0) + 1
@@ -1078,9 +1129,12 @@ class Nav2NavBackend(PlannedNavBackend):
         self._plan_req = getattr(self, "_plan_req", 0) + 1
         rid = self._plan_req
         results.pop(rid, None)
-        self.link.send({"type": "plan", "req_id": rid,
-                        "start": [round(here.x, 3), round(here.y, 3), round(here.yaw, 4)],
-                        "goal": [pose.position.x, pose.position.y, pose.yaw]})
+        req = {"type": "plan", "req_id": rid,
+               "start": [round(here.x, 3), round(here.y, 3), round(here.yaw, 4)],
+               "goal": [pose.position.x, pose.position.y, pose.yaw]}
+        if getattr(self, "_o2", None) is not None:
+            req["candidate"] = True            # D62:跟路时也能要(转接节点只在规划器空着时给)
+        self.link.send(req)
         deadline = time.monotonic() + PLAN_WAIT_S
         while rid not in results and time.monotonic() < deadline:
             await asyncio.sleep(PLAN_POLL_S)
@@ -1218,8 +1272,141 @@ class Nav2NavBackend(PlannedNavBackend):
                  pose.position.x, pose.position.y, snapped.position.x, snapped.position.y)
         return snapped
 
+    # ------------------------------------------------------------ D62 方案 2 原型
+
+    def _path_ctl(self) -> str:
+        return D62_CONTROLLER if getattr(self, "_o2", None) is not None else PATH_CONTROLLER
+
+    def _o2_grant(self, *, lazy: bool = False) -> None:
+        """给此刻在走的这条查过的路签授权(``lazy``:还没有本目标的授权、握手到了再签)。"""
+        o2 = getattr(self, "_o2", None)
+        ident = getattr(self, "_route_ident", None)
+        if o2 is None or ident is None or self._nav2_goal is None:
+            return
+        g = o2.auth.grant
+        if lazy and g is not None and g.goal_id == str(self._nav2_goal) \
+                and g.route_digest == ident.digest:
+            return
+        r = o2.grant(self._nav2_goal, getattr(ident, "task", "") or "",
+                     ident.digest)
+        if isinstance(r, option2_mod.MA.Verdict) and not lazy:
+            log.info("D62:目标 %s 暂时签不了授权(%s),握手到了再签", self._nav2_goal, r.why)
+
+    def _o2_classify(self) -> Any:
+        """扫掠验证器每拍的来源:地图墙(缓存的原分辨率)∪ 实时障碍。"""
+        cached = getattr(self, "_walls_cache", None)
+        if cached is None or cached[0] != self._map_dir:
+            return None
+        here = getattr(self, "_o2_here", None)
+        return option2_mod.classifier(cached[1], self.obstacles, here,
+                                      tuple(self._odom_pose) if self._odom_pose else None)
+
+    def _o2_refused(self, why: str, here: Any) -> None:
+        now = self._secs()
+        if getattr(self, "_o2_blocked_since", None) is None:
+            self._o2_blocked_since = now
+            self._route_note("blocked", f"D62 不放行:{why}"[:200])
+        if self.on_event is not None and getattr(self, "_o2_said", "") != why[:40]:
+            self._o2_said = why[:40]
+            self.on_event("d62_refused", {"why": why[:200], "goal": self._nav2_goal,
+                                          "x": round(here.x, 2), "y": round(here.y, 2)})
+
+    def _o2_cand_due(self, here: Any, tgt: Any) -> None:
+        """跟路时每 :data:`D62_CAND_S` 秒在后台要一次候选(不停车;规划器空着才给)。"""
+        if self._o2 is None or tgt is None or self._nav2_goal is None \
+                or getattr(self, "_route_ident", None) is None:
+            return
+        t = self._o2_cand_task
+        now = self._secs()
+        if (t is not None and not t.done()) or now - self._o2_cand_at < D62_CAND_S:
+            return
+        self._o2_cand_at = now
+        self._o2_cand_task = asyncio.ensure_future(self._o2_candidate(here, tgt))
+
+    async def _o2_candidate(self, here: Any, tgt: Any) -> None:
+        try:
+            async with self._o2_lock:
+                await self._route_walls()
+                got = await self._route_check_now(here, tgt, "D62 候选")
+            if got.status == "unchecked" or not got.ok:
+                return
+            wire = self._wire_checked(got)
+            if wire is None or self._task_why(wire, quiet=True):
+                return
+            self._o2_cand = (self._secs(), (here.x, here.y), got, wire)
+        except Exception:                                 # 候选没要成就算了
+            log.exception("D62 候选出错")
+
+    def _route_note_cand(self, wire: list) -> None:
+        cnt = self.__dict__.setdefault("route_events", {"blocked": 0, "unauthorized": 0})
+        cnt["cand_adopted"] = cnt.get("cand_adopted", 0) + 1
+        if self.on_event is not None:
+            self.on_event("d62_candidate_adopted", {"poses": len(wire), "goal": self._nav2_goal})
+
+    async def _send(self, vx: float, wz: float, dt_s: float) -> None:
+        """D62:代理自己发的每一拍(原地转、看清、退路、脱困)也过车体扫掠;
+        Nav2 那拍已经过了的不重查。"""
+        o2 = getattr(self, "_o2", None)
+        if o2 is not None and (vx or wz) and not self._o2_checked:
+            here = getattr(self, "_o2_here", None)
+            if here is None:
+                o2.counts["no_pose"] = o2.counts.get("no_pose", 0) + 1
+                why = "没有位姿"
+            else:
+                why = o2.sweep_why((here.x, here.y, here.yaw), vx, wz, "agent")
+            if why:
+                if getattr(self, "_o2_own_said", "") != why[:40]:
+                    self._o2_own_said = why[:40]
+                    log.info("D62:代理自己的这拍不执行:%s", why)
+                vx, wz = 0.0, 0.0
+        self._o2_checked = False
+        if o2 is not None and D62_LOG and (vx or wz):
+            self._o2_log(vx, wz)
+        self._o2_src = None
+        await super()._send(vx, wz, dt_s)
+
+    def _o2_log(self, vx: float, wz: float) -> None:
+        """原始字段(不写判断结论):裁判自己判这一拍合不合法。"""
+        import json
+        o2, g = self._o2, self._o2.auth.grant
+        here, ident = self._o2_here, getattr(self, "_route_ident", None)
+        src = getattr(self, "_o2_src", None) or ("agent", None)
+        ack = o2.auth.ack
+        row = {"t": round(self._secs(), 3), "vx": round(vx, 3), "wz": round(wz, 3),
+               "src": src[0], "cmd_goal": src[1], "nav_goal": self._nav2_goal,
+               "pose": [round(here.x, 3), round(here.y, 3), round(here.yaw, 4)] if here else None,
+               "session": o2.session, "map_digest": o2.map_digest,
+               "route_digest": ident.digest if ident is not None else None,
+               "ack": None if ack is None else {"session": ack.session, "map": ack.map_digest,
+                                                "epoch": ack.executor_epoch},
+               "ack_tf_stamp": o2.ack_tf_stamp,
+               "grant": None if g is None else {"gen": g.gen, "goal": g.goal_id,
+                                                "route": g.route_digest, "session": g.session,
+                                                "map": g.map_digest, "epoch": g.executor_epoch,
+                                                "kind": g.kind, "expires": round(g.expires, 3)},
+               "cancelling": o2.auth.cancelling}
+        try:
+            with open(D62_LOG, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def _o2_take(self, here: Any) -> Any:
+        """新鲜、起点就在脚下的候选 → (查过的结果, wire);没有 → None。"""
+        c = self._o2_cand
+        ident = getattr(self, "_route_ident", None)
+        if c is None or self._secs() - c[0] > D62_CAND_FRESH_S \
+                or math.dist(c[1], (here.x, here.y)) > D62_CAND_NEAR_M \
+                or (ident is not None and route_ident.digest(c[3]) == ident.digest):
+            return None
+        self._o2_cand = None
+        return c[2], c[3]
+
     def _cancel_nav2(self) -> None:
         g, self._nav2_goal = self._nav2_goal, None
+        if getattr(self, "_o2", None) is not None and g is not None \
+                and not getattr(self, "_o2_replacing", False):
+            self._o2.cancel()
         if g is not None and self.link is not None:
             self.link.send({"type": "cancel", "goal_id": g})
 
@@ -1376,11 +1563,30 @@ class Nav2NavBackend(PlannedNavBackend):
         ox, oy, oyaw = self._odom_pose
         est = self.anchor.estimate((ox, oy, oyaw)) if self.anchor.ok(self.odom_ok) else None
         mo = None if est is None else _compose_map_odom(est, (ox, oy, oyaw))
-        self.link.send({"type": "tick", "t_ms": self._t_ms, "odom": [ox, oy, oyaw],
-                        "vel": self._pose_vel(ox, oy, oyaw), "map_odom": mo,
-                        # 复查 N2:按实际许的发(不再垫到最低档 0.3);0 在 Nav2 里是「不限」,所以
-                        # 垫到能走起来的最低速度(再低代理这边也会停)
-                        "speed": self._nav2_speed})
+        tick = {"type": "tick", "t_ms": self._t_ms, "odom": [ox, oy, oyaw],
+                "vel": self._pose_vel(ox, oy, oyaw), "map_odom": mo,
+                # 复查 N2:按实际许的发(不再垫到最低档 0.3);0 在 Nav2 里是「不限」,所以
+                # 垫到能走起来的最低速度(再低代理这边也会停)
+                "speed": self._nav2_speed}
+        o2 = getattr(self, "_o2", None)
+        if o2 is not None:
+            sess = getattr(self, "loc_session", None)
+            tick["loc_session"] = sess
+            o2.on_tick(self._t_ms, est if mo is not None else None, sess)
+            vel = getattr(self, "_vel", None)
+            still = vel is not None and math.hypot(vel[0], vel[1]) < D62_STILL_MPS \
+                and abs(vel[2]) < D62_STILL_RADPS \
+                and abs(getattr(self, "_v_meas", 1.0)) < D62_STILL_MPS
+            if o2.auth.cancelling is not None and still:
+                o2.stopped()                     # 取消以后**里程实测**停稳才签新授权
+            ack = getattr(self.link, "ack", None)
+            if ack is not None:
+                self.link.ack = None
+                why = o2.on_ack(ack, self._t_ms)
+                if why and why != getattr(self, "_o2_ack_said", ""):
+                    log.info("D62 握手没过:%s", why)
+                self._o2_ack_said = why
+        self.link.send(tick)
         view = self.obstacles
         frames = getattr(view, "frames", None)
         if frames:
@@ -1393,6 +1599,7 @@ class Nav2NavBackend(PlannedNavBackend):
                                 "known": pack_bits(bytes(f.known), f.size)})
 
     async def _drive(self, here: Any, dt_s: float) -> None:
+        self._o2_here = here                # D62:这一拍里所有发出去的速度都按此刻位姿查扫掠
         if getattr(self, "_prerot", None) is not None:
             await self._prerot_step(here, dt_s)
             return
@@ -1409,11 +1616,24 @@ class Nav2NavBackend(PlannedNavBackend):
             await self._back_step(here, dt_s)
             return
         self._here_seen = here
+        if self._o2 is not None and self._nav2_goal is not None and getattr(self, "_route_ident",
+                                                                            None) is not None:
+            self._o2_cand_due(here, self._target)
+            b = getattr(self, "_o2_blocked_since", None)
+            ident = getattr(self, "_route_ident", None)
+            cand = self._o2_cand
+            if b is not None and self._secs() - b >= D62_BLOCK_S \
+                    and getattr(self, "_recheck_due", None) is None and cand is not None \
+                    and route_ident.digest(cand[3]) != ident.digest \
+                    and getattr(self, "_o2_swaps", 0) < D62_SWAPS:
+                self._o2_blocked_since = None
+                self._o2_swaps = getattr(self, "_o2_swaps", 0) + 1
+                self._recheck_due = "D62:当前路被拦,换候选"
         due = getattr(self, "_recheck_due", None)
         if due is not None:
             # SF10 原型:重发被拦下、换目标、走偏了 —— 停在这儿,从这儿重查一条
             self._recheck_due = None
-            n = getattr(self, "_route_gate_rechecks", 0) + 1
+            n = getattr(self, "_route_gate_rechecks", 0) + (0 if due.startswith("D62") else 1)
             self._route_gate_rechecks = n
             tgt = self._target
             if tgt is None or n > ROUTE_GATE_RECHECKS:
@@ -1513,7 +1733,22 @@ class Nav2NavBackend(PlannedNavBackend):
             await self._send(0.0, 0.0, dt_s)
             return
         src = c[6] if len(c) > 6 else "ctl"
-        if src == "beh":
+        if src == "beh" and self._o2 is not None:
+            # D62:行为树脱困动作的速度 —— 授权有效、车体扫掠过了才执行
+            self._o2.renew()
+            g = self._o2.auth.grant
+            ok = g is not None and str(self._nav2_goal) == g.goal_id \
+                and self._o2.clock() <= g.expires
+            why = "" if ok else "没有有效授权"
+            if ok:
+                why = self._o2.sweep_why((here.x, here.y, here.yaw), c[2], c[4], "recovery")
+            if why:
+                self._route_note("blocked", f"脱困动作不执行:{why}"[:200])
+                await self._send(0.0, 0.0, dt_s)
+                return
+            self._o2_src = ("beh", c[5] if len(c) > 5 else None)
+            self._o2_checked = True
+        elif src == "beh":
             # SF10 原型:照查过的路走是直接调控制器(FollowPath),不经行为树 —— 行为树脱困动作
             # (BackUp / Spin)的速度不该出现;出现了不执行
             if getattr(self, "_beh_noted", None) != self._nav2_goal:
@@ -1597,6 +1832,20 @@ class Nav2NavBackend(PlannedNavBackend):
         if await self._edge_stuck(here, vx):
             await self._send(0.0, 0.0, dt_s)
             return
+        self._o2_src = (src, c[5] if len(c) > 5 else None)
+        if self._o2 is not None and src != "beh":
+            ident = getattr(self, "_route_ident", None)
+            self._o2_grant(lazy=True)
+            why = self._o2.cmd_why(vx, wz, (here.x, here.y, here.yaw),
+                                   cmd_goal=c[5] if len(c) > 5 else None,
+                                   nav_goal=self._nav2_goal,
+                                   route_digest=ident.digest if ident is not None else None)
+            if why:
+                self._o2_refused(why, here)
+                await self._send(0.0, 0.0, dt_s)
+                return
+            self._o2_blocked_since = None
+            self._o2_checked = True
         self._trail_note(here)
         await self._send(vx, wz, dt_s)
 
@@ -2123,11 +2372,23 @@ class Nav2NavBackend(PlannedNavBackend):
     async def _recheck_route_now(self, here: Any, tgt: Pose, raw: str) -> None:
         log.warning("照查过的路走:%s,从 (%.2f, %.2f) 重新查路线(第 %d 次)",
                     raw, here.x, here.y, self._rechecks)
-        await self._send(0.0, 0.0, 0.0)
-        self._planning = True
         sess0 = getattr(self, "loc_session", None)
         mv0 = self._map_ver()
         task = getattr(self, "_task", None)
+        cand = self._o2_take(here) if getattr(self, "_o2", None) is not None else None
+        if cand is not None:
+            # D62:跟路时已经查好的候选(Nav2 规划 + 走廊 + 几何都过了),不停车直接换
+            got, wire = cand
+            self._route_note_cand(wire)
+            msg = {k: v for k, v in self._goal_msg.items() if k not in ("path", "controller")}
+            msg["path"], msg["controller"] = wire, self._path_ctl()
+            self._bind_route(wire, sess0, mv0, "D62 换候选")
+            self._goal_msg = msg
+            self._goal_from = (here.x, here.y)
+            self._resend_goal()
+            return
+        await self._send(0.0, 0.0, 0.0)
+        self._planning = True
         try:
             if task is not None:
                 # D61:有任务走廊 → 只沿**剩下**的途经点重查(原型在这里丢了路网,改抄直线)
@@ -2188,7 +2449,7 @@ class Nav2NavBackend(PlannedNavBackend):
             await self._fail(f"{why},停在这儿"[:200], code="goal_unreachable")
             return
         msg["path"] = wire
-        msg["controller"] = PATH_CONTROLLER
+        msg["controller"] = self._path_ctl()
         self._here_seen = here
         self._bind_route(wire, sess0, mv0, "重查路线")
         self._goal_msg = msg
@@ -2214,7 +2475,11 @@ class Nav2NavBackend(PlannedNavBackend):
             self._route_note("blocked", why)
             self._recheck_due = why
             return
-        self._cancel_nav2()
+        self._o2_replacing = True              # 换一条查过的路 = 授权替换,不是取消
+        try:
+            self._cancel_nav2()
+        finally:
+            self._o2_replacing = False
         self._goal_id += 1
         self._nav2_goal = self._goal_id
         ident = getattr(self, "_route_ident", None)
@@ -2224,6 +2489,7 @@ class Nav2NavBackend(PlannedNavBackend):
         self.link.goal_states.clear()
         self.link.cmd = None
         self.link.send({**msg, "goal_id": self._goal_id})
+        self._o2_grant()
 
     async def _route_watch(self, here: Any, dt_s: float) -> bool:
         """SF10 原型,每拍:① 转接节点回报的本目标路线必须是交出去的那条(BT / 控制器私自换路 →

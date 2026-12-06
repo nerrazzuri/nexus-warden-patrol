@@ -63,6 +63,8 @@ class NavBridgeServer:
         self.plan_last_rx: int | None = None
         #: 导航 V1 第 2 节:``plan_result`` 按 ``req_id`` 收着(Route Validator 取走;只留最近几个)。
         self.plan_results: dict[int, dict[str, Any]] = {}
+        #: D62 原型:最近一条执行端回执(``exec_ack``),后端取走就清
+        self.ack: dict[str, Any] | None = None
 
     # ------------------------------------------------------------ 起停
 
@@ -172,6 +174,8 @@ class NavBridgeServer:
             self.plan_results[m["req_id"]] = m
             while len(self.plan_results) > 8:
                 self.plan_results.pop(next(iter(self.plan_results)))
+        elif t == "exec_ack":
+            self.ack = m                         # D62 原型:执行端回执(后端每拍取走核)
         elif t == "error":
             log.warning("Nav2 转接节点报错:%s", m["reason"])
 

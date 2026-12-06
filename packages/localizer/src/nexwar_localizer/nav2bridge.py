@@ -252,6 +252,31 @@ def occupancy(map_dir: Path, nogo: list[list[list[float]]], clear: Any = ()
     return occ, res, origin
 
 
+def freeze_map(map_dir: Path, dest: Path) -> str:
+    """D62 原型:地图目录**只读一遍**进内存,算完整清单摘要(跟代理 ``motion_auth.map_identity``
+    同一个算法:每个文件 (相对路径, sha256, 字节) 按路径排序 → JSON → sha256),同样的字节写进
+    ``dest``(冻结副本)。之后 Nav2 用的地图从冻结副本读 —— 算完摘要以后原目录里的文件被换掉,
+    也不会用到没算过的字节。链接指到目录外、空目录 → 抛错。"""
+    import hashlib
+    import json
+    root = Path(map_dir).resolve()
+    rows = []
+    for f in sorted(root.rglob("*")):
+        if f.is_symlink() and root not in f.resolve().parents:
+            raise ValueError(f"地图里的链接指到目录外:{f.name}")
+        if not f.is_file():
+            continue
+        data = f.read_bytes()
+        rel = f.relative_to(root).as_posix()
+        out = dest / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(data)
+        rows.append((rel, hashlib.sha256(data).hexdigest(), len(data)))
+    if not rows:
+        raise ValueError("地图目录是空的")
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+
+
 #: 限速没变也每隔这么久(秒)重发一次(11-02 工单 9):只在变了时发一条,Nav2 控制器那会儿没订上就永远
 #: 收不到 —— 现场限速 0.3,MPPI 一直按 1.0 规划。
 SPEED_REPUB_S = 1.0
@@ -394,6 +419,18 @@ class Nav2Bridge:
         self.map_sent = False
         self._ready: tuple[bool, str] | None = None
         self._hb = 0
+        # D62 原型:执行端回执 —— 进程身份、冻结地图的摘要、代理给的定位会话、TF 树
+        import uuid
+        self.epoch = uuid.uuid4().hex[:16]
+        self.map_digest = ""
+        self._map_snap: Any = None
+        self.loc_session: int | None = None
+        try:
+            from tf2_ros import Buffer, TransformListener
+            self.tf_buf = Buffer()
+            self._tf_listener = TransformListener(self.tf_buf, self.node)
+        except ImportError:                             # 没有 tf2_ros:回执里 TF 报 None
+            self.tf_buf = None
 
     def _init_goal_book(self) -> None:
         """目标账(外审 R8):``pending`` = 发给 Nav2、还没回收没收下的(值:代理是不是已经取消了);
@@ -410,6 +447,8 @@ class Nav2Bridge:
         self.goal_xy: dict[int, tuple[float, float]] = {}
         #: 照查过的路走的目标:收下时回报给代理的那条路(代理收到这个目标的路线才认控制器的速度)。
         self.goal_path: dict[int, list[list[float]]] = {}
+        #: D62 原型:每个目标是照路走(``follow``)还是交 Nav2 规划(``nav``)
+        self.goal_kind: dict[int, str] = {}
         self._mono = time.monotonic
         self._cmd_quiet_until = 0.0
         #: 上一个目标在 Nav2 里结束(有终态结果)时的 ``/clock``:这个时刻及以前规划的路线不是新目标的
@@ -469,6 +508,9 @@ class Nav2Bridge:
 
     def _on_plan(self, msg: Any) -> None:
         gid = self.active_gid
+        if gid is not None and self.goal_kind.get(gid) == "follow":
+            # D62 原型:照查过的路走的目标,规划器的输出(候选)不当它在走的路回报
+            return
         if gid is None or "plan" not in self.opened:
             # 复查第四轮 P2:派出这个目标以后规划动作还没重新开跑 —— 来的路线是老规划的
             # (时间戳不是目标代次,Smac 拿到锁才填)
@@ -558,6 +600,27 @@ class Nav2Bridge:
             pct, val = speed_limit_value(sp)
             lim.header.stamp, lim.percentage, lim.speed_limit = stamp, pct, float(val)
             self.p_speed.publish(lim)
+        self.loc_session = m.get("loc_session")
+        if getattr(self, "writer", None) is not None:
+            self.send_ack()
+
+    def send_ack(self) -> None:
+        """D62 原型:回执。TF 是**从 TF 树查回来的** map→base_link(Nav2 真在用的那份,不是代理刚给的
+        数),查不到报 None。"""
+        tf, tf_ms = None, 0
+        if getattr(self, "tf_buf", None) is not None:
+            try:
+                from rclpy.time import Time
+                t = self.tf_buf.lookup_transform("map", "base_link", Time())
+                q = t.transform.rotation
+                yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+                tf = [float(t.transform.translation.x), float(t.transform.translation.y), yaw]
+                tf_ms = _stamp_ms(t.header.stamp)
+            except Exception:                           # noqa: BLE001 - 查不到就报 None
+                tf, tf_ms = None, 0
+        self.send({"type": "exec_ack", "epoch": getattr(self, "epoch", ""),
+                   "map_digest": getattr(self, "map_digest", ""),
+                   "session": self.loc_session, "tf": tf, "tf_ms": int(tf_ms)})
 
     def on_grid(self, m: dict[str, Any]) -> None:
         if self.odom is None:
@@ -573,7 +636,12 @@ class Nav2Bridge:
 
     def on_map(self, m: dict[str, Any]) -> None:
         try:
-            occ, res, origin = occupancy(Path(m["dir"]), m.get("nogo", []), m.get("clear") or ())
+            # D62 原型:冻结副本 + 摘要,Nav2 用的地图从副本读
+            import tempfile
+            snap = tempfile.TemporaryDirectory(prefix="nexwar-map-")
+            digest = freeze_map(Path(m["dir"]), Path(snap.name))
+            occ, res, origin = occupancy(Path(snap.name), m.get("nogo", []), m.get("clear") or ())
+            self._map_snap, self.map_digest = snap, digest
         except Exception as exc:                        # noqa: BLE001 - 说清楚、不就绪
             log.error("地图读不了:%s", exc)
             self.map_sent = False
@@ -612,6 +680,19 @@ class Nav2Bridge:
     def queued_waiting(self) -> bool:
         """有目标排着、还没派出去(这时规划动作开跑不算新目标的)。"""
         return self.queued is not None
+
+    def _candidate_ok(self) -> bool:
+        """D62 原型:此刻能不能给候选路线 —— 在走的都是照路走的目标(不用规划器)、规划器没在跑、
+        没有排着 / 等收下的目标。规划出来的不会被当成在走的路(:meth:`_on_plan`)。"""
+        with self._goal_lock:
+            if self.pending or self.queued is not None or self.cleanup_pending:
+                return False
+            if any(self.goal_kind.get(g) != "follow" for g in self.goals):
+                return False
+            return not any(self.producing.get(n) for n in ("compute_path_to_pose",
+                                                           "compute_path_through_poses",
+                                                           "navigate_to_pose",
+                                                           "navigate_through_poses"))
 
     def _busy(self) -> bool:
         return (bool(self.goals) or bool(self.pending) or any(self.producing.values())
@@ -771,6 +852,7 @@ class Nav2Bridge:
         with self._goal_lock:
             self.pending[gid] = False
             self.goal_xy[gid] = (gx, gy)
+            self.goal_kind[gid] = "follow" if path else "nav"
             if path:
                 self.goal_path[gid] = [list(p) for p in decimate(
                     [(float(x), float(y)) for x, y, _ in path])]
@@ -817,6 +899,7 @@ class Nav2Bridge:
         with self._goal_lock:
             self.goals.pop(gid, None)
             self.goal_xy.pop(gid, None)
+            self.goal_kind.pop(gid, None)
             if self.active_gid == gid:
                 self.active_gid = None
             self.last_end_ms = max(self.last_end_ms, self.t_ms)
@@ -840,7 +923,9 @@ class Nav2Bridge:
         正在走目标时不规划(规划器一次只做一件事,插一个会打断行为树的重规划;它发的 /plan 也会
         被当成正在走的那条):回 ``busy``。代理只在出发前问。"""
         rid = m["req_id"]
-        if self._busy():
+        if m.get("candidate") and self._candidate_ok():
+            pass                                        # D62:跟路时要候选,规划器本来空着
+        elif self._busy():
             self.send(plan_reply(rid, [], "busy"))
             return
         if not self.planner.server_is_ready():

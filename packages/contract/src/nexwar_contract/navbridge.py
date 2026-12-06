@@ -82,7 +82,7 @@ FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "hello": ({"proto"}, {"name", "version"}),
     # clear(协议 6,11-05 起点致命):机器人站着的 [x, y, yaw, 半长, 半宽],转接节点把那块当空
     "map": ({"req", "map_id", "map_version", "dir"}, {"nogo", "speed", "clear"}),
-    "tick": ({"t_ms", "odom", "vel"}, {"map_odom", "speed"}),
+    "tick": ({"t_ms", "odom", "vel"}, {"map_odom", "speed", "loc_session"}),
     "grid": ({"t_ms", "pose", "res", "size", "occ", "known"}, set()),
     "goal": ({"goal_id", "x", "y", "yaw"}, {"via", "path", "controller"}),
     "cancel": ({"goal_id"}, set()),
@@ -92,13 +92,16 @@ FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "goal_state": ({"goal_id", "state"}, {"reason"}),
     "path": ({"goal_id", "pts"}, set()),
     "error": ({"reason"}, set()),
-    "plan": ({"req_id", "goal"}, {"start"}),
+    "plan": ({"req_id", "goal"}, {"start", "candidate"}),
     "plan_result": ({"req_id", "ok", "poses"}, {"reason"}),
+    # D62(SF10 方案 2 原型):执行端回执 —— 它此刻认的地图摘要(按它真读进来的字节算)、它从 TF 树
+    # 查到的 map→base_link(Nav2 真在用的)和时间、代理给的定位会话、执行端进程身份
+    "exec_ack": ({"epoch", "map_digest", "session", "tf", "tf_ms"}, set()),
 }
 #: 只许代理发的、只许转接节点发的。
 FROM_AGENT = frozenset({"hello", "map", "tick", "grid", "goal", "cancel", "hb", "error", "plan"})
 FROM_BRIDGE = frozenset({"hello", "ready", "cmd", "goal_state", "path", "hb", "error",
-                         "plan_result"})
+                         "plan_result", "exec_ack"})
 #: Nav2 规划出的路径最多带这么多点(转接节点抽稀;站点地图上画)。
 MAX_PATH_PTS = 256
 #: ``plan_result`` 最多几个位姿(Smac 2.5 cm 一个点,5000 个 ≈ 125 m;一行约 110 KB,在 MAX_LINE 里)。
@@ -176,6 +179,8 @@ def check(msg: dict[str, Any]) -> dict[str, Any]:
             _triple(msg["map_odom"], "map_odom")
         if "speed" in msg and not 0 < _num(msg["speed"], "speed") <= 5:
             raise ContractError("Nav2 转接:speed 要在 (0, 5] 米/秒")
+        if msg.get("loc_session") is not None:
+            _int(msg["loc_session"], "loc_session")
     elif t == "grid":
         _int(msg["t_ms"], "t_ms")
         _triple(msg["pose"], "pose")
@@ -228,6 +233,8 @@ def check(msg: dict[str, Any]) -> dict[str, Any]:
         _triple(msg["goal"], "plan.goal")
         if "start" in msg:
             _triple(msg["start"], "plan.start")
+        if "candidate" in msg and not isinstance(msg["candidate"], bool):
+            raise ContractError("Nav2 转接:plan.candidate 要是 true/false")
     elif t == "plan_result":
         _int(msg["req_id"], "req_id", lo=1)
         if not isinstance(msg["ok"], bool):
@@ -237,6 +244,16 @@ def check(msg: dict[str, Any]) -> dict[str, Any]:
             raise ContractError(f"Nav2 转接:plan_result.poses 要是最多 {MAX_PLAN_POSES} 个位姿")
         for q in poses:
             _triple(q, "plan_result.poses[]")
+    elif t == "exec_ack":
+        # D62 原型:执行端回执
+        for k in ("epoch", "map_digest"):
+            if not isinstance(msg[k], str) or len(msg[k]) > 128:
+                raise ContractError(f"Nav2 转接:exec_ack.{k} 要是字符串")
+        if msg["session"] is not None:
+            _int(msg["session"], "exec_ack.session")
+        if msg["tf"] is not None:
+            _triple(msg["tf"], "exec_ack.tf")
+        _int(msg["tf_ms"], "exec_ack.tf_ms")
     elif t == "hb":
         _int(msg["seq"], "seq")
     elif t == "ready":
