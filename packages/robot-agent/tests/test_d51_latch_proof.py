@@ -360,7 +360,8 @@ async def test_端到端_正常关闭写clean_stop_崩溃重启锁着(台):
     t.rt = t.新代理()
     await t.rt.start()
     await t.拍(3)
-    assert t.rt.fault_latch.latched is None, "正常关过:不锁(snapshot 契约的仿真)"
+    # D64 / R8b:正常关过也先锁成「连续性待证」(本机证明不了中间没有别的进程),站点证明后才解
+    assert t.rt.fault_latch.latched == fault_latch.CONTINUITY_WHY
     # 不 close 直接换一个进程 = 崩溃
     t.rt = t.新代理()
     await t.rt.start()

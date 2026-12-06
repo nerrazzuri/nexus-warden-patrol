@@ -275,6 +275,10 @@ String interlockCategory(Object? cat) => switch (cat) {
       'store_failure' => tr('The robot could not save its interlock record to disk.', '机器人存不了联锁记录（写不进磁盘）。'),
       'fault_source_gap' => tr('The fault feed was lost (or the software just started); one-off faults in that gap may have been missed.',
           '故障来源断过（或软件刚启动），那段时间里只报一次的故障可能漏了。'),
+      'continuity_pending' => tr(
+          "The robot restarted cleanly, but it cannot prove on its own that no other run happened in between. "
+              "Waiting for the site's start-up record; if the site cannot confirm it, a person must acknowledge.",
+          '机器人上次正常退出，但它自己证明不了中间没有别的运行。等站点的启动记录证明；站点证明不了就要人确认。'),
       _ => tr('The robot is locked for a reason this app does not know.', '机器人锁着，原因这个 App 不认识。'),
     };
 

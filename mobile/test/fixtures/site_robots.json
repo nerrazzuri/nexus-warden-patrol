@@ -36,13 +36,17 @@
             "ack_ready": false,
             "blockers": [],
             "category": "",
+            "continuity": false,
             "gen": 0,
-            "instance": "0123456789abcdef0123456789abcdef",
+            "instance": "c7dfd8bcf17eb8ca1ff967e95b605ce9",
             "items": "",
             "latched": false,
-            "source": "fresh",
+            "prev": null,
+            "prev_state": null,
+            "source": "snapshot",
             "store_error": ""
           },
+          "fault_continuity": {},
           "goto": {
             "autonomy": "autonomous",
             "max_speed_mps": 1.0,
@@ -112,8 +116,8 @@
       },
       "clock_skew_s": 0.0,
       "devices": null,
-      "enrolled_at": 1795744032358,
-      "expires_at": 1796744032359,
+      "enrolled_at": 1796569843942,
+      "expires_at": 1797569843943,
       "fresh": true,
       "held": null,
       "home_bad": false,
@@ -122,7 +126,7 @@
       "loc": {
         "anchored": true,
         "pose": {
-          "x": 0.36,
+          "x": 0.0,
           "y": 0.0,
           "yaw": 0.0
         },
@@ -163,9 +167,9 @@
       "standby_bad": false,
       "standby_countdown": null,
       "status": {
-        "boot_id": "boot-88de8de467",
+        "boot_id": "boot-d9379bfc9e",
         "control_epoch": 1,
-        "last_seen": 1795744034476,
+        "last_seen": 1796569848645,
         "online": true,
         "ready": {
           "control": true,

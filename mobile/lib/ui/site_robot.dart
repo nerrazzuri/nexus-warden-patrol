@@ -1386,8 +1386,8 @@ class _SiteRobotPageState extends State<SiteRobotPage> with NwAsk {
             Text('${lock['items']}', style: NwText.bodySmall.copyWith(color: c.textSecondary)),
           Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Text(tr('Autonomous motion is blocked until this is acknowledged. Remote control still works.',
-                      '确认之前不能自主运动，遥控照常可用。'),
+              child: Text(tr('Autonomous motion is blocked until this is acknowledged. Remote control still works, except while a fatal fault is active (slow only if the fault status is unknown).',
+                      '确认之前不能自主运动。遥控照常可用；有致命故障时不能遥控，故障状态不明时只能慢速。'),
                   style: NwText.bodySmall.copyWith(color: c.textSecondary))),
           for (final b in lockNo) check(false, b, key: ValueKey('interlock-no-$b')),
           if (lockNo.isEmpty) check(true, tr('Ready to acknowledge.', '可以确认。'), key: const Key('interlock-ready')),

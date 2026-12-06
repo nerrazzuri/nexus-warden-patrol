@@ -64,6 +64,16 @@ ABNORMAL_WHY = ("上次代理没有留下正常退出记录(崩溃、掉电、�
 OLD_FORMAT_WHY = "故障锁存文件是旧格式(没有正常退出记录),确认一次当前没有致命故障后才签运动许可"
 STORE_WHY = "故障锁存写不进磁盘:重启后可能丢失锁存,存储恢复并经人确认后才签运动许可"
 STATES = ("running", "clean_stop")
+#: D64 / R8b:读到的是正常退出记录,但本机证明不了「那之后没有别的进程跑过、锁过又没写进盘」
+#: (整个进程期间存储都坏的那一种)。``snapshot`` 机型起来先锁成这个,等站点按它的启动账证明连续
+#: (:meth:`FaultLatch.prove_continuity`),或人确认一次。站点离线 = 一直锁着(fail closed)。
+CONTINUITY_WHY = ("上次正常退出之后有没有别的代理进程跑过(锁过故障又没写进磁盘),本机证明不了:"
+                  "等站点按启动记录证明连续,或人确认一次后才签运动许可")
+#: 上一个进程退出时还在「连续性待证」(没人证明过就退了)
+PREV_UNPROVEN_WHY = ("上一次启动的连续性到退出都没证明过(站点没证明、也没人确认):"
+                     "确认一次后才签运动许可")
+#: 站点的启动记录说不连续(中间有别的进程、站点没有上次的记录……)
+DISCONTINUITY_WHY = "站点的启动记录跟本机对不上(上次正常退出之后还有别的进程跑过,或站点没有记录)"
 
 
 class FaultLatch:
@@ -123,6 +133,11 @@ class FaultLatch:
             self._lock_after_bad_load(f"故障锁存文件损坏({exc})")
             return
         self.latched, self.gen, self.last_ack = latched, gen, ack
+        if latched == CONTINUITY_WHY:
+            # D64:上一个进程的连续性到它退出都没证明 —— 站点只证明「本进程起来时」的那一笔,
+            # 链上更早的这一环证明不了了,要人确认
+            self.latch(PREV_UNPROVEN_WHY if d.get("state") == "clean_stop" else ABNORMAL_WHY)
+            return
         if latched is not None:
             log.warning("启动时故障锁存仍在(世代 %d):%s", gen, latched)
             return
@@ -193,6 +208,27 @@ class FaultLatch:
         log.warning("致命故障锁存(世代 %d):%s(消了也要人确认 fault_ack 才再签运动许可)",
                     self.gen, why)
         self._write()
+
+    def prove_continuity(self, prev: str, gen: int, *, by: str = "site_continuity") -> str:
+        """D64:站点按启动记录证明「上一次正常退出的就是 ``prev``、之后没有别的进程」→ 解开
+        :data:`CONTINUITY_WHY`(只解这一种;别的锁存照旧要人确认)。成功回空串,否则回原因。
+        跟人确认一样:解锁要落盘,落不了不解。"""
+        if self._closed:
+            return "closed: 代理在退出"
+        if self.latched != CONTINUITY_WHY:
+            return "not_pending: 现在锁着的不是「连续性待证」(要人确认)"
+        if self.prev_state != "clean_stop" or not prev or prev != self.prev_instance:
+            return "prev_mismatch: 站点证明的不是本机记录里的上一个进程"
+        if gen != self.gen:
+            return f"stale_gen: 证明的是世代 {gen},当前是 {self.gen}"
+        was, old_ack = self.latched, self.last_ack
+        self.latched = None
+        self.last_ack = {"at_ms": self._now(), "gen": gen, "by": by, "items": was}
+        if not self._write():
+            self.latched, self.last_ack = was, old_ack
+            return f"store_failed: 解除锁存写不进磁盘,不解({self.store_error})"
+        log.warning("站点证明启动连续(上一个进程 %s),解除「连续性待证」", prev)
+        return ""
 
     def ack(self, gen: int, *, by: str, instance: str | None = None) -> str:
         """人确认,解锁。成功回空串;拒绝回原因(``stale_instance`` / ``stale_gen`` /

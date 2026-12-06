@@ -603,6 +603,18 @@ CREATE TABLE IF NOT EXISTS pending_alerts (
     context    TEXT NOT NULL DEFAULT '{}',
     created_ms INTEGER NOT NULL
 );
+-- D64 / R8b:机器人每次启动的实例号(站点见到的顺序)+ 站点最后看到的锁存(外部记录)
+CREATE TABLE IF NOT EXISTS robot_instances (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    robot_id TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    first_ms INTEGER NOT NULL,
+    last_ms INTEGER NOT NULL,
+    latched INTEGER NOT NULL,
+    gen INTEGER,
+    items TEXT NOT NULL DEFAULT '',
+    UNIQUE(robot_id, instance)
+);
 CREATE TABLE IF NOT EXISTS robot_state (
     robot_id     TEXT PRIMARY KEY,
     status       TEXT,

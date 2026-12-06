@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from nexwar_agent import blackbox
+from nexwar_agent import fault_latch as _FL
 from nexwar_agent.assembly import EngineParts, build_engine
 from nexwar_agent.bridge_localizer import BridgeLocalizer
 from nexwar_agent.commands import READ_KINDS, CommandProcessor
@@ -73,6 +74,9 @@ from nexwar_contract.transport import Message, Transport
 from nexwar_contract.zones import ZoneSet, tightens
 from nexwar_patrol.protocol.nav_types import Pose
 
+#: D64:故障状态不明时我方遥控的上限(暂定,没有 D1 Max 标定;见 ``_teleop_fault_gate``)
+TELEOP_UNKNOWN_MPS = 0.3
+TELEOP_UNKNOWN_RADPS = 0.5
 #: D51 / S3:故障来源从不明恢复时的锁存原因(见 ``_fault_state_now``)
 FAULT_START_WHY = ("代理刚启动:故障接口只保证新鲜、不保证完整快照,代理没在跑的那段里厂家只推一次的"
                    "故障可能漏掉;确认一次当前没有致命故障后才签运动许可")
@@ -1195,7 +1199,12 @@ class AgentRuntime:
                                 # D52:哪一类锁存、此刻能不能确认、挡着的是什么(界面照这个显示)
                                 "category": self._latch_category(),
                                 "ack_ready": fl.latched is not None and not blockers,
-                                "blockers": blockers}
+                                "blockers": blockers,
+                                # D64 / R8b:本机记录里的上一个进程(站点按启动记录核连续)
+                                "prev": fl.prev_instance or None,
+                                "prev_state": fl.prev_state or None,
+                                "continuity": fl.latched == _FL.CONTINUITY_WHY}
+            out["fault_continuity"] = {}
             # 记下发出去的是哪个状态:_watch_fault_latch 只在真变了时重发(不白白重发一遍能力)
             self._latch_told = (fl.latched, fl.gen, fl.store_error, src, tuple(blockers))
             # W17:goto 到了能拍一张(事件派遣的现场照片,跟巡检点位的照片一样归档、传站点)。只报配了
@@ -1453,6 +1462,21 @@ class AgentRuntime:
                 return VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
                                       rejected=True, reason=f"{code}: {why}")
             cap = self._cap_now()
+            if getattr(cmd, "origin", "nav") == "teleop" and (cmd.vx or cmd.vy or cmd.wz):
+                tg = self._teleop_fault_gate()
+                if tg[0] == "refuse":
+                    self.arbiter.rejected += 1
+                    try:
+                        await hal.stop()
+                    except Exception:
+                        log.exception("致命故障在时拒了遥控、停车失败")
+                    return VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
+                                          rejected=True, reason=f"teleop_fatal: {tg[1]}")
+                if tg[0] == "cap":
+                    cap = min(cap, TELEOP_UNKNOWN_MPS)
+                    if abs(cmd.wz) > TELEOP_UNKNOWN_RADPS:
+                        cmd = dataclasses.replace(
+                            cmd, wz=math.copysign(TELEOP_UNKNOWN_RADPS, cmd.wz))
             v = math.hypot(cmd.vx, cmd.vy)
             if v > cap:
                 k = cap / v
@@ -1829,6 +1853,8 @@ class AgentRuntime:
             return await self._mark_home(cmd)
         if kind == "fault_ack":
             return await self._fault_ack(cmd.payload)
+        if kind == "fault_continuity":
+            return self._fault_continuity(cmd.payload)
         if kind == "auto_voice":
             return await self._auto_voice(cmd.payload)
         if kind == "zones_set":
@@ -2154,11 +2180,72 @@ class AgentRuntime:
         fs = getattr(dev, "fault_state", None)
         return fs() if callable(fs) else ("", "")
 
+    def _teleop_fault_gate(self) -> tuple[str, str]:
+        """D64:我方遥控(``teleop`` 来源)按故障状态分三档 —— 只管**我方**发的速度,管不到厂家 App /
+        遥控器,也不抢控制权:
+
+        - **致命故障此刻在**(厂家报 fatal)→ ``refuse``:普通遥控一律不发。厂家的等级 / 停机语义
+          没有书面说明(B3 / B5),不知道哪些致命故障下还能安全走,按都不能处理(保守,待所有者 /
+          厂家确认);救援走厂家控制权或人到场;
+        - **故障状态不明**(断流、过期、HAL 没声明)→ ``cap``:只许慢速(:data:`TELEOP_UNKNOWN_MPS`,
+          :data:`TELEOP_UNKNOWN_RADPS`,暂定)—— 可能正是要把机器人挪到安全处,但不知道有没有故障;
+        - 故障消了只是锁着没确认、定位丢了、存储坏了、``none`` 机型 → 照常(遥控是救援手段)。"""
+        if self.parts is None:
+            return "", ""
+        if self._device_fault_contract() == "none":
+            return "", ""
+        kind, txt = self._device_fault_state()
+        if kind == "fatal":
+            return "refuse", f"致命故障在,我方遥控不发(待厂家说明哪些故障下能安全移动):{txt}"[:200]
+        if kind or self._device_fault_contract() == "":
+            return "cap", f"故障状态不明,遥控限慢速:{txt}"[:200]
+        return "", ""
+
+    def _continuity_arm(self) -> None:
+        """D64 / R8b:只做一次。``snapshot`` 机型(重连后读到的就是完整故障列表,所以从不明恢复时
+        不锁)从**正常退出记录**起来、没锁 → 锁成「连续性待证」:本机证明不了上次正常退出之后
+        没有别的进程跑过、锁过又一笔都没写进盘。站点按启动记录证明连续才解(或人确认)。
+        ``fresh`` 机型(D1 Max)每次启动本来就锁着要人确认;``none`` / 没声明的不适用。"""
+        if getattr(self, "_cont_armed", False):
+            return
+        self._cont_armed = True
+        fl = self.fault_latch
+        if (self._device_fault_contract() == "snapshot" and fl.latched is None
+                and fl.prev_state == "clean_stop"):
+            fl.latch(_FL.CONTINUITY_WHY)
+
+    def _fault_continuity(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
+        """D64:站点按启动记录回的连续性证明(``{"instance", "prev", "gen", "ok", "why"}``)。
+
+        - 不是给本进程的(实例号对不上)→ ``stale_instance``,不动;
+        - 站点说不连续(``ok`` 假)→ 改锁成 :data:`~nexwar_agent.fault_latch.DISCONTINUITY_WHY`
+          (要人确认);
+        - 站点说连续 → 只解「连续性待证」这一种,要落盘。别的锁存不受影响。"""
+        fl = self.fault_latch
+        inst, prev, gen, ok = p.get("instance"), p.get("prev"), p.get("gen"), p.get("ok")
+        if not isinstance(inst, str) or not isinstance(prev, str) or not isinstance(ok, bool) \
+                or isinstance(gen, bool) or not isinstance(gen, int):
+            return "payload: 要 instance、prev(字符串)、gen(整数)、ok(真假)"
+        if inst != fl.instance:
+            return "stale_instance: 证明的是代理另一次启动"
+        if not ok:
+            if fl.latched == _FL.CONTINUITY_WHY:
+                why = str(p.get("why") or "")[:200]
+                fl.latch(f"{_FL.DISCONTINUITY_WHY}:{why}" if why else _FL.DISCONTINUITY_WHY)
+            return "", {"cleared": False, "latched": fl.latched}
+        why = fl.prove_continuity(prev, gen)
+        if why:
+            return why
+        self.events.emit("fault_ack", {"gen": gen, "by": "site_continuity",
+                                       "items": _FL.CONTINUITY_WHY})
+        return "", {"cleared": True}
+
     def _fault_state_now(self) -> tuple[str, str]:
         """SF4 持续故障联锁,给运动许可用:设备桥的当前故障状态 + 本进程的锁存。
 
         致命故障在 → ``fatal``(同时锁存);消了但没人确认 → ``latched``;
         读不到 / 过期 → ``unknown``。"""
+        self._continuity_arm()
         kind, txt = self._device_fault_state()
         prev = getattr(self, "_fatal_prev", None)
         # DEV-42:从「没致命故障」变成「有」= 新的一次发生,同样内容也加世代(操作员看到的是上一次)
@@ -2194,7 +2281,11 @@ class AgentRuntime:
             return ""
         if fl.store_error or fl.latched == F.STORE_WHY:
             return "store_failure"
+        if fl.latched.startswith(F.DISCONTINUITY_WHY):
+            return "abnormal_restart"
         return {F.MISSING_WHY: "first_install", F.ABNORMAL_WHY: "abnormal_restart",
+                F.PREV_UNPROVEN_WHY: "abnormal_restart",
+                F.CONTINUITY_WHY: "continuity_pending",
                 F.OLD_FORMAT_WHY: "upgrade", FAULT_START_WHY: "fault_source_gap",
                 FAULT_GAP_WHY: "fault_source_gap"}.get(fl.latched, "fault")
 

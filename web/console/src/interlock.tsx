@@ -29,6 +29,7 @@ const en = {
   upgrade: "First start after an upgrade: the interlock record is in the old format.",
   store_failure: "The robot could not save its interlock record to disk.",
   fault_source_gap: "The fault feed was lost (or the software just started); one-off faults in that gap may have been missed.",
+  continuity_pending: "The robot restarted cleanly, but it cannot prove on its own that no other run happened in between. Waiting for the site's start-up record; if the site cannot confirm it, a person must acknowledge.",
   unknown: "The robot is locked for a reason this console does not know.",
   ready: "Ready to acknowledge.",
   fault_present: "The fault is still active.",
@@ -43,7 +44,7 @@ const en = {
   done: "{id}: interlock cleared.",
   rejected: "{id} refused: {why}",
   failed: "Could not acknowledge: {why}",
-  locked: "Autonomous motion is blocked until this is acknowledged. Remote control still works.",
+  locked: "Autonomous motion is blocked until this is acknowledged. Remote control still works, except while a fatal fault is active (slow only if the fault status is unknown).",
 };
 type K = keyof typeof en;
 const zh: Record<K, string> = {
@@ -55,6 +56,7 @@ const zh: Record<K, string> = {
   upgrade: "升级后第一次启动：联锁记录是旧格式。",
   store_failure: "机器人存不了联锁记录（写不进磁盘）。",
   fault_source_gap: "故障来源断过（或软件刚启动），那段时间里只报一次的故障可能漏了。",
+  continuity_pending: "机器人上次正常退出，但它自己证明不了中间没有别的运行。等站点的启动记录证明；站点证明不了就要人确认。",
   unknown: "机器人锁着，原因这个页面不认识。",
   ready: "可以确认。",
   fault_present: "故障还在。",
@@ -69,7 +71,7 @@ const zh: Record<K, string> = {
   done: "{id}：联锁已解除。",
   rejected: "{id} 拒绝了：{why}",
   failed: "确认没成：{why}",
-  locked: "确认之前不能自主运动，遥控照常可用。",
+  locked: "确认之前不能自主运动。遥控照常可用；有致命故障时不能遥控，故障状态不明时只能慢速。",
 };
 const DICTS: Record<Lang, Record<K, string>> = { en, zh } as Record<Lang, Record<K, string>>;
 

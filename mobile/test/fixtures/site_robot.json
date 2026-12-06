@@ -32,13 +32,17 @@
         "ack_ready": false,
         "blockers": [],
         "category": "",
+        "continuity": false,
         "gen": 0,
-        "instance": "0123456789abcdef0123456789abcdef",
+        "instance": "c7dfd8bcf17eb8ca1ff967e95b605ce9",
         "items": "",
         "latched": false,
-        "source": "fresh",
+        "prev": null,
+        "prev_state": null,
+        "source": "snapshot",
         "store_error": ""
       },
+      "fault_continuity": {},
       "goto": {
         "autonomy": "autonomous",
         "max_speed_mps": 1.0,
@@ -111,8 +115,8 @@
     {
       "ack_reason": "",
       "ack_result": "accepted",
-      "command_id": "cmd-35fcdb75b2a3",
-      "issued_at": 1795744034225,
+      "command_id": "cmd-a2148311a4db",
+      "issued_at": 1796569846092,
       "issued_by": "incident:nvr",
       "kind": "goto",
       "payload": {
@@ -128,25 +132,25 @@
       },
       "priority": 80,
       "robot_id": "A",
-      "task_id": "incident-ba13c67bdccc"
+      "task_id": "incident-b357a766deb9"
     },
     {
       "ack_reason": "",
       "ack_result": "accepted",
-      "command_id": "cmd-055eff887e57",
-      "issued_at": 1795744033565,
+      "command_id": "cmd-4a1bad031f16",
+      "issued_at": 1796569845287,
       "issued_by": "alice",
       "kind": "abort",
       "payload": {},
       "priority": 0,
       "robot_id": "A",
-      "task_id": "task-7fd04becebfe"
+      "task_id": "task-1cb8a68731e1"
     },
     {
       "ack_reason": "",
       "ack_result": "accepted",
-      "command_id": "cmd-ab306d355cda",
-      "issued_at": 1795744032862,
+      "command_id": "cmd-b6ccdf325fa4",
+      "issued_at": 1796569844903,
       "issued_by": "alice",
       "kind": "goto",
       "payload": {
@@ -162,63 +166,77 @@
       },
       "priority": 60,
       "robot_id": "A",
-      "task_id": "task-7fd04becebfe"
+      "task_id": "task-1cb8a68731e1"
     }
   ],
   "devices": null,
-  "enrolled_at": 1795744032358,
+  "enrolled_at": 1796569843942,
   "events": [
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-d9379bfc9e",
       "data": {
-        "reason": "起飞前检查未通过: device_ready(急停处于按下状态)",
-        "task_id": "incident-ba13c67bdccc"
+        "code": "robot_not_ready",
+        "reason": "无法到达下一个点:急停按下了;回头补也没到:无法到达下一个点:急停按下了",
+        "task_id": "incident-b357a766deb9"
       },
       "kind": "task_failed",
-      "seq": 5,
-      "stamp": 1795744034475
+      "seq": 6,
+      "stamp": 1796569848644
     },
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-d9379bfc9e",
       "data": {
-        "distance_m": 0.16,
-        "task_id": "incident-ba13c67bdccc"
+        "distance_m": 0.2,
+        "task_id": "incident-b357a766deb9"
       },
       "kind": "task_progress",
-      "seq": 4,
-      "stamp": 1795744034474
+      "seq": 5,
+      "stamp": 1796569846283
     },
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-d9379bfc9e",
       "data": {
         "reason": "abort",
-        "task_id": "task-7fd04becebfe"
+        "task_id": "task-1cb8a68731e1"
       },
       "kind": "task_aborted",
-      "seq": 3,
-      "stamp": 1795744034123
+      "seq": 4,
+      "stamp": 1796569845870
     },
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-d9379bfc9e",
       "data": {
         "distance_m": 4.0,
-        "task_id": "task-7fd04becebfe"
+        "task_id": "task-1cb8a68731e1"
       },
       "kind": "task_progress",
-      "seq": 2,
-      "stamp": 1795744033095
+      "seq": 3,
+      "stamp": 1796569845087
     },
     {
-      "boot_id": "boot-88de8de467",
+      "boot_id": "boot-d9379bfc9e",
       "data": {
         "faults": []
       },
       "kind": "robot_fault",
+      "seq": 2,
+      "stamp": 1796569844235
+    },
+    {
+      "boot_id": "boot-d9379bfc9e",
+      "data": {
+        "held": true,
+        "held_for_s": 0.153,
+        "lost_count": 0,
+        "prev": null,
+        "reason": ""
+      },
+      "kind": "control_changed",
       "seq": 1,
-      "stamp": 1795744032506
+      "stamp": 1796569844234
     }
   ],
-  "expires_at": 1796744032359,
+  "expires_at": 1797569843943,
   "fresh": true,
   "held": null,
   "home_bad": false,
@@ -227,7 +245,7 @@
   "loc": {
     "anchored": true,
     "pose": {
-      "x": 0.36,
+      "x": 0.0,
       "y": 0.0,
       "yaw": 0.0
     },
@@ -268,9 +286,9 @@
   "standby_bad": false,
   "standby_countdown": null,
   "status": {
-    "boot_id": "boot-88de8de467",
+    "boot_id": "boot-d9379bfc9e",
     "control_epoch": 1,
-    "last_seen": 1795744034476,
+    "last_seen": 1796569848645,
     "online": true,
     "ready": {
       "control": true,
