@@ -2205,7 +2205,9 @@ class AgentRuntime:
           没有故障接口(没有任何故障证据,不能显示可确认);
         - ``store_error`` 锁存写不进盘;
         - ``not_stopped`` 没停稳;``motion_unknown`` 问不到运控停了没有。"""
-        out = []
+        out: list[str] = []
+        if self.fault_latch.latched is None:          # 没锁就没有要确认的(也不因此重发能力)
+            return out
         src = self._device_fault_contract()
         kind, _ = self._device_fault_state()
         if src == "none":

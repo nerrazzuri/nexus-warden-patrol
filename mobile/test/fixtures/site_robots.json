@@ -33,6 +33,9 @@
             "state": "off"
           },
           "fault_ack": {
+            "ack_ready": false,
+            "blockers": [],
+            "category": "",
             "gen": 0,
             "instance": "0123456789abcdef0123456789abcdef",
             "items": "",

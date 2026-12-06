@@ -141,3 +141,20 @@ async def test_确认_不恢复旧任务_新任务要重新派(台):
                                          "instance": t.rt.fault_latch.instance}, "a1", t.c))
     await t.拍(20)
     assert _ack(t.ears)["result"] == "accepted" and abs(t.dog.x - x) < 0.05
+
+
+
+async def test_没锁时_没有挡着的原因_运控状态变了也不重发能力(台):
+    """回归(12-06 固定 SHA 回归抓到):没锁时 blockers 曾带 motion_unknown,状态一变就重发能力,
+    把站点那边的能力盖了(站点排程测试 11 条红)。没锁 = 没有要确认的 = 空、不重发。"""
+    t = 台
+    await t.连()
+    await t.拍(3)
+    assert t.rt.fault_latch.latched is None
+    assert t.rt._ack_blockers() == [] and _fa(t)["blockers"] == []
+    n = len(t.ears.by["capabilities"])
+    t.rt._stopped_now = False                        # 没锁时这些不该影响能力
+    await t.拍(3)
+    t.rt._stopped_now = None
+    await t.拍(3)
+    assert len(t.ears.by["capabilities"]) == n
