@@ -105,7 +105,7 @@ done
 
 # ---- 打码(机密不离开这台机器)。只认「整段」的键名(api_key、token、wifi_psk),不碰 keyframes 这种
 K='(pin|pass|passwd|password|key|token|secret|psk)'
-LOGV='s/(bearer[[:space:]]+|authorization:[[:space:]]*basic[[:space:]]+|token[=:][[:space:]]*|password[=:][[:space:]]*|passwd[=:][[:space:]]*|pwd[=:][[:space:]]*|pass[=:][[:space:]]*|secret[=:][[:space:]]*|psk[=:][[:space:]]*|pin[=:][[:space:]]*)[^[:space:]"&]+/\1***/Ig'
+LOGV='s/(^|[^[:alnum:]])(bearer[[:space:]]+|authorization:[[:space:]]*basic[[:space:]]+|token[=:][[:space:]]*|password[=:][[:space:]]*|passwd[=:][[:space:]]*|pwd[=:][[:space:]]*|pass[=:][[:space:]]*|secret[=:][[:space:]]*|psk[=:][[:space:]]*|pin[=:][[:space:]]*)[^[:space:]"&]+/\1\2***/Ig'
 # SF7(开发阶段 4):URL 里带的账号密码(rtsp://用户:口令@主机,热像 RTSP 就是这样)在哪种文件里都打码
 URLC='s#([[:alpha:]][[:alnum:]+.-]*://)[^/@[:space:]"'"'"':]+:[^/@[:space:]"'"'"']+@#\1***:***@#g'
 # DEV-42:JSON 转义了斜杠的(rtsp:\/\/用户:口令@)、百分号编码的(rtsp%3A%2F%2F用户%3A口令%40)也打
@@ -114,9 +114,77 @@ URLP='s#(%3A%2F%2F)[^%[:space:]"'"'"'&/]+%3A[^[:space:]"'"'"'&/]+%40#\1***%3A***
 # 日志里夹着的 JSON(「"password": "…"」)跟 JSON 文件一样打
 JSTR="s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"***\"/Ig"
 red() { find "$S" -type f \( "$@" \) -print0 | xargs -0 -r sed -i -E "${SEDARGS[@]}"; }
+# D58 SF7:所有文本文件都打 —— Basic / Bearer 认证、PEM 私钥块(整块)、自由文本里的 PIN
+BASIC='s/\b(basic|bearer)[[:space:]]+[A-Za-z0-9+\/=._~-]{4,}/\1 ***/Ig'
+PINF='s/\b(pin|passcode)([[:space:]]+(code|is|number))?[[:space:]]*[:=]?[[:space:]]+[^[:space:]"&,;]+/\1\2 ***/Ig'
+PEMB='/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/{/-----(BEGIN|END) /!s/.*/***/}'
+SEDARGS=(-e "$BASIC" -e "$PINF" -e "$PEMB"); red -name '*.log' -o -name '*.txt' -o -name '*.json' -o -name '*.yaml' -o -name '*.yml' -o -name 'env*'
+# 收集范围之外的文本(按名字分不到上面任何一类的,如 .conf / .ini / env2):也按通用的「键 = 值」、URL 打
+SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e "$BASIC" -e "$PINF" -e "$PEMB" -e "$LOGV" -e "s/^([[:space:]]*([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?[[:space:]]*[=:][[:space:]]*).+/\1***/I")
+red ! -name '*.log' ! -name '*.txt' ! -name '*.json' ! -name '*.yaml' ! -name '*.yml' ! -name 'env' ! -name '*.pcd' ! -name '*.pgm' ! -name '*.pbm' ! -name '*.mm' ! -name '*.db3' ! -name '*.mcap' ! -name '*.gz'
+# 按结构再打一遍(JSON:秘密键下任何类型的值、下一行的值、数组;中性键 value 旁边 type 是秘密类的;
+# YAML:秘密键下的列表 / 块)。没有 python3 或解析不了:记一条残留 → 整包不可外发(不靠猜)
+mkdir -p "$S/redaction"
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$S" "$K" <<'PY' >> "$S/redaction/${ROLE:-x}.structural.residue.tsv" 2>/dev/null || printf '%s\t0\tstructural_failed\n' "-" >> "$S/redaction/${ROLE:-x}.structural.residue.tsv"
+import json, os, re, sys
+root, k = sys.argv[1], sys.argv[2]
+KEY = re.compile(r"(^|[_.-])" + k + r"s?($|[_.-])", re.I)
+WORD = re.compile(r"^" + k + r"$", re.I)
+def walk(o):
+    if isinstance(o, dict):
+        sens = any(isinstance(v, str) and WORD.match(v) for v in o.values())
+        return {kk: ("***" if KEY.search(kk) or (sens and kk.lower() in ("value", "data", "val"))
+                     else walk(v)) for kk, v in o.items()}
+    if isinstance(o, list):
+        return [walk(v) for v in o]
+    return o
+for d, _, fs in os.walk(root):
+    if os.path.basename(d) == "redaction":
+        continue
+    for f in fs:
+        p = os.path.join(d, f)
+        rel = os.path.relpath(p, root)
+        if f.endswith(".json"):
+            raw = ""
+            try:
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    raw = fh.read()
+                if not raw.strip():
+                    continue
+                o = json.loads(raw)
+            except (OSError, ValueError):
+                # 不是 JSON(命令失败的说明之类):里面有秘密类字样才算没法可靠打码
+                if not raw or re.search(k, raw, re.I):
+                    print(f"{rel}\t0\tjson_unparsed")
+                continue
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump(walk(o), fh, ensure_ascii=False, indent=1)
+        elif f.endswith((".yaml", ".yml")):
+            try:
+                lines = open(p, encoding="utf-8").read().split("\n")
+            except (OSError, ValueError):
+                print(f"{rel}\t0\tyaml_unreadable")
+                continue
+            out, ind = [], None
+            for ln in lines:
+                cur = len(ln) - len(ln.lstrip(" "))
+                if ind is not None and ln.strip() and (cur > ind or (cur == ind and ln.lstrip().startswith("- "))):
+                    out.append(" " * cur + ("- ***" if ln.lstrip().startswith("- ") else "***"))
+                    continue
+                ind = None
+                m = re.match(r"^(\s*)([^#:\s][^:]*):\s*$", ln)
+                if m and KEY.search(m.group(2).strip().strip("\"'")):
+                    ind = len(m.group(1))
+                out.append(ln)
+            open(p, "w", encoding="utf-8").write("\n".join(out))
+PY
+else
+  printf '%s\t0\tstructural_unavailable\n' "-" >> "$S/redaction/${ROLE:-x}.structural.residue.tsv"
+fi
 SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e "$JSTR" -e "$LOGV" -e 's/\b([0-9a-fA-F]{8})[0-9a-fA-F]{16,}\b/\1…/g'); red -name '*.log' -o -name '*.txt'
 # JSON:字符串值、以及不带引号的数字值(SF7:数字 PIN)都打
-SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"***\"/Ig" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)-?[0-9][0-9.eE+-]*/\1\"***\"/Ig" -e "$LOGV"); red -name '*.json'
+SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"***\"/Ig" -e "s/(\"([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?\"[[:space:]]*:[[:space:]]*)-?[0-9][^,}[:space:]]*/\1\"***\"/Ig" -e "$LOGV"); red -name '*.json'
 SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e "s/^([[:space:]]*([[:alnum:]]*[_.-])?$K([_.-][[:alnum:]_.-]*)?:[[:space:]]+)[^[:space:]#].*/\1***/Ig" -e "$LOGV"); red -name '*.yaml' -o -name '*.yml'
 SEDARGS=(-e "$URLC" -e "$URLE" -e "$URLP" -e 's/^([^#=[:space:]]*(PIN|PASS|KEY|TOKEN|SECRET|PSK)[^=]*=).*/\1***/I'); red -name 'env'
 # DEV-42 SF7:打完码再核一遍 —— 这台机器上已知的机密值(env 里 PIN/PASS/KEY/TOKEN/SECRET/PSK 的值、
