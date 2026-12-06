@@ -3861,7 +3861,14 @@ class _Handler(TlsHandlerMixin):
             if got != inst:
                 raise HttpError(409, f"{robot_id} 重启过(你看到的是上一次启动的锁存):"
                                      "刷新后重看故障再确认")
+        # D52:机器人报了「此刻能不能确认」就先按它挡(故障在 / 不明、存储坏、没停稳、没有故障接口);
+        # 机器人收到时还会再核一遍。老代理不报这个字段就只靠机器人核。
+        if fa.get("ack_ready") is False:
+            bl = [str(b) for b in fa.get("blockers") or []][:8]
+            raise HttpError(409, f"{robot_id} 现在不能确认:" + (", ".join(bl) or "没有锁存")
+                            + "(机器人能力 fault_ack.blockers)")
         self._audit_detail = {"gen": gen, "instance": inst, "latched": bool(fa.get("latched")),
+                              "category": str(fa.get("category") or "")[:40],
                               "items": str(fa.get("items") or "")[:500]}
         from nexwar_site.dispatcher import VIDEO_COMMAND_TTL_MS
         payload = {"confirm": True, "gen": gen, "by": str(user)}

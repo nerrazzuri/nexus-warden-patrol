@@ -254,6 +254,52 @@ List<String> robotPostures(Map<String, dynamic>? view) {
   return modes is List ? modes.whereType<String>().toList() : const <String>[];
 }
 
+/// D52 安全联锁：机器人报的锁存状态（没锁、老代理没这个能力 → null）。
+Map<String, dynamic>? robotInterlock(Map<String, dynamic>? view) {
+  final caps = view?['capabilities'];
+  final tasks = caps is Map ? caps['tasks'] : null;
+  final fa = tasks is Map ? tasks['fault_ack'] : null;
+  return fa is Map && fa['latched'] == true ? fa.cast<String, dynamic>() : null;
+}
+
+/// 锁存类别说人话（机器人报的 `fault_ack.category`）。
+String interlockCategory(Object? cat) => switch (cat) {
+      'first_install' => tr('First start after install: no record that the robot was ever checked.',
+          '装好后第一次启动：没有任何检查过的记录。'),
+      'fault' => tr('A fatal fault was reported. It has cleared, but a person must confirm it was dealt with.',
+          '报过致命故障，现在已经消了，要人确认处理过。'),
+      'abnormal_restart' => tr('The robot software did not shut down cleanly last time (crash, power loss or kill).',
+          '机器人软件上次没有正常退出（崩溃、掉电或被杀）。'),
+      'upgrade' => tr('First start after an upgrade: the interlock record is in the old format.',
+          '升级后第一次启动：联锁记录是旧格式。'),
+      'store_failure' => tr('The robot could not save its interlock record to disk.', '机器人存不了联锁记录（写不进磁盘）。'),
+      'fault_source_gap' => tr('The fault feed was lost (or the software just started); one-off faults in that gap may have been missed.',
+          '故障来源断过（或软件刚启动），那段时间里只报一次的故障可能漏了。'),
+      _ => tr('The robot is locked for a reason this app does not know.', '机器人锁着，原因这个 App 不认识。'),
+    };
+
+/// 为什么现在不能确认（空 = 可以）。只有机器人说 `ack_ready` 才可以；离线、没权限也不行。
+List<String> interlockBlockers(Map<String, dynamic>? view, Map<String, dynamic> fa, {required bool canManage}) {
+  final out = <String>[];
+  if (view?['fresh'] != true) out.add(tr('The robot is offline.', '机器人离线。'));
+  if (!canManage) out.add(tr('Only an admin or engineer can acknowledge.', '只有管理员、工程师能确认。'));
+  final bl = (fa['blockers'] as List? ?? const []).map((e) => '$e').toList();
+  for (final b in bl) {
+    out.add(switch (b) {
+      'fault_present' => tr('The fault is still active.', '故障还在。'),
+      'fault_unknown' => tr('Current fault status cannot be read.', '读不到当前故障状态。'),
+      'no_fault_source' => tr('This robot has no fault interface: there is no fault evidence to acknowledge.',
+          '这台机器人没有故障接口，没有故障证据可以确认。'),
+      'store_error' => tr("The robot's disk is not writable.", '机器人的磁盘写不进。'),
+      'not_stopped' => tr('The robot is still moving. Wait until it has stopped.', '机器人还在动，等它停稳。'),
+      'motion_unknown' => tr('Cannot tell whether the robot has stopped.', '不知道机器人停了没有。'),
+      _ => b,
+    });
+  }
+  if (fa['ack_ready'] != true && bl.isEmpty) out.add(tr('Current fault status cannot be read.', '读不到当前故障状态。'));
+  return out;
+}
+
 bool robotCan(Map<String, dynamic>? view, String task) {
   final caps = view?['capabilities'];
   final tasks = caps is Map ? caps['tasks'] : null;
@@ -968,6 +1014,11 @@ abstract class SiteApi {
   /// 在当前位置标原点（W00c6f）。同名的点登记在别的图上时站点回 409 带 `name_taken`，
   /// 人确认之后 [replace] 为真再发一次。
   Future<Map<String, dynamic>> markHome(String robotId, {String name = '', bool replace = false});
+
+  /// D52 安全联锁确认（管理员、工程师）：[gen]、[instance] 是界面上看到的那次锁存（能力
+  /// `fault_ack.gen` / `.instance`）。站点 409 = 此刻不能确认或界面旧了；200 回 `{ack}`，机器人拒了
+  /// `ack.result == 'rejected'` 带原因。
+  Future<Map<String, dynamic>> faultAck(String robotId, int gen, String instance);
 
   /// 运行记录（W00c5d，决策 8：证据都在站点）：最近的在前；[robotId] 给了只要这台狗的；[mission]
   /// 给了只要这个任务的（W17：告警带的 `task_id`，到了拍的现场照片在那一趟里）。
@@ -2194,6 +2245,11 @@ class SiteClient implements SiteApi {
   Future<Map<String, dynamic>> procLog(String robotId, String name, {int bytes = 0}) async =>
       _map(await _send('GET', '/api/robots/${Uri.encodeComponent(robotId)}/logs/'
           '${Uri.encodeComponent(name)}${bytes > 0 ? '?bytes=$bytes' : ''}'));
+
+  @override
+  Future<Map<String, dynamic>> faultAck(String robotId, int gen, String instance) async =>
+      _map(await _send('POST', '/api/robots/${Uri.encodeComponent(robotId)}/fault-ack',
+          <String, dynamic>{'confirm': true, 'gen': gen, 'instance': instance}));
 
   @override
   Future<Map<String, dynamic>> markHome(String robotId,

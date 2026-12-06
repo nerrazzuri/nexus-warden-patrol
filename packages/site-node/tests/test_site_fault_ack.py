@@ -48,11 +48,18 @@ def test_故障确认_保安不行_世代不对拒_故障还在机器人拒_消�
     code, d = s.req("POST", "/api/robots/A/fault-ack",
                     {"confirm": True, "gen": gen, "instance": "old-boot"}, token=alice)
     assert code == 409 and "重启" in str(d), d
+    # D52:机器人能力说此刻不能确认(故障还在)→ 站点直接 409,原因带 blockers
+    assert fa["ack_ready"] is False and "fault_present" in fa["blockers"]
+    code, d = s.req("POST", "/api/robots/A/fault-ack", body, token=alice)
+    assert code == 409 and "fault_present" in str(d), d
+    # 站点看到的能力是旧的(说能确认)也没用:机器人收到时再核一遍,拒(回执原样回)
+    s.disp.clients["A"].capabilities.tasks["fault_ack"] = dict(fa, ack_ready=True, blockers=[])
     code, d = s.req("POST", "/api/robots/A/fault-ack", body, token=alice)
     assert code == 200 and d["ack"]["result"] == "rejected" \
         and d["ack"]["reason"].startswith("fault_present"), ("故障还在,机器人拒(回执原样回)", d)
     s.dog.clear_faults()
     _等(lambda: s.agent._device_fault_state() == ("", ""))   # 机器人读到干净的一拍
+    _等(lambda: s.disp.clients["A"].capabilities.tasks["fault_ack"].get("ack_ready"))
     code, d = s.req("POST", "/api/robots/A/fault-ack", body, token=alice)
     assert code == 200 and d["ack"]["result"] == "accepted" and d["ack"]["data"]["cleared"], \
         d["ack"].get("reason")
@@ -66,6 +73,7 @@ def test_故障确认_保安不行_世代不对拒_故障还在机器人拒_消�
                                  for a in oks), oks
     det = oks[0]["detail"]
     assert det["gen"] == gen and det["latched"] and "左前腿过流" in det["items"], det
+    assert det["category"] == "fault", det
     _等(lambda: s.disp.clients["A"].capabilities.tasks["fault_ack"]["latched"] is False)
 
 

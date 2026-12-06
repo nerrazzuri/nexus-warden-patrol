@@ -140,6 +140,7 @@ class SiteRobotPage extends StatefulWidget {
   static const Key relocAutoKey = Key('btn-reloc-auto');
   static const Key manualKey = Key('btn-manual-only');
   static const Key renameKey = Key('btn-rename');
+  static const Key interlockKey = Key('btn-interlock-ack');
   static const Key nameFieldKey = Key('robot-name-field');
   static const Key nameSaveKey = Key('robot-name-save');
   static const Key unbindKey = Key('btn-unbind');
@@ -600,6 +601,33 @@ class _SiteRobotPageState extends State<SiteRobotPage> with NwAsk {
 
   /// 在当前位置标原点（W00c6f，管理员）：确认之后狗用它此刻的位置当这张图上的原点（W13a：原点跟待命点
   /// 分开了 —— 这张图上还没有待命点时，站点顺手用它建一个默认的）。
+  /// D52：先弹声明（不是位置证明、不恢复旧任务），再带世代、实例号发；站点 409 / 机器人拒了原样说。
+  Future<void> _ackInterlock(Map<String, dynamic> fa) async {
+    final ok = await askYes(tr('Acknowledge Safety Interlock', '确认安全联锁'),
+        body: tr(
+            'Acknowledge the safety interlock on ${widget.robotId}? You are declaring that the fault was dealt with and '
+                'the robot is safe where it stands. This is not a check of its position. Earlier tasks will not resume; '
+                'send new ones after this.',
+            '确认 ${widget.robotId} 的安全联锁？你在声明：故障已经处理、机器人在原地是安全的。这不是对它位置的核对。'
+                '之前的任务不会自己接着走，确认后重新派。'),
+        ok: tr('Acknowledge', '确认'),
+        okKey: const Key('interlock-go'),
+        danger: true);
+    if (!ok) return;
+    String msg;
+    try {
+      final r = await widget.api.faultAck(widget.robotId, (fa['gen'] as num).toInt(), '${fa['instance'] ?? ''}');
+      final a = r['ack'];
+      msg = a is Map && a['result'] == 'accepted'
+          ? tr('${widget.robotId}: interlock cleared', '${widget.robotId}：联锁已解除')
+          : tr('${widget.robotId} refused: ${a is Map ? a['reason'] : '?'}', '${widget.robotId} 拒绝了：${a is Map ? a['reason'] : '?'}');
+    } on SiteError catch (e) {
+      msg = tr('Could not acknowledge: ${e.message}', '确认没成：${e.message}');
+    }
+    _say(msg);
+    unawaited(_reload(quiet: true));
+  }
+
   Future<void> _markHome() async {
     final ok = await askYes(tr('Mark origin here', '在这儿标原点'),
         body: tr(
@@ -1344,7 +1372,30 @@ class _SiteRobotPageState extends State<SiteRobotPage> with NwAsk {
       if (maps && robotCan(v, 'mapping_trail'))
         nwOpButton(c, const Key('btn-mapping-trail'), tr('Bag recording trail', '录包轨迹'), _openTrail),
     ];
+    final lock = robotInterlock(v);
+    final lockNo = lock == null ? const <String>[] : interlockBlockers(v, lock, canManage: manage);
     return [
+      // D52 安全联锁：锁着才显示；能不能确认照机器人报的（机器人收到时还会再核一遍）
+      if (lock != null)
+        nwRobotSection(c, tr('Safety interlock', '安全联锁'), key: const Key('robot-interlock'), [
+          Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text(interlockCategory(lock['category']),
+                  key: const Key('interlock-category'), style: NwText.bodyMedium.copyWith(color: c.text))),
+          if (lock['category'] == 'fault' && '${lock['items'] ?? ''}'.isNotEmpty)
+            Text('${lock['items']}', style: NwText.bodySmall.copyWith(color: c.textSecondary)),
+          Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text(tr('Autonomous motion is blocked until this is acknowledged. Remote control still works.',
+                      '确认之前不能自主运动，遥控照常可用。'),
+                  style: NwText.bodySmall.copyWith(color: c.textSecondary))),
+          for (final b in lockNo) check(false, b, key: ValueKey('interlock-no-$b')),
+          if (lockNo.isEmpty) check(true, tr('Ready to acknowledge.', '可以确认。'), key: const Key('interlock-ready')),
+          Align(
+              alignment: Alignment.centerLeft,
+              child: _small(c, SiteRobotPage.interlockKey, tr('Acknowledge Safety Interlock', '确认安全联锁'),
+                  lockNo.isEmpty ? () => unawaited(_ackInterlock(lock)) : null)),
+        ]),
       nwRobotSection(c, tr('General', '基本'), key: const Key('robot-general'), [
         _row(c, tr('Name', '名字'), v?['name'] is String && '${v!['name']}'.isNotEmpty ? '${v['name']}' : widget.robotId,
             action: manage ? _small(c, SiteRobotPage.renameKey, tr('Edit', '改'), () {

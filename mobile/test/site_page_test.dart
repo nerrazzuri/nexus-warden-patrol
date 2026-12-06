@@ -1139,6 +1139,20 @@ class FakeApi implements SiteApi {
       'ack': superviseAck ?? <String, dynamic>{'result': 'accepted'}};
   }
 
+  /// D52 安全联锁确认：回什么（默认机器人收下）；给了 [faultAckError] 就抛它。
+  Map<String, dynamic> faultAckReply = <String, dynamic>{
+    'ack': <String, dynamic>{'result': 'accepted', 'data': <String, dynamic>{'cleared': true}},
+  };
+  SiteError? faultAckError;
+
+  @override
+  Future<Map<String, dynamic>> faultAck(String robotId, int gen, String instance) async {
+    calls.add('faultAck $robotId $gen $instance');
+    final err = faultAckError;
+    if (err != null) throw err;
+    return faultAckReply;
+  }
+
   /// 标原点不带 replace 时抛它（W54：名字在旧版本上登记过，站点回 409 带 name_taken）。
   SiteError? markHomeError;
 

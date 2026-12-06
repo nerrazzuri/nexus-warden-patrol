@@ -238,7 +238,7 @@ export function Console({ me, onOut }: { me: Me; onOut: (note?: string) => void 
               {route.page === "admin/users" && pageAllowed(route.page, me.role) && <UsersPage me={me.name} say={say} now={now} />}
               {route.page === "admin/robots" && <RobotsPage key={route.robot ?? ""} say={say} now={now} units={units} readOnly={!admin} role={me.role} robot={route.robot} alerts={alerts} refresh={refresh} />}
               {route.page === "admin/system" && <SystemPage2 me={me} now={now} say={say} />}
-              {route.page === "admin/diag" && <DiagPage say={say} />}
+              {route.page === "admin/diag" && <DiagPage say={say} role={me.role} />}
               {route.page === "admin/activity" && pageAllowed(route.page, me.role) && <ActivityPage now={now} role={me.role} />}
               {route.page === "admin/mapedit" && <MapEditPage say={say} target={editTarget(location.hash)} />}
               {route.page === "admin/upgrade" && <UpgradePage say={say} />}

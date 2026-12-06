@@ -930,7 +930,14 @@ class AgentRuntime:
         核确认请求,看的得是新的。"""
         fl = self.fault_latch
         self._fault_state_now()                       # 致命故障在就锁上(不等运动许可那一拍)
-        now = (fl.latched, fl.gen, fl.store_error, self._device_fault_contract())
+        if fl.latched is not None:                    # D52:停稳没有(确认入口要看)
+            try:
+                self._stopped_now = bool(await self.hal.stopped())
+            except Exception:
+                log.exception("问运控停了没有出错(故障确认入口按不知道算)")
+                self._stopped_now = None
+        now = (fl.latched, fl.gen, fl.store_error, self._device_fault_contract(),
+               tuple(self._ack_blockers()))
         if now != self._latch_told and self.transport.connected:
             self._latch_told = now
             await self._publish_caps()
@@ -1178,11 +1185,16 @@ class AgentRuntime:
             # SF4:致命故障消了以后的人工确认(锁存着才有内容)
             fl = self.fault_latch
             src = self._device_fault_contract()
+            blockers = self._ack_blockers()
             out["fault_ack"] = {"latched": fl.latched is not None, "items": fl.latched or "",
                                 "gen": fl.gen, "instance": fl.instance,
-                                "store_error": fl.store_error, "source": src}
+                                "store_error": fl.store_error, "source": src,
+                                # D52:哪一类锁存、此刻能不能确认、挡着的是什么(界面照这个显示)
+                                "category": self._latch_category(),
+                                "ack_ready": fl.latched is not None and not blockers,
+                                "blockers": blockers}
             # 记下发出去的是哪个状态:_watch_fault_latch 只在真变了时重发(不白白重发一遍能力)
-            self._latch_told = (fl.latched, fl.gen, fl.store_error, src)
+            self._latch_told = (fl.latched, fl.gen, fl.store_error, src, tuple(blockers))
             # W17:goto 到了能拍一张(事件派遣的现场照片,跟巡检点位的照片一样归档、传站点)。只报配了
             # 取流的相机;一路都没有就不报(站点不带 photo)。
             from nexwar_contract.mission import CAMERAS
@@ -1813,7 +1825,7 @@ class AgentRuntime:
         if kind == "mark_home":
             return await self._mark_home(cmd)
         if kind == "fault_ack":
-            return self._fault_ack(cmd.payload)
+            return await self._fault_ack(cmd.payload)
         if kind == "auto_voice":
             return await self._auto_voice(cmd.payload)
         if kind == "zones_set":
@@ -2171,7 +2183,44 @@ class AgentRuntime:
         fc = getattr(dev, "fault_contract", None)
         return str(fc()) if callable(fc) else ""
 
-    def _fault_ack(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
+    def _latch_category(self) -> str:
+        """D52:锁存是哪一类(界面分开说;确认的条件都一样)。没锁 = 空。"""
+        from nexwar_agent import fault_latch as F
+        fl = self.fault_latch
+        if fl.latched is None:
+            return ""
+        if fl.store_error or fl.latched == F.STORE_WHY:
+            return "store_failure"
+        return {F.MISSING_WHY: "first_install", F.ABNORMAL_WHY: "abnormal_restart",
+                F.OLD_FORMAT_WHY: "upgrade", FAULT_START_WHY: "fault_source_gap",
+                FAULT_GAP_WHY: "fault_source_gap"}.get(fl.latched, "fault")
+
+    def _ack_blockers(self) -> list[str]:
+        """D52:此刻确认会被拒的原因(机器人确认时再核一遍,这里只给界面看)。
+
+        - ``fault_present`` 致命故障还在;``fault_unknown`` 读不到 / 过期;``no_fault_source`` 这台
+          没有故障接口(没有任何故障证据,不能显示可确认);
+        - ``store_error`` 锁存写不进盘;
+        - ``not_stopped`` 没停稳;``motion_unknown`` 问不到运控停了没有。"""
+        out = []
+        src = self._device_fault_contract()
+        kind, _ = self._device_fault_state()
+        if src == "none":
+            out.append("no_fault_source")
+        elif kind == "fatal":
+            out.append("fault_present")
+        elif kind:
+            out.append("fault_unknown")
+        if self.fault_latch.store_error:
+            out.append("store_error")
+        st = getattr(self, "_stopped_now", None)
+        if st is None:
+            out.append("motion_unknown")
+        elif not st:
+            out.append("not_stopped")
+        return out
+
+    async def _fault_ack(self, p: dict[str, Any]) -> str | tuple[str, dict[str, Any]]:
         """SF4:人确认致命故障已处理(``{"confirm": true, "gen": 世代, "by": 谁}``)。
 
         - 世代号要跟当前锁存对上(确认竞态:确认那一刻又锁了新内容就拒,``stale_gen``);
@@ -2189,11 +2238,21 @@ class AgentRuntime:
         inst = p.get("instance")
         if not isinstance(inst, str) or not inst:
             return "payload: instance 要是字符串(能力 fault_ack.instance,确认的是哪一次启动的锁存)"
+        if self._device_fault_contract() == "none":
+            return "no_fault_source: 这台没有故障接口,没有故障证据可确认"
         kind, txt = self._device_fault_state()
         if kind == "fatal":
             return f"fault_present: 致命故障还在:{txt}"
         if kind:
             return f"fault_unknown: 读不到当前故障状态,不能确认:{txt}"
+        # D52:锁着的时候停稳了才收(确认那一刻再问一次运控,不用缓存);没锁存的重复确认是空操作
+        if self.fault_latch.latched is not None:
+            try:
+                stopped = bool(await self.hal.stopped())
+            except Exception as exc:  # noqa: BLE001 - 问不到 = 不知道,不收
+                return f"motion_unknown: 问不到机器人停了没有:{exc}"[:200]
+            if not stopped:
+                return "not_stopped: 机器人还在动,停稳以后再确认"
         was = self.fault_latch.latched
         why = self.fault_latch.ack(gen, by=by, instance=inst)
         if why:

@@ -6,6 +6,7 @@ import { useLoad } from "./admin";
 import { BundlePanel, ProblemList } from "./bundlepanel";
 import { nameOf } from "./data";
 import { lang, t, type Key } from "./i18n";
+import { InterlockPanel } from "./interlock";
 import type { Robot } from "./model";
 import { RobotOps } from "./remoteops";
 import { checkText, SiteSpan } from "./sitetext";
@@ -34,7 +35,7 @@ export function deviceText(id: string): string {
   return id;
 }
 
-export function DiagPage({ say }: { say: (s: string) => void }) {
+export function DiagPage({ say, role = "" }: { say: (s: string) => void; role?: string }) {
   const [health, reload] = useLoad<Health>("/api/health");
   const [robots, reloadRobots] = useLoad<{ robots: DevRobot[] }>("/api/robots");
   useEffect(() => {
@@ -67,6 +68,7 @@ export function DiagPage({ say }: { say: (s: string) => void }) {
       {(robots?.robots ?? []).filter((r) => !r.revoked).map((r) => (
         <section key={r.robot_id} class="panel checklist" data-robot={r.robot_id}>
           <h2>{nameOf(r.robot_id)}</h2>
+          <InterlockPanel robot={r} role={role} say={say} onDone={reloadRobots} />
           <ul class="plain">
             <li class={r.fresh ? "chk ok" : "chk bad"}><span class="mark" aria-hidden="true">{r.fresh ? "✓" : "✕"}</span><b>{t("diagOnline")}</b></li>
             {(r.devices?.items ?? []).map((d) => (
