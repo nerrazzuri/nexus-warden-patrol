@@ -47,7 +47,7 @@ SETS = [(P0 / "m" / s, s, mp, next((k for k in ("static", "amb", "vs1202") if s.
                       ("NARROW-1120", M1120), ("NARROW-1120-static", M1120),
                       ("SD1203-POC", SD03), ("SD1203-POC-static", SD03), ("SD1203-POC-amb", SD03),
                       ("SD1203-POC-vs1202", SD02)]]
-for d in sorted((RN / "p5/r51wm").glob("*__on__*")):
+for d in sorted(list((RN / "p5/r51wm").glob("*__on__*")) + list((RN / "p6/r62wm").glob("*__on__*"))):
     if "." in d.name or not (d / "rows_L.jsonl").exists():
         continue
     qs, mk = d.name.split("__on__")
