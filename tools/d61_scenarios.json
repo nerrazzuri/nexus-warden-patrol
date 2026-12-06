@@ -1,0 +1,7 @@
+{
+  "note": "D61(开发第 6 阶段):SF10 路网任务语义的对照场景。墙在地图里(路线检查看得见);roadnet_L 本身在 tools/navbench_scenarios.json。",
+  "scenarios": [
+    {"name": "d61_roadnet_bypass", "note": "路网上一个 0.4 m 方柱(在地图里):要在走廊里绕过去,不抄直线", "start": [1.5, 4.0, 0], "goal": [10.5, 4.0, 0], "walls": [[5.8, 5.8, 6.2, 6.2]], "route_net": {"nodes": [{"id": "A", "x": 2.0, "y": 6.0}, {"id": "B", "x": 10.0, "y": 6.0}], "edges": [["A", "B"]]}, "must_pass": [[4.0, 6.0, 0.5], [8.0, 6.0, 0.5]], "expect": "reach"},
+    {"name": "d61_roadnet_closed", "note": "路网走廊被墙整个截断(直线那边是通的):不许抄直线,停下报原因", "start": [1.5, 4.0, 0], "goal": [10.5, 4.0, 0], "walls": [[5.8, 5.0, 6.2, 7.9]], "route_net": {"nodes": [{"id": "A", "x": 2.0, "y": 6.0}, {"id": "B", "x": 10.0, "y": 6.0}], "edges": [["A", "B"]]}, "expect": "fail"}
+  ]
+}

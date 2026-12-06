@@ -37,7 +37,7 @@ from typing import Any
 import numpy as np
 
 from nexwar_agent import obstacles as obstacles_mod
-from nexwar_agent import route_check, route_ident
+from nexwar_agent import route_check, route_ident, route_task
 from nexwar_agent.bridges.hal_nav import HalNavBackend
 from nexwar_agent.bridges.planned_nav import PlannedNavBackend, _heading
 from nexwar_contract import errcodes
@@ -410,6 +410,83 @@ def _corner_poses(pts: list[tuple[float, float]], yaw0: float, yaw_goal: float
     return out
 
 
+#: D61:路网拐角改成圆弧(控制器 MPPI / RPP 照不了「拐角原地转」:R55 / 12-06 复现里在拐角放弃)。
+#: 半径 PROVISIONAL;切线长度不超过相邻两段的 :data:`FILLET_MAX_FRAC`;转角大于
+#: :data:`FILLET_MAX_TURN_RAD`(近乎掉头)照旧原地转
+FILLET_R_M = 0.5
+FILLET_MAX_FRAC = 0.45
+FILLET_MAX_TURN_RAD = math.radians(150.0)
+FILLET_STEP_M = 0.05
+#: D61:要执行的路开头的方向跟机器人朝向差超过这么多 → 先原地转(查过的路本来就是「起点原地转」),
+#: 再把路交给控制器(MPPI 起步不原地转,直接往前开,偏出走廊)
+PRE_ROTATE_RAD = math.radians(45.0)
+PRE_ROTATE_DONE_RAD = math.radians(10.0)
+
+
+def _fillet_poses(pts: list[tuple[float, float]], yaw0: float, yaw_goal: float
+                  ) -> list[tuple[float, float, float]]:
+    """D61:跟 :func:`_corner_poses` 一样,但**中间的**拐角走圆弧(切线朝向);起点、终点照旧原地转。
+    圆弧在两段折线的夹角里面,离拐点最多 r·(1/cos(θ/2) − 1),走廊半宽内。"""
+    q = [pts[0]]
+    for x, y in pts[1:]:
+        if math.dist(q[-1], (x, y)) >= 1e-6:
+            q.append((x, y))
+    if len(q) < 3:
+        return _corner_poses(q, yaw0, yaw_goal)
+    poly: list[tuple[float, float, float | None]] = [(q[0][0], q[0][1], None)]
+    for k in range(1, len(q) - 1):
+        a, p_, b = q[k - 1], q[k], q[k + 1]
+        h1, h2 = math.atan2(p_[1] - a[1], p_[0] - a[0]), math.atan2(b[1] - p_[1], b[0] - p_[0])
+        th = math.remainder(h2 - h1, 2 * math.pi)
+        if abs(th) < 1e-3 or abs(th) > FILLET_MAX_TURN_RAD:
+            poly.append((p_[0], p_[1], None))
+            continue
+        t = min(FILLET_R_M * math.tan(abs(th) / 2),
+                FILLET_MAX_FRAC * math.dist(a, p_), FILLET_MAX_FRAC * math.dist(p_, b))
+        r = t / math.tan(abs(th) / 2)
+        sx, sy = p_[0] - math.cos(h1) * t, p_[1] - math.sin(h1) * t
+        side = 1.0 if th > 0 else -1.0
+        cx, cy = sx - side * math.sin(h1) * r, sy + side * math.cos(h1) * r
+        n = max(2, math.ceil(abs(th) * r / FILLET_STEP_M))
+        for i in range(n + 1):
+            h = h1 + th * i / n
+            poly.append((cx + side * math.sin(h) * r, cy - side * math.cos(h) * r, h))
+    poly.append((q[-1][0], q[-1][1], None))
+    out: list[tuple[float, float, float]] = [(q[0][0], q[0][1], yaw0)]
+    h, prev = yaw0, (q[0][0], q[0][1])
+    for x, y, hh in poly[1:]:
+        if math.dist(prev, (x, y)) < 1e-9:
+            continue
+        if hh is None:
+            # 直段:朝向 = 这一段的方向;跟上一个差得多(起点、没圆的拐角)就先原地转过去
+            nh = math.atan2(y - prev[1], x - prev[0])
+            d = math.remainder(nh - h, 2 * math.pi)
+            if abs(d) > math.radians(1.0):
+                m = max(1, math.ceil(abs(d) / CORNER_STEP_RAD))
+                out += [(prev[0], prev[1], h + d * i / m) for i in range(1, m + 1)]
+        else:
+            nh = hh                                        # 圆弧上:切线朝向(跟进弧的直段接上)
+            d = math.remainder(math.atan2(y - prev[1], x - prev[0]) - h, 2 * math.pi)
+            if abs(d) > math.radians(30.0):                 # 进弧之前没对上方向(起点就是弧)
+                m = max(1, math.ceil(abs(d) / CORNER_STEP_RAD))
+                out += [(prev[0], prev[1], h + d * i / m) for i in range(1, m + 1)]
+        out.append((x, y, nh))
+        h, prev = nh, (x, y)
+    d = math.remainder(yaw_goal - h, 2 * math.pi)
+    if abs(d) > 1e-6:
+        m = max(1, math.ceil(abs(d) / CORNER_STEP_RAD))
+        out += [(prev[0], prev[1], h + d * i / m) for i in range(1, m + 1)]
+    return out
+
+
+def _path_heading(path: list[list[float]], x: float, y: float, ahead: float = 0.3) -> float | None:
+    """要执行的路从 (x, y) 出发的方向:第一个离开 ``ahead`` 米的点;路太短 None。"""
+    for p in path:
+        if math.dist((p[0], p[1]), (x, y)) >= ahead:
+            return math.atan2(p[1] - y, p[0] - x)
+    return None
+
+
 class Nav2NavBackend(PlannedNavBackend):
     def __init__(self, *a: Any, link: Any = None, **kw: Any) -> None:
         kw.setdefault("robot_radius_m", FALLBACK_RADIUS_M)
@@ -601,6 +678,7 @@ class Nav2NavBackend(PlannedNavBackend):
             raise NavRequestError(op, "终点在禁行区里")
         self.fallback_reason = ""
         self._turn_only = None
+        self._prerot = None
         self._look, self._look_tries = None, 0
         self._turn_err = None
         if here is not None and math.dist((here.x, here.y),
@@ -621,6 +699,9 @@ class Nav2NavBackend(PlannedNavBackend):
         got = None
         sess0 = getattr(self, "loc_session", None)
         mv0 = self._map_ver()
+        # D61:派发时选了走路网 → 这趟任务的合法走廊冻结下来;之后每条要授权的路(首发、重查)都要在里面
+        self._task = route_task.TaskRoute.build((here.x, here.y), via, goal_xy) \
+            if here is not None else None
         if here is None:
             # SF10 原型:不知道此刻在哪儿就查不了路 —— 原来照样交给 Nav2 自己规划
             got = route_check.unchecked("route_check_unavailable", "不知道此刻在哪儿,没法查路线")
@@ -679,6 +760,10 @@ class Nav2NavBackend(PlannedNavBackend):
                 raise NavRequestError(op, _TOO_LONG if (got.path or got.checked) else
                                       "查过的路没有可执行的位姿,不出发", code="goal_unreachable",
                                       final=True)
+        if wire is not None:
+            why = self._task_why(wire)
+            if why:
+                raise NavRequestError(op, why[:200], code="goal_unreachable", final=True)
         self._goal_id += 1
         self._nav2_goal = self._goal_id if backout is None else None
         self._goal_from = (here.x, here.y) if here is not None else None
@@ -697,9 +782,13 @@ class Nav2NavBackend(PlannedNavBackend):
             msg["controller"] = PATH_CONTROLLER
             log.info("%s:照查过的这条走(%d 个位姿,最窄处剩 %.2f m,路线 %s 代次 %d)", op,
                      len(wire), got.margin, self._route_ident.digest, self._route_ident.gen)
-        if backout is None:
+        pre = self._pre_rotate_due(wire, here) if backout is None else None
+        if backout is None and pre is None:
             self.link.send(msg)
         self._goal_msg, self._resends, self._quiet_since = dict(msg), 0, None
+        self._prerot = None
+        if pre is not None:
+            self._prerot = self._prerot_h0 = pre
         self._edge, self._edge_tries, self._fwd_ref = None, 0, None
         self._look, self._look_tries = None, 0
         self._rec_level, self._rec_at, self._man, self._back = 0, None, None, None
@@ -883,6 +972,73 @@ class Nav2NavBackend(PlannedNavBackend):
                         "接回去那一段没人查过")
         return ""
 
+    def _pre_rotate_due(self, wire: list[list[float]] | None, here: Any) -> float | None:
+        """D61:路开头的方向跟朝向差超过 :data:`PRE_ROTATE_RAD` → 先原地转到这个方向(回目标朝向)。"""
+        if not wire or here is None or getattr(self, "_task", None) is None:
+            return None                       # 只管有任务走廊的(没有走廊的照原来的规矩)
+        h = _path_heading(wire, here.x, here.y)
+        if h is None or abs(math.remainder(h - here.yaw, 2 * math.pi)) <= PRE_ROTATE_RAD:
+            return None
+        log.info("路开头朝 %.0f°,机器人朝 %.0f°:先原地转过去再交给控制器", math.degrees(h),
+                 math.degrees(here.yaw))
+        return h
+
+    async def _prerot_step(self, here: Any, dt_s: float) -> None:
+        """D61:交路之前原地转到路的方向(查过的路本来就是起点原地转那几格)。地图墙、守卫照样管;
+        被挡 :data:`TURN_BLOCKED_S` 秒 → 不转了,照原样交给控制器(路照样受路线身份、走廊核)。"""
+        h = self._prerot
+        if self._look is not None and await self._look_go(None, here, dt_s):
+            return                                         # 两侧没看过:先挪出去看清、倒回来,再转
+        err = math.remainder(h - here.yaw, 2 * math.pi)
+        done = abs(err) <= PRE_ROTATE_DONE_RAD
+        wz = 0.0
+        blocked = None
+        if not done:
+            top = max(MIN_TURN_RPS, min(self._wmax, TURN_ONLY_MAX_RPS))
+            wz = math.copysign(min(top, max(MIN_TURN_RPS, abs(err))), err)
+            if self._turn_hits_map(0.0, wz, here):
+                blocked = "原地转会扫到地图上的墙"
+            elif self.guard is not None and self.obstacles is not None:
+                v = self._guard_check(0.0, wz)
+                if v.stops and v.band_only and await self._look_go(v, here, dt_s, ret=True):
+                    return                                 # 跟只差朝向的原地转同一条规矩
+                if v.stops:
+                    blocked = v.reason
+        if blocked is not None:
+            await self._send(0.0, 0.0, dt_s)
+            now = self._secs()
+            since = getattr(self, "_prerot_blocked", None)
+            if since is None:
+                self._prerot_blocked = now
+                return
+            if now - since < TURN_BLOCKED_S:
+                return
+            log.warning("交路前原地转被挡 %.0f 秒(%s):照原样交给控制器", now - since, blocked)
+            done = True
+        if not done:
+            self._prerot_blocked = None
+            await self._send(0.0, wz, dt_s)
+            return
+        await self._send(0.0, 0.0, dt_s)
+        self._prerot, self._prerot_blocked = None, None
+        self._here_seen = here
+        self._resend_goal()
+
+    def _task_why(self, wire: list[list[float]]) -> str:
+        """D61:这条路违不违反这趟任务的走廊;违反 → 记 ``route_events["task"]``、发
+        ``route_task_violation`` 事件、回原因(不派)。"""
+        task = getattr(self, "_task", None)
+        if task is None:
+            return ""
+        why = task.violation(wire)
+        if why:
+            cnt = self.__dict__.setdefault("route_events", {"blocked": 0, "unauthorized": 0})
+            cnt["task"] = cnt.get("task", 0) + 1
+            log.warning("任务走廊:%s", why)
+            if self.on_event is not None:
+                self.on_event("route_task_violation", {"reason": why[:200], "task": task.as_dict()})
+        return why
+
     def _route_note(self, kind: str, why: str) -> None:
         """SF10 原型:记一次路线身份事件。``blocked`` = 拦下了、没执行;``unauthorized`` = 发现
         Nav2 那边在执行别的路(应为 0)。"""
@@ -1024,7 +1180,7 @@ class Nav2NavBackend(PlannedNavBackend):
                                          "转接节点不支持规划请求或没有地图")
         pts = [(here.x, here.y), *[(float(x), float(y)) for x, y in via],
                (pose.position.x, pose.position.y)]
-        poses = _corner_poses(pts, here.yaw, pose.yaw)
+        poses = _fillet_poses(pts, here.yaw, pose.yaw)     # D61:中间拐角走圆弧
         try:
             walls = await self._route_walls()
             return await asyncio.to_thread(route_check.check_route, poses, *walls)
@@ -1124,6 +1280,7 @@ class Nav2NavBackend(PlannedNavBackend):
 
     async def _enter_terminal(self, status: NavStatus) -> None:
         self._turn_only = None
+        self._prerot = None
         self._look, self._look_tries = None, 0
         self._man = self._back = None
         if getattr(self, "_avoid", None):
@@ -1236,6 +1393,9 @@ class Nav2NavBackend(PlannedNavBackend):
                                 "known": pack_bits(bytes(f.known), f.size)})
 
     async def _drive(self, here: Any, dt_s: float) -> None:
+        if getattr(self, "_prerot", None) is not None:
+            await self._prerot_step(here, dt_s)
+            return
         if self._turn_only is not None:
             await self._turn_step(here, dt_s)
             return
@@ -1944,6 +2104,9 @@ class Nav2NavBackend(PlannedNavBackend):
         # SF10 原型:换目标也要先查新路线 —— 停下、取消旧的,_drive 里重查(不直接交终点给 Nav2)
         self._cancel_nav2()
         self.link.cmd = None
+        # D61:换目标 = 引擎发的新任务(W74 跟人,不经路网)—— 原任务的走廊不再适用;
+        # 新目标没有走廊约束,照原来的路线检查(这是任务语义的明确规定,不是悄悄放宽)
+        self._task = None
         self._recheck_due = "换目标"
         self._route_gen = getattr(self, "_route_gen", 0) + 1    # 旧路作废
         self._resends = 0
@@ -1964,8 +2127,15 @@ class Nav2NavBackend(PlannedNavBackend):
         self._planning = True
         sess0 = getattr(self, "loc_session", None)
         mv0 = self._map_ver()
+        task = getattr(self, "_task", None)
         try:
-            got = await self._route_check(here, tgt, "重查路线")
+            if task is not None:
+                # D61:有任务走廊 → 只沿**剩下**的途经点重查(原型在这里丢了路网,改抄直线)
+                rem = task.remaining_via(here.x, here.y)
+                async with self._feeding():
+                    got = await self._via_check(here, tgt, rem, "重查路线(沿路网)")
+            else:
+                got = await self._route_check(here, tgt, "重查路线")
         finally:
             self._planning = False
         got = self._same_session(got, sess0)
@@ -1988,11 +2158,13 @@ class Nav2NavBackend(PlannedNavBackend):
                                     level=self._rec_level + 1, metres=RETREAT_ROUTE_M,
                                     after="recheck")
                 return
-            self._planning = True
-            try:
-                alt = await self._detour(here, tgt, got, "重查路线")
-            finally:
-                self._planning = False
+            alt = None
+            if task is None:                    # 有任务走廊时不另找绕路(绕路不受走廊约束)
+                self._planning = True
+                try:
+                    alt = await self._detour(here, tgt, got, "重查路线")
+                finally:
+                    self._planning = False
             if alt is None:
                 self.fail_final = True
                 await self._fail(got.why[:200], code=got.code)
@@ -2010,12 +2182,23 @@ class Nav2NavBackend(PlannedNavBackend):
             await self._fail(_TOO_LONG if (got.path or got.checked) else
                              "重查的路没有可执行的位姿,停在这儿", code="goal_unreachable")
             return
+        why = self._task_why(wire)
+        if why:
+            self.fail_final = True
+            await self._fail(f"{why},停在这儿"[:200], code="goal_unreachable")
+            return
         msg["path"] = wire
         msg["controller"] = PATH_CONTROLLER
         self._here_seen = here
         self._bind_route(wire, sess0, mv0, "重查路线")
         self._goal_msg = msg
         self._goal_from = (here.x, here.y)
+        pre = self._pre_rotate_due(wire, here)
+        if pre is not None:
+            self._cancel_nav2()
+            self.link.cmd = None
+            self._prerot = self._prerot_h0 = pre
+            return
         self._resend_goal()
 
     def _resend_goal(self) -> None:
@@ -2066,6 +2249,9 @@ class Nav2NavBackend(PlannedNavBackend):
                                  code="nav_unavailable")
                 return True
             self._route_echo_ok = True
+        task = getattr(self, "_task", None)
+        if task is not None:
+            task.update(here.x, here.y)                    # D61:沿任务走廊的进度(只往前)
         d = route_ident.off_path(wire, here.x, here.y)
         if d > route_ident.DEVIATE_M:
             self._cancel_nav2()
