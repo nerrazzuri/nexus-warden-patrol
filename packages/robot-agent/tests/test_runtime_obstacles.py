@@ -162,7 +162,7 @@ async def test_外审1114_能力里报帧龄可不可信(tmp_path):
                           store_dir=d / "agent", now_ms=lambda: 1_000_000,
                           loaded_map=("m", "1"), boot_id="b", home=Pose.from_xy_yaw(0, 0, 0),
                           nav="planned", obstacles="bridge", obs_socket=d / "o.sock")
-        d.mkdir()
+        d.mkdir(exist_ok=True)              # D51:代理构造时就落锁存 running 记录(会建 store_dir)
         await rt.start()
         try:
             rd, w = await _连(d / "o.sock")

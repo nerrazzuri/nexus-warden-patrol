@@ -293,7 +293,8 @@ async def test_端到端_故障消了_没人确认不签许可_确认后新任�
     await t.拍(10)
     x_stop = t.dog.x
     # 故障还在时确认:不收
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": t.rt.fault_latch.gen},
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": t.rt.fault_latch.gen,
+                                         "instance": t.rt.fault_latch.instance},
                             "a1", t.c))
     await t.拍(1)
     a = _ack(t.ears)
@@ -310,7 +311,8 @@ async def test_端到端_故障消了_没人确认不签许可_确认后新任�
     await t.拍(1)
     assert "confirm 只能是 true" in _ack(t.ears)["reason"]
     g = t.rt.fault_latch.gen
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": g, "by": "admin"}, "a3", t.c))
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": g, "by": "admin",
+                                        "instance": t.rt.fault_latch.instance}, "a3", t.c))
     await t.拍(2)
     a = _ack(t.ears)
     assert a["result"] == "accepted" and a["data"] == {"cleared": True, "gen": g}, a
@@ -318,7 +320,8 @@ async def test_端到端_故障消了_没人确认不签许可_确认后新任�
     await t.rt._on_cmd(_goto(5.0, 0.0, "g3", t.c))
     await t.拍(20)
     assert t.dog.x > x_stop + 0.2, "确认之后,新任务过了重新核对就能走"
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": g}, "a4", t.c))
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": g,
+                                        "instance": t.rt.fault_latch.instance}, "a4", t.c))
     await t.拍(1)
     assert _ack(t.ears)["data"] == {"cleared": False, "gen": g}, "没锁存也收,重复点不报错"
 
@@ -335,7 +338,8 @@ async def test_端到端_故障状态读不到时_不能确认(台):
         raise RuntimeError("旁路断了")
     t.dog.faults = 坏
     await t.拍(int(hal_device.FAULT_STALE_MS / 100) + 5)
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": t.rt.fault_latch.gen},
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": t.rt.fault_latch.gen,
+                                         "instance": t.rt.fault_latch.instance},
                             "a1", t.c))
     await t.拍(1)
     a = _ack(t.ears)

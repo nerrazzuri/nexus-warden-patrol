@@ -196,3 +196,30 @@ async def test_吊销后broker重启之前_A的上行仍被接受_这是已知�
     assert (f"site/{SITE}/robot/A/status", b"still") in ears.got
     for t in (a, site):
         await t.close()
+
+
+async def test_D51_A4_故障确认命令_只有站点证书发得进cmd_机器人互发和自发都被拒(broker):
+    """D51 / A4:``fault_ack`` 只走「站点 → 机器人 cmd」这一条(站点核 MANAGE、世代、实例号、审计)。
+    真 Mosquitto + TLS 客户端证书 + ACL 下:A 给 B 发、A 给自己发一条格式完整的 fault_ack 命令,B / A
+    都收不到;站点证书发的那条(对照)收得到。用户不持有 broker 证书(没有证书连不上,见上面),只能经
+    站点 HTTP 接口。"""
+    a = await _连(broker, "A", **broker.robot_tls("A"))
+    b = await _连(broker, "B", **broker.robot_tls("B"))
+    a_ears, b_ears = 收件(), 收件()
+    ta, tb = Topics(site_id=SITE, robot_id="A"), Topics(site_id=SITE, robot_id="B")
+    await a.subscribe(ta.cmd, a_ears)
+    await b.subscribe(tb.cmd, b_ears)
+    await asyncio.sleep(0.3)
+    ack = json.dumps({"cmd_id": "x", "kind": "fault_ack",
+                      "payload": {"confirm": True, "gen": 1, "instance": "i",
+                                  "by": "evil"}}).encode()
+    await a.publish(tb.cmd, ack, qos=1)                  # 跨机器人
+    await a.publish(ta.cmd, ack, qos=1)                  # 自己给自己
+    await b.publish(ta.cmd, ack, qos=1)
+    site = await _连(broker, "site", **broker.site_tls())
+    await site.publish(tb.cmd, b"site-ack", qos=1)       # 对照
+    await asyncio.sleep(1.0)
+    assert b_ears.got == [(tb.cmd, b"site-ack")], "B 只收到站点发的那条"
+    assert a_ears.got == [], "A 收不到任何机器人发的 cmd"
+    for t in (a, b, site):
+        await t.close()

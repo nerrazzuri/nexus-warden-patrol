@@ -33,13 +33,21 @@ def test_故障确认_保安不行_世代不对拒_故障还在机器人拒_消�
     s.dog.inject_fault("7", True, "左前腿过流")
     fa = _锁存(s)
     gen = fa["gen"]
-    assert "左前腿过流" in fa["items"] and fa["source"] == "fresh"
-    body = {"confirm": True, "gen": gen}
+    assert "左前腿过流" in fa["items"] and fa["source"] == "snapshot"
+    inst = fa["instance"]
+    body = {"confirm": True, "gen": gen, "instance": inst}
     assert s.req("POST", "/api/robots/A/fault-ack", body, token=gina)[0] == 403
     assert s.req("POST", "/api/robots/A/fault-ack", {"confirm": True}, token=alice)[0] == 400
-    code, d = s.req("POST", "/api/robots/A/fault-ack", {"confirm": True, "gen": gen + 1},
-                    token=alice)
+    code, d = s.req("POST", "/api/robots/A/fault-ack",
+                    {"confirm": True, "gen": gen + 1, "instance": inst}, token=alice)
     assert code == 409 and "刷新" in str(d), d
+    # D51:不带实例号 400;实例号对不上(机器人重启过,界面是旧的)409
+    code, d = s.req("POST", "/api/robots/A/fault-ack", {"confirm": True, "gen": gen},
+                    token=alice)
+    assert code == 400 and "instance" in str(d), d
+    code, d = s.req("POST", "/api/robots/A/fault-ack",
+                    {"confirm": True, "gen": gen, "instance": "old-boot"}, token=alice)
+    assert code == 409 and "重启" in str(d), d
     code, d = s.req("POST", "/api/robots/A/fault-ack", body, token=alice)
     assert code == 200 and d["ack"]["result"] == "rejected" \
         and d["ack"]["reason"].startswith("fault_present"), ("故障还在,机器人拒(回执原样回)", d)
@@ -54,7 +62,8 @@ def test_故障确认_保安不行_世代不对拒_故障还在机器人拒_消�
     oks = _等(lambda: [a for a in s.req("GET", "/api/audit", token=alice)[1]["audit"]
                        if a["actor"] == "alice" and "fault-ack" in a["action"]
                        and a["status"] == 200][:2] or None)
-    assert len(oks) == 2 and all(a["detail"]["gen"] == gen for a in oks), oks
+    assert len(oks) == 2 and all(a["detail"]["gen"] == gen and a["detail"]["instance"] == inst
+                                 for a in oks), oks
     det = oks[0]["detail"]
     assert det["gen"] == gen and det["latched"] and "左前腿过流" in det["items"], det
     _等(lambda: s.disp.clients["A"].capabilities.tasks["fault_ack"]["latched"] is False)

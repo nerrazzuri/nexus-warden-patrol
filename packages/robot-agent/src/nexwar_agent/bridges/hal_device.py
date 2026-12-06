@@ -165,7 +165,7 @@ class HalDeviceBackend(DeviceBackend):
                 self._faults_error = why
                 log.warning("读 HAL 故障失败,这一拍不判致命故障: %s", why)
             return
-        if self.fault_contract() == "fresh":
+        if self.fault_contract() in ("fresh", "snapshot"):
             # 读成功不等于厂商数据新鲜(阶段 4):来源不新鲜就当这一拍没读到 —— 已有的致命照样挂着
             stale = self._source_stale()
             if stale:
@@ -195,7 +195,7 @@ class HalDeviceBackend(DeviceBackend):
     def _source_stale(self) -> str:
         fn = getattr(self._hal, "fault_source_stale", None)
         if not callable(fn):
-            return "HAL 声明 faults=fresh 却没有 fault_source_stale()"
+            return "HAL 声明 faults=fresh/snapshot 却没有 fault_source_stale()"
         try:
             return str(fn() or "")
         except Exception as exc:  # noqa: BLE001 - 判不了新鲜 = 不新鲜

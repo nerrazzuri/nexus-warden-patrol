@@ -151,6 +151,19 @@ def test_hal_nexwar_经仿真旁路跑通一条goto(tmp_path):
                                  control_epoch=1)
         ack = a.bridge.call(lambda: site.send(reloc, timeout_s=5.0), timeout_s=10.0)
         assert ack.result is AckResult.ACCEPTED, ack
+        # D51 / S3:d1max 的故障接口只保证新鲜(faults=fresh,不保证完整快照)→ 每次启动读到健康后
+        # 锁存一次,要管理员确认才签运动许可(装机 / 重启流程的一步)
+        from nexwar_agent import runtime as rt_mod
+        fl = a.runtime.fault_latch
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and fl.latched != rt_mod.FAULT_START_WHY:
+            time.sleep(0.05)
+        assert fl.latched == rt_mod.FAULT_START_WHY, fl.latched
+        fack = site.new_command("fault_ack", {"confirm": True, "gen": fl.gen, "by": "test",
+                                              "instance": fl.instance},
+                                ttl_ms=60_000, control_epoch=1)
+        ack = a.bridge.call(lambda: site.send(fack, timeout_s=5.0), timeout_s=10.0)
+        assert ack.result is AckResult.ACCEPTED, ack
         target = MapPose(map_id="estate-1", map_version="7", frame_id="map", x=0.8, y=0.4,
                          yaw=0.0)
         cmd = site.new_command("goto", {"target": target.to_wire(), "max_speed_mps": 1.0},

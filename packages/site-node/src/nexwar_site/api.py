@@ -3829,8 +3829,9 @@ class _Handler(TlsHandlerMixin):
         """SF4 开发阶段 4:人确认致命故障已处理,解除机器人的故障锁存(``fault_ack``)。
 
         - ``manage`` 权限(管理员、工程师):解了锁存机器人就能再接自主任务,不给保安;
-        - 体 ``{"confirm": true, "gen": 世代}``:世代号是确认人在界面上看到的那次锁存(机器人能力
-          ``fault_ack.gen``);站点先核一遍、机器人再核一遍,对不上就拒(确认那一刻又锁了新故障);
+        - 体 ``{"confirm": true, "gen": 世代, "instance": 实例号}``:世代号、实例号是确认人
+          在界面上看到的那次锁存(机器人能力 ``fault_ack.gen`` / ``.instance``;实例号 D51 起);
+          站点先核一遍、机器人再核一遍,对不上就拒(确认那一刻又锁了新故障);
         - 机器人那头还要核**此刻**故障状态健康、解锁能落盘;它拒了原样回;
         - 确认只解锁存,不恢复任何旧任务;
         - 审计:谁、哪台、哪一世代、锁存的是什么故障。"""
@@ -3849,11 +3850,25 @@ class _Handler(TlsHandlerMixin):
         if fa.get("gen") != gen:
             raise HttpError(409, f"你确认的是世代 {gen},{robot_id} 当前是 {fa.get('gen')}:"
                                  "刷新后重看故障再确认")
-        self._audit_detail = {"gen": gen, "latched": bool(fa.get("latched")),
+        # D51:锁存绑定 (实例号, 世代)。新代理报实例号:确认人看到的那份也要带上,对不上 = 机器人
+        # 重启过(界面是旧的);老代理不报就不核(它也不收实例号以外的确认)。
+        inst = fa.get("instance")
+        if inst is not None:
+            got = d.get("instance")
+            if not isinstance(got, str) or not got:
+                raise HttpError(400, "要带 instance(机器人报的 fault_ack.instance,"
+                                     "确认的是哪一次启动)")
+            if got != inst:
+                raise HttpError(409, f"{robot_id} 重启过(你看到的是上一次启动的锁存):"
+                                     "刷新后重看故障再确认")
+        self._audit_detail = {"gen": gen, "instance": inst, "latched": bool(fa.get("latched")),
                               "items": str(fa.get("items") or "")[:500]}
         from nexwar_site.dispatcher import VIDEO_COMMAND_TTL_MS
+        payload = {"confirm": True, "gen": gen, "by": str(user)}
+        if inst is not None:
+            payload["instance"] = inst
         return self._send_json(200, self.site.dispatch(lambda: self.site.dispatcher.map_command(
-            robot_id, "fault_ack", {"confirm": True, "gen": gen, "by": str(user)},
+            robot_id, "fault_ack", payload,
             issued_by=str(user), ttl_ms=VIDEO_COMMAND_TTL_MS)))
 
     def _mark_home(self, robot_id: str, user) -> None:

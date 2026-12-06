@@ -72,6 +72,12 @@ from nexwar_contract.transport import Message, Transport
 from nexwar_contract.zones import ZoneSet, tightens
 from nexwar_patrol.protocol.nav_types import Pose
 
+#: D51 / S3:故障来源从不明恢复时的锁存原因(见 ``_fault_state_now``)
+FAULT_START_WHY = ("代理刚启动:故障接口只保证新鲜、不保证完整快照,代理没在跑的那段里厂家只推一次的"
+                   "故障可能漏掉;确认一次当前没有致命故障后才签运动许可")
+FAULT_GAP_WHY = ("故障来源断过(读不到或过期):故障接口只保证新鲜、不保证完整快照,断开期间厂家只推"
+                 "一次的故障可能漏掉;确认一次当前没有致命故障后才签运动许可")
+
 log = logging.getLogger(__name__)
 #: 任务进行中每隔多久在日志里记一行位置(毫秒)。
 POSE_LOG_MS = 5_000
@@ -1173,7 +1179,8 @@ class AgentRuntime:
             fl = self.fault_latch
             src = self._device_fault_contract()
             out["fault_ack"] = {"latched": fl.latched is not None, "items": fl.latched or "",
-                                "gen": fl.gen, "store_error": fl.store_error, "source": src}
+                                "gen": fl.gen, "instance": fl.instance,
+                                "store_error": fl.store_error, "source": src}
             # 记下发出去的是哪个状态:_watch_fault_latch 只在真变了时重发(不白白重发一遍能力)
             self._latch_told = (fl.latched, fl.gen, fl.store_error, src)
             # W17:goto 到了能拍一张(事件派遣的现场照片,跟巡检点位的照片一样归档、传站点)。只报配了
@@ -2126,9 +2133,20 @@ class AgentRuntime:
         致命故障在 → ``fatal``(同时锁存);消了但没人确认 → ``latched``;
         读不到 / 过期 → ``unknown``。"""
         kind, txt = self._device_fault_state()
+        prev = getattr(self, "_fatal_prev", None)
         # DEV-42:从「没致命故障」变成「有」= 新的一次发生,同样内容也加世代(操作员看到的是上一次)
-        fresh = kind == "fatal" and getattr(self, "_fatal_prev", None) != "fatal"
+        fresh = kind == "fatal" and prev != "fatal"
         self._fatal_prev = kind
+        # D51 / S3:故障来源从「不明」(刚启动、断开、过期)恢复成健康,而 HAL 只保证「新鲜」、不保证
+        # 「完整快照」(``faults="fresh"``,D1 Max 现在就是):不明的那段里厂家只推一次的故障
+        # 可能漏掉 → 锁上要人确认,不把「重连后没看到」当成「没发生」。``snapshot`` 的 HAL
+        # (重连后读到的就是当前完整故障列表)不锁;``none`` 的机型没有故障接口,不适用。
+        if kind == "" and prev != "" and self._device_fault_contract() == "fresh":
+            seen = getattr(self, "_fault_seen_ok", False)
+            self.fault_latch.latch(FAULT_GAP_WHY if seen else FAULT_START_WHY,
+                                   new_occurrence=True)
+        if kind == "":
+            self._fault_seen_ok = True
         if kind == "fatal":
             self.fault_latch.latch(txt, new_occurrence=fresh)   # 先落盘;写不进去内存里也锁着
             return kind, txt
@@ -2156,13 +2174,16 @@ class AgentRuntime:
         if isinstance(gen, bool) or not isinstance(gen, int):
             return "payload: gen 要是整数(能力 fault_ack.gen,确认的是哪一次锁存)"
         by = p.get("by") if isinstance(p.get("by"), str) else ""
+        inst = p.get("instance")
+        if not isinstance(inst, str) or not inst:
+            return "payload: instance 要是字符串(能力 fault_ack.instance,确认的是哪一次启动的锁存)"
         kind, txt = self._device_fault_state()
         if kind == "fatal":
             return f"fault_present: 致命故障还在:{txt}"
         if kind:
             return f"fault_unknown: 读不到当前故障状态,不能确认:{txt}"
         was = self.fault_latch.latched
-        why = self.fault_latch.ack(gen, by=by)
+        why = self.fault_latch.ack(gen, by=by, instance=inst)
         if why:
             return why
         return "", {"cleared": was is not None, "gen": self.fault_latch.gen}
@@ -3474,6 +3495,12 @@ class AgentRuntime:
             await _step("发 offline status", _offline)
         await _step("关 transport", self.transport.close)
         self._started = False
+
+        async def _latch_close() -> None:
+            # D51:正常退出的最后一笔(HAL 已停):clean_stop + 内存里的锁存。
+            # 写不进去 → 下次按异常退出锁着
+            self.fault_latch.close()
+        await _step("故障锁存正常退出记录", _latch_close)
 
     def _on_connection(self, up: bool) -> None:
         self.online = up

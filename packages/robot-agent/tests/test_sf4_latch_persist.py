@@ -65,7 +65,10 @@ def test_锁存_文件不存在_按锁着_并落盘(tmp_path, 生产策略):
 
 
 @pytest.mark.parametrize("内容", [
-    "", "{", "[]", '{"version": 2, "latched": null, "gen": 0}',
+    "", "{", "[]", '{"version": 3, "latched": null, "gen": 0}',
+    '{"version": 2, "latched": null, "gen": 0}',
+    '{"version": 2, "latched": null, "gen": 0, "instance": "a", "state": "paused"}',
+    '{"version": 2, "latched": null, "gen": 0, "instance": "", "state": "clean_stop"}',
     '{"version": 1, "latched": "", "gen": 0}', '{"version": 1, "latched": null, "gen": -1}',
     '{"version": 1, "latched": null, "gen": true}', '{"version": 1, "latched": 5, "gen": 0}',
     '{"version": 1, "latched": null, "gen": 0, "last_ack": "x"}',
@@ -76,11 +79,24 @@ def test_锁存_文件坏了_按锁着(tmp_path, 内容):
     assert fl.latched and "损坏" in fl.latched
 
 
-def test_锁存_干净文件_没锁(tmp_path):
+def _干净退出(gen=3, inst="p0"):
+    return json.dumps({"version": 2, "latched": None, "gen": gen, "instance": inst,
+                       "state": "clean_stop"})
+
+
+def test_锁存_上次正常退出且没锁_没锁(tmp_path):
+    (tmp_path / FILE_NAME).write_text(_干净退出(), encoding="utf-8")
+    fl = FaultLatch(tmp_path / FILE_NAME, now_ms=_钟())
+    assert fl.latched is None and fl.gen == 3 and fl.armed
+    d = json.loads((tmp_path / FILE_NAME).read_text(encoding="utf-8"))
+    assert d["state"] == "running" and d["instance"] == fl.instance != "p0", "起来先落 running"
+
+
+def test_D51_旧格式文件_没有退出记录_锁着(tmp_path):
     (tmp_path / FILE_NAME).write_text('{"version": 1, "latched": null, "gen": 3}',
                                       encoding="utf-8")
     fl = FaultLatch(tmp_path / FILE_NAME, now_ms=_钟())
-    assert fl.latched is None and fl.gen == 3
+    assert fl.latched == fault_latch.OLD_FORMAT_WHY and fl.gen == 4
 
 
 def test_锁存_锁上_内容变了才加世代_落盘(tmp_path):
@@ -169,11 +185,11 @@ async def test_设备桥_能力没声明故障契约_算不明(桥, monkeypatch)
     assert kind == "unknown" and "没声明" in why
 
 
-def test_契约_faults只能取三种_上线下线来回不变():
+def test_契约_faults只能取四种_上线下线来回不变():
     from nexwar_adapter_sim.robot import SimRobot
     from nexwar_contract.hal import ContractError, HalCapabilities
     caps = SimRobot(now_ms=_钟()).hal_capabilities()
-    assert caps.faults == "fresh"
+    assert caps.faults == "snapshot", "D51:仿真的故障列表是本进程里的当前完整列表"
     assert HalCapabilities.from_wire(caps.to_wire()) == caps
     import dataclasses
     with pytest.raises(ContractError):
@@ -252,7 +268,8 @@ async def test_端到端_确认那一刻来了新故障_旧世代确认被拒(�
     await t.拍(2)
     t.dog.clear_faults()
     await t.拍(3)
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": seen, "by": "admin"}, "a1", t.c))
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": seen, "by": "admin",
+                                        "instance": t.rt.fault_latch.instance}, "a1", t.c))
     await t.拍(1)
     a = _ack(t.ears)
     assert a["result"] == "rejected" and a["reason"].startswith("stale_gen"), a
@@ -274,8 +291,8 @@ async def test_端到端_能力里报锁存世代_存储错误_故障来源(台)
     t.dog.inject_fault("7", True, "左前腿过流")
     await t.拍(3)
     fa = t.rt._extra_tasks()["fault_ack"]
-    assert fa["latched"] and fa["gen"] == t.rt.fault_latch.gen and fa["source"] == "fresh"
-    assert fa["store_error"] == ""
+    assert fa["latched"] and fa["gen"] == t.rt.fault_latch.gen and fa["source"] == "snapshot"
+    assert fa["store_error"] == "" and fa["instance"] == t.rt.fault_latch.instance
 
 
 # ------------------------------------------------------------ DEV-42 反例审查补的
@@ -320,7 +337,8 @@ async def test_DEV42_端到端_同一条故障消了又来_操作员按上一次
     t.dog.clear_faults()
     await t.拍(3)
     assert t.rt.fault_latch.gen > seen
-    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": seen, "by": "admin"}, "a9", t.c))
+    await t.rt._on_cmd(_cmd("fault_ack", {"confirm": True, "gen": seen, "by": "admin",
+                                        "instance": t.rt.fault_latch.instance}, "a9", t.c))
     await t.拍(1)
     a = _ack(t.ears)
     assert a["result"] == "rejected" and a["reason"].startswith("stale_gen"), a

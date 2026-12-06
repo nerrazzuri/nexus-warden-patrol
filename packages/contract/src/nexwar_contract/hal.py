@@ -169,7 +169,10 @@ ACTUATOR_KEYS = ("light", "strobe", "siren", "speaker", "spotlight", "head")
 #: ``none`` = 这个机型**声明**没有故障接口
 #: (单独的能力契约,代理照样放行但在能力里明示);``""`` = 没声明(老适配器)→ 代理按「故障状态
 #: 不明」处理,不签运动许可 —— 不全局默认放行。
-FAULT_SOURCES = ("", "fresh", "none")
+#: ``snapshot`` = 同 ``fresh``,另外**保证**每次读到的是当前完整故障列表(重连后也是;
+#: 厂家只推一次的故障不会因为读的人没在线就丢):代理在故障来源从不明恢复时不必锁存
+#: (D51 / S3)。``fresh`` 不保证这一条,恢复时锁存要人确认。
+FAULT_SOURCES = ("", "fresh", "snapshot", "none")
 
 
 @dataclass(frozen=True)

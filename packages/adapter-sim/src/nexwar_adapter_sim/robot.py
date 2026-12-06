@@ -578,7 +578,8 @@ class SimRobot:
             postures=self.postures,
             control_releasable=True,
             recharge_mode="vendor_dock" if self.charger is not None else "none",
-            faults="fresh",                       # SF4:见 fault_source_stale()
+            # D51:仿真的故障列表就在本进程里,读到的永远是当前完整列表(不会漏掉只推一次的)
+            faults="snapshot",                    # SF4:见 fault_source_stale()
             sensing={"lidar": False, "depth": False, "thermal": False, "imu": self._imu_on,
                      "imu_hz": 20 if self._imu_on else 0, "joint_effort": False,
                      "foot_force": False},

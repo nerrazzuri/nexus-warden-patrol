@@ -30,6 +30,7 @@
       },
       "fault_ack": {
         "gen": 0,
+        "instance": "0123456789abcdef0123456789abcdef",
         "items": "",
         "latched": false,
         "source": "fresh",
