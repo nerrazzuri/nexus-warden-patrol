@@ -38,7 +38,7 @@ def mark(ev, self, **kw):
     if ev not in S["marked"]:
         S["marked"].add(ev)
         fh.write(json.dumps({"inject": KIND, "ev": ev, "clock": round(self.clock(), 3), "rel_s": round(self.clock() - S["t0"], 3),
-                             "agent_ticks": S["ticks"], "t_wall": round(time.time(), 3), **kw}) + "\n")
+                             "agent_ticks": S["ticks"], "pose": S.get("pose"), "t_wall": round(time.time(), 3), **kw}) + "\n")
         fh.flush()
 
 
@@ -53,6 +53,8 @@ def on_tick(self, t_ms, pose, session):
         fh.write(json.dumps({"inject": KIND, "ev": "armed", "T": T_INJ, "clock0": round(S["t0"], 3), "t_wall": round(time.time(), 3)}) + "\n")
         fh.flush()
     S["ticks"] += 1
+    if pose is not None:
+        S["pose"] = [round(float(pose.x), 3), round(float(pose.y), 3), round(float(pose.yaw), 3)]
     if active(self) and KIND == "no_verifier" and not getattr(self, "_r64_nv", False):
         self._r64_nv = True                       # checked every agent tick: covers Nav2 (check_velocity) and agent-own paths
         sv = self.sweep

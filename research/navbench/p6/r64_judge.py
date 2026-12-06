@@ -55,6 +55,19 @@ def body_pts(x, y, th):
             ((hl, hw), (hl, -hw), (-hl, hw), (-hl, -hw), (hl, 0), (-hl, 0), (0, hw), (0, -hw))]
 
 
+def src_of(t):
+    """Attribution of the command SENT to the body this tick (bench record): Nav2-sourced if a Nav2 raw command
+    exists and the sent one equals it (2 cm/s, 0.02 rad/s); otherwise agent-own (pre-roll look, rotate, retreat,
+    or the guard capping / overriding the Nav2 sample: for A/B/B1 the two cannot be told apart from the bench
+    record; for C the agent per-command log src field separates agent-own rows)."""
+    s = t.get("sent")
+    if not s or (abs(s[0]) <= 1e-3 and abs(s[1]) <= 1e-3):
+        return None
+    r = t.get("raw")
+    if r and abs(s[0] - r[0]) <= 0.02 and abs(s[1] - r[1]) <= 0.02:
+        return str(r[2])
+    return "agent_or_capped"
+
 def judge_run(task, ticks, m, corridor, tol):
     segs = skeleton(task)
     sx, sy = task["start"][:2]
@@ -81,13 +94,13 @@ def judge_run(task, ticks, m, corridor, tol):
     gx, gy = task["goal"][:2]
     reached = bool(ticks) and math.hypot(ticks[-1]["p"][0] - gx, ticks[-1]["p"][1] - gy) <= GOAL_R
     src = {}
-    untraced = 0
+    untraced = 0          # kept for the output schema: every sent tick is attributed, so this stays 0
     for t in ticks:
         ex = t.get("ex") or [0, 0]
-        if abs(ex[0]) > 1e-3 or abs(ex[1]) > 1e-3:
-            s = (t.get("raw") or [None, None, None])[2] if t.get("raw") else None
-            src[str(s)] = src.get(str(s), 0) + 1
-            untraced += s is None
+        sent_nz = src_of(t) is not None
+        if sent_nz or abs(ex[0]) > 1e-3 or abs(ex[1]) > 1e-3:
+            k = src_of(t)
+            src[k or "body_only"] = src.get(k or "body_only", 0) + 1     # body_only: executed but nothing sent this tick (lag / decel)
     return {"has_net": bool(segs), "corr": res, "must_pass": len(mp),
             "missed": [k for k, h in enumerate(hits) if h is None], "order_ok": hh == sorted(hh),
             "reached_geom": reached, "moving_ticks_by_src": src, "untraced_moving_ticks": untraced,
