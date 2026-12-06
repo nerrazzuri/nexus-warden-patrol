@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from nexwar_agent import blackbox
 from nexwar_agent.assembly import EngineParts, build_engine
 from nexwar_agent.bridge_localizer import BridgeLocalizer
 from nexwar_agent.commands import READ_KINDS, CommandProcessor
@@ -554,6 +555,8 @@ class AgentRuntime:
                  "(goto/巡检只在有人现场监护时才收)" if autonomy == "supervised" else "")
         #: 遥控的收帧时刻、帧有效期、租约走单调钟(W00c5c 内部评审):墙钟会被 NTP 往回拨。
         self._mono = monotonic or time.monotonic
+        #: D60 黑匣子:默认关(``NEXWAR_BLACKBOX=1`` 才开);只读白名单字段,队列满就丢,不挡这一拍
+        self._blackbox = blackbox.from_env()
         #: 发件箱的盘况(W00c5d):随遥测每 ``STORAGE_EVERY_MS`` 带一次;满了不接巡检。
         self._storage = storage_facts
         self._next_storage_ms = 0
@@ -3488,6 +3491,11 @@ class AgentRuntime:
         if self._closed:
             return
         self._closed = True
+        if self._blackbox is not None:
+            try:
+                self._blackbox.box.close()      # 最多等 1 s,写线程是守护线程
+            except Exception:                    # 收尾每一步单独兜
+                log.exception("关黑匣子出错")
         if self._devices_task is not None and not self._devices_task.done():
             self._devices_task.cancel()
         if self._scan_job is not None and not self._scan_job.done():
@@ -4018,6 +4026,8 @@ class AgentRuntime:
         await self._flush_events()
         await self._publish_status()
         await self._maybe_telemetry()
+        if self._blackbox is not None:
+            self._blackbox.tick(self)            # 自己吞异常、不阻塞
 
     async def _watch_link(self) -> None:
         """跟运控断了(旁路进程重启、连接被关):过 :data:`HAL_RETRY_S` 在后台重连、核对控制权,
