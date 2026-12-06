@@ -577,6 +577,7 @@ class Dispatcher:
         self._check_skew(robot_id)
         self._check_zones(robot_id, c, kind)
         self._check_running(robot_id, c, kind)
+        self._check_interlock(robot_id, c, kind)
         if s.task is not None and s.task.task_id.startswith(TELEOP_TASK_PREFIX):
             # W00c5c:人工遥控优先于一切自动任务 —— 狗那头会回 busy,这里先挑开(事件派遣去找别的狗)。
             raise DispatchRefused(f"{robot_id} 正在遥控")
@@ -713,6 +714,20 @@ class Dispatcher:
                 zp["match"] = zp["dog_rev"] == site.revision
         out["zones"] = zp
         return out
+
+    def _check_interlock(self, robot_id: str, c: DispatchClient, kind: str) -> None:
+        """D70:会自己走的任务只派给有安全联锁的代理(兼容级别 ≥ ``INTERLOCK_LEVEL``)。没报级别的
+        (A7 以前的老代理)算 1。回滚到老代理、部分升级失败停在老代理上的狗:拒,说清楚是哪一版。"""
+        if kind not in self.AUTONOMOUS_KINDS or c.capabilities is None:
+            return
+        from nexwar_contract.compat import INTERLOCK_LEVEL
+        comp = c.capabilities.tasks.get("compat")
+        lv = comp.get("level") if isinstance(comp, dict) else None
+        lv = lv if isinstance(lv, int) and not isinstance(lv, bool) else 1
+        if lv < INTERLOCK_LEVEL:
+            raise DispatchRefused(
+                f"{robot_id} 上的代理没有安全联锁(兼容级别 {lv},要 ≥{INTERLOCK_LEVEL}):"
+                "回滚过或升级没成,先给它升级;自主任务不派,遥控照常")
 
     def _check_running(self, robot_id: str, c: DispatchClient, kind: str) -> None:
         """会自己走的任务:狗实际在跑的图、区域内容跟站点登记的对不上不派(R3、R4)。"""

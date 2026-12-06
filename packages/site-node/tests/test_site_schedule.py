@@ -388,6 +388,7 @@ async def test_狗明确拒收_本轮记dispatch_failed_不每拍重发(站, tmp
 
 async def test_狗明确拒收_记dispatch_failed_这一轮不再重发(tmp_path):
     """用一台假狗:在线、就绪、报了地图,但对 patrol 一律回 rejected。"""
+    from nexwar_contract.compat import AGENT_LEVEL
     from nexwar_contract.memory_broker import MemoryTransport
     from nexwar_contract.messages import (
         Ack,
@@ -416,7 +417,9 @@ async def test_狗明确拒收_记dispatch_failed_这一轮不再重发(tmp_path
     await fake.connect()
     caps = Capabilities(robot_id="A", agent="x", adapter="y",
                         tasks={"patrol": {"map_id": "estate-1", "map_version": "7",
-                                          "autonomy": "autonomous"}},
+                                          "autonomy": "autonomous"},
+                               # D70:没报兼容级别的算 1(没有安全联锁),站点不派自主任务
+                               "compat": {"level": AGENT_LEVEL}},
                         actuators={}, sensing={})
     await fake.publish(ta.capabilities, json.dumps(caps.to_wire()).encode(), retain=True)
     t.clock.ms = 毫秒(22, 0, 30)

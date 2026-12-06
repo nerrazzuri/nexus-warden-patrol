@@ -177,7 +177,9 @@ class LocBridgeServer:
             self._refuse(writer, f"握手失败:{exc}"[:200])
             return
         if not isinstance(hello, Hello) or hello.proto != PROTO:
-            self._refuse(writer, f"第一行要是 hello(协议版本 {PROTO})")
+            got = getattr(hello, "proto", None)
+            self._refuse(writer, f"第一行要是 hello(协议版本 {PROTO},定位器报的是 {got}:"
+                                 "定位器和代理要成套升级)")
             return
         if self._busy():                              # 等它握手的时候别的定位器连上了
             self._refuse(writer, "已有一个定位器连着")

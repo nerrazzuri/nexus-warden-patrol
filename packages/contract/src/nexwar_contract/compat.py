@@ -11,6 +11,11 @@
   派单时把狗自己加载的版本填进命令、任务不带版本 —— 派给 3 级的狗全被拒,所以老站点(最高认 2)
   报「站点比狗老」、也不登记 3 级的升级包:**先升站点**。新站点照样派 2 级的狗:它把**任务的**
   版本放进命令,老狗本来就核这个键,核对从空转变成真的。
+- 4:**安全联锁**(开发第 5–6 阶段 D51 / D52 故障锁存 + 管理员确认 ``fault_ack``、D53 定位源端身份、
+  D64 启动连续性 ``fault_continuity``)。3 级的代理没有锁存:故障消了、异常重启后照样能被派自主任务。
+  所以站点要求 ≥ 4,**不登记 3 级及以下的升级包**,对报了低于 :data:`INTERLOCK_LEVEL` 的狗**不派自主
+  任务**(回滚到老代理绕不过新锁存)。老站点(最高认 3)配 4 级的狗:报「站点比狗老」,而且老站点不会
+  发 ``fault_ack`` —— D1 Max 每次启动都锁着,确认不了就一直不签运动许可(fail closed):**先升站点**。
 
 站点接口级别(:data:`SITE_API_LEVEL`,登录回复里带;手机 App 看它):
 
@@ -29,9 +34,11 @@
 
 from __future__ import annotations
 
-AGENT_LEVEL = 3
-SITE_MIN_AGENT_LEVEL = 2
-SITE_MAX_AGENT_LEVEL = 3
+AGENT_LEVEL = 4
+SITE_MIN_AGENT_LEVEL = 4
+SITE_MAX_AGENT_LEVEL = 4
+#: 有安全联锁(故障锁存 + 确认 + 连续性)的最低代理级别;低于它的狗站点不派自主任务。
+INTERLOCK_LEVEL = 4
 SITE_API_LEVEL = 1
 MIN_APP_API_LEVEL = 1
 

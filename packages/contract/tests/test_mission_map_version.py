@@ -80,5 +80,6 @@ def test_代理级别3_新站点认2和3_老站点认不了3():
         SITE_MIN_AGENT_LEVEL,
         agent_verdict,
     )
-    assert AGENT_LEVEL == SITE_MAX_AGENT_LEVEL == 3
-    assert SITE_MIN_AGENT_LEVEL == 2 and agent_verdict(2) == agent_verdict(3) == "ok"
+    # D70:4 级 = 安全联锁;站点只认 4(回滚到 3 级绕不过新锁存)
+    assert AGENT_LEVEL == SITE_MAX_AGENT_LEVEL == SITE_MIN_AGENT_LEVEL == 4
+    assert agent_verdict(3) == "agent_too_old" and agent_verdict(4) == "ok"

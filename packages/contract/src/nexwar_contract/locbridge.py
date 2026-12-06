@@ -39,7 +39,9 @@ from typing import Any, ClassVar
 from nexwar_contract.errors import ContractError
 from nexwar_contract.maps import check_name
 
-PROTO = 1
+#: 协议号。2(D70):D53 位姿多了 ``src_epoch`` / ``src_seq``。老代理(1)收到新字段会把**每一行**位姿
+#: 当字段错误丢掉,看着像「定位器没出位姿」—— 所以加一,握手时就明确拒(「协议版本」),两头要成套升级。
+PROTO = 2
 MAX_LINE = 16 * 1024
 SOURCES = ("scan_match", "rtk", "fused")
 STATES = ("initializing", "tracking", "lost")
