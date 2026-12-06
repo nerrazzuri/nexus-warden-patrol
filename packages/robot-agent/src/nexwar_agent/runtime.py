@@ -434,6 +434,10 @@ class AgentRuntime:
         #: D54 三维影子(隔离原型;默认关):只旁听生产核对、写记录,不回写任何东西
         from nexwar_agent import shadow3d as _sh3
         self.shadow3d = _sh3.from_env(Path(store_dir) / "runs")
+        #: D63:候选世代 → 定位尝试号(找位置那一步起的号,重定位收下后接着用);候选等待原因的上一次
+        self._sh_attempts: dict[int, str] = {}
+        self._sh_find_n = 0
+        self._sh_wait: tuple[int, str] | None = None
         self._verify_next = -math.inf
         #: 工单 10:人给的位置跟定位器稳住的地方对不上时,点云核对的后台活、下一次能核的时刻。
         self._conflict_job: asyncio.Task | None = None
@@ -1897,6 +1901,8 @@ class AgentRuntime:
         """Phase 4:定位源的候选在等独立核对(人给的位置只当先验)→ 后台核一次;没核过隔
         :data:`~nexwar_agent.prior_verify.VERIFY_RETRY_S` 再核(换一份点云)。"""
         a = self._anchor_now()
+        if getattr(self, "shadow3d", None) is not None:
+            self._shadow_wait_tick(a)
         if self._running(self._verify_job) or self._mono() < self._verify_next:
             return
         want = getattr(a, "verify_want", None)
@@ -1965,29 +1971,100 @@ class AgentRuntime:
     def _shadow_offer(self, a: Any, gen: int, pose: Any, v: Any, committed: bool,
                       dt: float) -> None:
         """D54:生产判定**之后**把这一次的冻结快照交给影子(值的拷贝,影子拿不到任何对象)。"""
+        self._shadow_stage("verify", "accepted" if committed else "rejected", a, gen, pose,
+                           v=v, committed=committed, dt=dt)
+
+    def _shadow_wait_tick(self, a: Any) -> None:
+        """D63:候选卡在提交前(定位器还在初始化 / 丢、MapFit 偏差大、在核、等独立核对)—— 原因
+        **种类**变了才交一次影子(不每拍交)。只读,不改生产。"""
+        try:
+            why = str(getattr(a, "_settle_why", "") or "")
+            gen = getattr(a, "pose_gen", None)
+            if not why or not isinstance(gen, int) or getattr(a, "session", None) is not None:
+                return
+            kind = ("init" if "initializing" in why or "lost" in why
+                    else "mapfit" if "定位偏差" in why
+                    else "confirm" if "在核" in why
+                    else "await_verify" if "独立核对" in why
+                    else "other")
+            if self._sh_wait == (gen, kind):
+                return
+            self._sh_wait = (gen, kind)
+            fx = getattr(a, "_fix", None)
+            self._shadow_stage("commit_wait", f"{kind}: {why}", a, gen,
+                               getattr(fx, "pose", None))
+        except Exception:                                 # 影子不许带坏生产
+            log.exception("影子快照出错(不影响生产)")
+
+    def _shadow_stage(self, stage: str, outcome: str, a: Any, gen: int | None, pose: Any, *,
+                      v: Any = None, committed: bool = False, dt: float = 0.0,
+                      attempt: str | None = None) -> None:
+        """D63:定位尝试的每一步(找位置 / 请重定位 / 候选等着提交 / 最终核对)在生产判定**之后**
+        交一份冻结快照给影子。影子关着什么都不做;开着只多读一次里程(拿报文头时间对录包),
+        不改任何生产状态、不等结果。"""
         sh = getattr(self, "shadow3d", None)
         if sh is None:
             return
+        try:
+            t_dec = self._mono()
+            if attempt is None:
+                attempt = self._sh_attempts.get(gen, f"{self.boot_id}-g{gen}")
+            snap = dict(stage=stage, outcome=str(outcome)[:200], gen=gen, pose=pose, v=v,
+                        committed=committed, dt=dt, attempt=attempt, t_dec=t_dec, a=a,
+                        stamp=getattr(a, "_stamp", None))
+            asyncio.get_running_loop().create_task(self._shadow_capture(snap))
+        except Exception:                                 # 影子不许带坏生产
+            log.exception("影子快照出错(不影响生产)")
+
+    async def _shadow_capture(self, snap: dict[str, Any]) -> None:
+        try:
+            o = None
+            try:
+                o = await asyncio.wait_for(self.hal.odometry(), 0.2)
+            except Exception:  # noqa: BLE001 - 读不到 = 不可对齐
+                o = None
+            hdr = int(o.stamp_ms) * 1_000_000 if o is not None and o.valid else None
+            err = round(self._mono() - snap["t_dec"], 4)
+            self._shadow_build(snap, hdr, err)
+        except Exception:                                 # 影子不许带坏生产
+            log.exception("影子快照出错(不影响生产)")
+
+    def _shadow_build(self, snap: dict[str, Any], hdr_ns: int | None, err: float) -> None:
+        sh = getattr(self, "shadow3d", None)
+        if sh is None:
+            return
+        a, gen, pose, v = snap["a"], snap["gen"], snap["pose"], snap["v"]
         try:
             from nexwar_agent.shadow3d import ShadowQuery
             mr = getattr(a, "map_ref", None)
             icp = getattr(a, "_icp", None)
             sess = getattr(a, "session", None)
             seq = getattr(a, "_src_last", None)
+            from nexwar_agent.shadow3d import ALIGN_MAX_S, map_digest
+            bag = os.environ.get("NEXWAR_SHADOW3D_BAG") or None
+            mdir = str(getattr(a, "_dir", "") or "")
+            ok_align = bag is not None and hdr_ns is not None and err <= ALIGN_MAX_S
             q = ShadowQuery(
-                qid=f"{self.boot_id}-{gen}-{self._now()}", wall_ms=int(self._now()),
+                qid=f"{snap['attempt']}-{snap['stage']}-{self._now()}", wall_ms=int(self._now()),
                 mono_s=float(self._mono()), map_ref=tuple(mr) if mr is not None else None,
                 map_dir=str(getattr(a, "_dir", "") or ""),
                 loc_session=sess if isinstance(sess, int) else None,
                 src_epoch=getattr(a, "_src_epoch", None),
                 src_seq=seq if isinstance(seq, int) and seq > 0 else None,
-                candidate=(float(pose[0]), float(pose[1]), float(pose[2])),
-                candidate_gen=int(gen), prod_verify_ok=bool(v.ok), prod_verify_why=str(v.why),
+                candidate=(float(pose[0]), float(pose[1]), float(pose[2]))
+                if pose is not None else None,
+                candidate_gen=int(gen) if isinstance(gen, int) else -1,
+                prod_verify_ok=bool(getattr(v, "ok", False)),
+                prod_verify_why=str(getattr(v, "why", "")),
                 prod_ambiguous=bool(getattr(v, "ambiguous", False)),
                 prod_detail_json=json.dumps(getattr(v, "detail", {}), ensure_ascii=False,
                                             default=str)[:20000],
-                prod_committed=bool(committed), prod_verify_s=round(float(dt), 4),
-                icp_quality=float(icp) if isinstance(icp, (int, float)) else None)
+                prod_committed=bool(snap["committed"]), prod_verify_s=round(float(snap["dt"]), 4),
+                icp_quality=float(icp) if isinstance(icp, (int, float)) else None,
+                stage=snap["stage"], outcome=snap["outcome"], attempt_id=snap["attempt"],
+                bag_id=bag if ok_align else None,
+                capture_sensor_ns=hdr_ns if ok_align else None, align_err_s=err,
+                map_digest=map_digest(mdir) if mdir else None)
             sh.offer(q)
         except Exception:                                 # 影子不许带坏生产
             log.exception("影子快照出错(不影响生产)")
@@ -2435,6 +2512,7 @@ class AgentRuntime:
             return "busy: 在换图"                 # 给的是这张图上的位置,换完就作废(W09a 内审应修 2)
         found: dict[str, Any] | None = None
         scan_ref: Any = None
+        sh_att: str | None = None
         if "confirm" in p:
             return self._confirm_loc(p)
         if "global" in p:
@@ -2443,7 +2521,14 @@ class AgentRuntime:
                 return "payload: global 只能是 true"
             if not self._global_ok():
                 return "unsupported: 此机器人不能自动找位置(要配避障和定位器)"
+            if getattr(self, "shadow3d", None) is not None:
+                self._sh_find_n += 1
+                sh_att = f"{self.boot_id}-f{self._sh_find_n}"
             got = await self._global_find()
+            if sh_att is not None:
+                self._shadow_stage("find", got if isinstance(got, str) else "found",
+                                   self.parts.nav.anchor, None,
+                                   None if isinstance(got, str) else got[0], attempt=sh_att)
             if isinstance(got, str):
                 return got
             pose, found, scan_ref = got
@@ -2501,6 +2586,15 @@ class AgentRuntime:
             why = await (loc.relocalize(m, pose, GLOBAL_SIGMA_M, human=not auto,
                                         evidence="search")
                          if found is not None else loc.relocalize(m, pose))
+            if getattr(self, "shadow3d", None) is not None:
+                g = getattr(loc, "pose_gen", None)
+                att = sh_att or f"{self.boot_id}-{source}-{self._now()}"
+                if not why and isinstance(g, int):
+                    self._sh_attempts[g] = att
+                    while len(self._sh_attempts) > 64:
+                        self._sh_attempts.pop(next(iter(self._sh_attempts)))
+                self._shadow_stage("reloc", why or "accepted", loc, g if not why else None, pose,
+                                   committed=not why, attempt=att)
             if why:
                 return why
             self._scan_relocs = 0

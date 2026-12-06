@@ -69,6 +69,17 @@ class ShadowQuery:
     prod_committed: bool               # 最终生产判定:这次核对之后候选提交了没有
     prod_verify_s: float
     icp_quality: float | None          # 定位器报的 MapFit(3D 打分)
+    #: D63:整个定位尝试的哪一步(``find`` 自动找位置 / ``reloc`` 请定位器重定位 / ``commit_wait``
+    #: 候选等着提交(MapFit、初始化、在核……)/ ``verify`` 最终独立核对)和这一步的生产结论
+    stage: str = "verify"
+    outcome: str = ""
+    attempt_id: str = ""
+    #: 对齐身份:录包号、这一步用的点云在**传感器 / 录包时间**里的时刻(纳秒)、对齐误差;
+    #: 没有 = 不可对齐(提供者不算,对照里不计)
+    bag_id: str | None = None
+    capture_sensor_ns: int | None = None
+    align_err_s: float | None = None
+    map_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -94,12 +105,49 @@ class ShadowResult:
     rivals: list[ShadowCandidate] = field(default_factory=list)
     degeneracy: dict[str, Any] = field(default_factory=dict)
     note: str = ""
+    #: D63:作废原因(``unaligned`` / ``moving`` / ``motion_unknown`` / ``map_mismatch`` /
+    #: ``timeout`` / ``superseded`` …;空 = 没作废)和提供者原样回的结果(研究 schema)
+    void: str = ""
+    raw: dict[str, Any] = field(default_factory=dict)
 
 
 class ShadowProvider(Protocol):
     name: str
 
     async def evaluate(self, q: ShadowQuery) -> ShadowResult: ...
+
+
+#: D63:判定那一刻到读到里程(报文头时间)隔得超过这个 = 对不准,不送
+ALIGN_MAX_S = 0.25
+_DIGESTS: dict[tuple[str, tuple[Any, ...]], str] = {}
+
+
+def map_digest(map_dir: str) -> str:
+    """地图清单摘要(跟 ``tools/u3_worker.manifest_digest`` 同一算法,测试核对):各文件
+    (名, sha256, 字节)按名排序 → JSON → sha256;不在的记 missing。按文件 (大小, 修改时间) 缓存。"""
+    key_parts = []
+    for name in sorted(MANIFEST_FILES):
+        try:
+            st = (Path(map_dir) / name).stat()
+            key_parts.append((name, st.st_size, st.st_mtime_ns))
+        except OSError:
+            key_parts.append((name, None, None))
+    key = (map_dir, tuple(key_parts))
+    if key not in _DIGESTS:
+        rows = []
+        for name in sorted(MANIFEST_FILES):
+            pth = Path(map_dir) / name
+            try:
+                h = hashlib.sha256(pth.read_bytes()).hexdigest()
+                rows.append([name, h, pth.stat().st_size])
+            except OSError:
+                rows.append([name, "missing", 0])
+        _DIGESTS[key] = hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+    return _DIGESTS[key]
+
+
+#: D63 的阶段
+STAGES = ("find", "reloc", "commit_wait", "verify")
 
 
 class StubProvider:
@@ -168,11 +216,142 @@ class FileProvider:
             degeneracy=dict(best.get("degeneracy") or {}), note=f"对上的研究行差 {gap:.2f} s")
 
 
+class U3Provider:
+    """D63 真 U3:独立进程(``tools/u3_worker.py``,研究冻结代码),一行请求一行结果。
+
+    - 一次只算一个(:attr:`queue_max` = 1:最多 1 个在算 + 1 个最新待处理,更旧的丢);
+    - 每次软截止 ``deadline_s``(进程在阶段边界自己停)+ 硬超时 ``hard_timeout_s``(杀进程组,下次重起);
+    - 取消(换图、关影子)= 杀进程组;子进程 ``nice``、地址空间上限 ``mem_mb``;回的一行最多
+      ``max_out`` 字节;
+    - **没有对齐身份**(录包号、采集时刻、地图摘要)的不送 —— 直接 ``no_result``(``unaligned``)。
+    结果只进影子记录,不回写任何东西。"""
+
+    name = "u3-frozen"
+    queue_max = 1
+
+    def __init__(self, cmd: list[str], *, local_s: float = 1.0, deadline_s: float = 45.0,
+                 hard_timeout_s: float = 60.0, mem_mb: int = 4096, nice: int = 10,
+                 max_out: int = 1 << 20, env: dict[str, str] | None = None) -> None:
+        self.cmd = list(cmd)
+        self.local_s, self.deadline_s, self.hard_timeout_s = local_s, deadline_s, hard_timeout_s
+        self.mem_mb, self.nice, self.max_out = mem_mb, nice, max_out
+        # 线程数一定要限:不限的话 scipy 自带的 OpenBLAS 按核数(24)开线程,在地址空间上限下
+        # 分配失败**不报错、直接挂住**(D63 实测:60 s 硬超时、CPU 几乎 0)
+        self.env = {**(os.environ if env is None else env), **THREAD_ENV}
+        self._proc: Any = None
+        self._n = 0
+        self.stats = {"started": 0, "killed": 0, "sent": 0, "unaligned": 0, "stale_reply": 0}
+
+    def _limits(self) -> None:                       # 子进程里跑(fork 之后、exec 之前)
+        import resource
+        os.nice(self.nice)
+        b = self.mem_mb * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (b, b))
+
+    async def _ensure(self) -> Any:
+        p = self._proc
+        if p is not None and p.returncode is None:
+            return p
+        self._proc = await asyncio.create_subprocess_exec(
+            *self.cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, start_new_session=True, preexec_fn=self._limits,
+            env=self.env, limit=self.max_out)
+        self.stats["started"] += 1
+        return self._proc
+
+    def kill(self) -> None:
+        p, self._proc = self._proc, None
+        if p is not None and p.returncode is None:
+            import signal
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+                self.stats["killed"] += 1
+            except ProcessLookupError:
+                pass
+
+    async def evaluate(self, q: ShadowQuery) -> ShadowResult:
+        if not q.bag_id or q.capture_sensor_ns is None or not q.map_digest or not q.map_dir:
+            self.stats["unaligned"] += 1
+            return ShadowResult(provider=self.name, proxy=False, decision="no_result",
+                                void="unaligned",
+                                note="没有录包号 / 采集时刻 / 地图摘要:不能精确关联,不算")
+        self._n += 1
+        rid = f"{q.qid}#{self._n}"
+        req = {"req_id": rid, "attempt_id": q.attempt_id, "query_id": q.qid, "bag": q.bag_id,
+               "t_ns": int(q.capture_sensor_ns), "t_kind": "odom_header",
+               "local_s": self.local_s, "map_dir": q.map_dir,
+               "map_digest": q.map_digest, "deadline_s": self.deadline_s}
+        try:
+            p = await self._ensure()
+            p.stdin.write((json.dumps(req) + "\n").encode())
+            await p.stdin.drain()
+            self.stats["sent"] += 1
+            while True:
+                line = await asyncio.wait_for(p.stdout.readline(), self.hard_timeout_s)
+                if not line:
+                    raise RuntimeError("U3 进程退出了")
+                d = json.loads(line)
+                if d.get("req_id") == rid:
+                    break
+                self.stats["stale_reply"] += 1            # 上一次被取消的迟到结果:丢
+        except asyncio.TimeoutError:
+            self.kill()
+            return ShadowResult(provider=self.name, proxy=False, decision="no_result",
+                                void="timeout", note=f"硬超时 {self.hard_timeout_s:g} s,杀进程组")
+        except asyncio.CancelledError:
+            self.kill()
+            raise
+        except Exception as exc:  # noqa: BLE001 - 进程坏了:杀掉,下次重起
+            self.kill()
+            return ShadowResult(provider=self.name, proxy=False, decision="no_result",
+                                void="error", note=f"{type(exc).__name__}: {exc}"[:200])
+        import math as _m
+        pose = d.get("pose")
+        tops = []
+        for src, rows in (d.get("topk") or {}).items():
+            for r in rows:
+                try:
+                    tops.append(ShadowCandidate(float(r[0]), float(r[1]), _m.radians(float(r[2])),
+                                                float(r[3] or 0.0), src))
+                except (TypeError, ValueError, IndexError):
+                    continue
+        riv = []
+        for r in d.get("rivals") or []:
+            try:
+                riv.append(ShadowCandidate(float(r[1]), float(r[2]), _m.radians(float(r[3])),
+                                           float(r[0]), "U3"))
+            except (TypeError, ValueError, IndexError):
+                continue
+        return ShadowResult(
+            provider=self.name, proxy=False, decision=str(d.get("decision", "no_result")),
+            pose=(float(pose[0]), float(pose[1]), _m.radians(float(pose[2])))
+            if isinstance(pose, list) and len(pose) == 3 else None,
+            topk=tops, coverage=dict(d.get("coverage") or {}),
+            registration=dict(d.get("registration") or {}), rivals=riv,
+            degeneracy=dict(d.get("degeneracy") or {}), note=str(d.get("reason", ""))[:300],
+            void=str(d.get("void", "")), raw=d)
+
+    async def close(self) -> None:
+        self.kill()
+
+
+#: U3 计算进程的线程上限(见 :class:`U3Provider`)
+THREAD_ENV = {"OPENBLAS_NUM_THREADS": "2", "OMP_NUM_THREADS": "4", "MKL_NUM_THREADS": "2"}
+#: U3 计算进程:解释器(研究线的环境)和脚本
+ENV_U3_PY = "NEXWAR_SHADOW3D_U3_PY"
+ENV_U3_WORKER = "NEXWAR_SHADOW3D_U3_WORKER"
+
+
 def provider_from_env(env: dict[str, str] | None = None) -> ShadowProvider:
     env = os.environ if env is None else env
     spec = env.get(ENV_PROVIDER, "stub")
     if spec.startswith("file:"):
         return FileProvider(spec[5:])
+    if spec == "u3":
+        py = env.get(ENV_U3_PY, "/media/liang/E/navbench-wt/venv-p0/bin/python")
+        w = env.get(ENV_U3_WORKER) or str(Path(__file__).resolve().parents[4] / "tools"
+                                          / "u3_worker.py")
+        return U3Provider([py, w])
     return StubProvider()
 
 
@@ -233,10 +412,13 @@ class Shadow3D:
         self._wake = asyncio.Event()
         self._closed = False
         self._map_ref: tuple[str, str] | None = None
+        #: D63:最近一次的地图 + 会话(结果回来时不一样了 = 换图 / 换会话:结果作废,不进对照)
+        self._latest: tuple[Any, Any] = (None, None)
+        self._qmax = int(getattr(provider, "queue_max", QUEUE_MAX))
         self._manifests: dict[str, dict[str, Any]] = {}
         #: 计数(诊断):收到、丢掉(满了 / 换图)、超时、出错、写了
         self.stats = {"offered": 0, "dropped_full": 0, "dropped_map": 0, "timeout": 0,
-                      "error": 0, "written": 0}
+                      "error": 0, "written": 0, "superseded": 0}
 
     def offer(self, q: ShadowQuery) -> None:
         """不等、不抛:放进队列就回。"""
@@ -244,12 +426,13 @@ class Shadow3D:
             if self._closed:
                 return
             self.stats["offered"] += 1
+            self._latest = (q.map_ref, q.loc_session)
             if q.map_ref != self._map_ref:
                 # 换图:旧图的待算项作废(不拿新图去算旧查询)
                 self.stats["dropped_map"] += len(self._q)
                 self._q.clear()
                 self._map_ref = q.map_ref
-            if len(self._q) >= QUEUE_MAX:
+            if len(self._q) >= self._qmax:
                 self._q.popleft()
                 self.stats["dropped_full"] += 1
             self._q.append(q)
@@ -274,11 +457,12 @@ class Shadow3D:
     async def _one(self, q: ShadowQuery) -> None:
         t0, c0 = self._clock(), time.process_time()
         try:
-            res = await asyncio.wait_for(self.provider.evaluate(q), EVAL_TIMEOUT_S)
+            tmo = float(getattr(self.provider, "hard_timeout_s", EVAL_TIMEOUT_S - 5.0)) + 5.0
+            res = await asyncio.wait_for(self.provider.evaluate(q), tmo)
             err = ""
         except asyncio.TimeoutError:
             self.stats["timeout"] += 1
-            res, err = None, f"超时({EVAL_TIMEOUT_S:g} s)"
+            res, err = None, f"超时({tmo:g} s)"
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 影子出错只记
@@ -291,15 +475,31 @@ class Shadow3D:
                 self._manifests[q.map_dir] = await asyncio.to_thread(map_manifest, q.map_dir)
             except Exception:  # noqa: BLE001
                 self._manifests[q.map_dir] = {"dir": q.map_dir, "error": "算不了"}
+        if res is not None and not isinstance(res, ShadowResult):
+            self.stats["error"] += 1
+            res, err = None, f"提供者回的不是结果:{type(res).__name__}"
+        discard = ""
+        if res is not None and res.void:
+            discard = res.void
+        elif (q.map_ref, q.loc_session) != self._latest:
+            discard = "superseded"                     # 算的时候换了图 / 换了会话:迟到,不进对照
+            self.stats["superseded"] += 1
         row = {"query": asdict(q), "manifest": self._manifests[q.map_dir],
                "shadow": asdict(res) if res is not None else None, "shadow_error": err,
-               "cost": cost, "agree": _agree(q, res)}
+               "cost": cost, "discard": discard,
+               "agree": "n/a" if discard else _agree(q, res)}
         await asyncio.to_thread(self.log.write, row)
         self.stats["written"] += 1
 
     async def close(self) -> None:
         self._closed = True
         self._q.clear()
+        c = getattr(self.provider, "close", None)
+        if c is not None:
+            try:
+                await c()
+            except Exception:
+                log.exception("影子提供者关不掉(不影响生产)")
         if self._task is not None and not self._task.done():
             self._task.cancel()
             try:
@@ -314,7 +514,7 @@ def _agree(q: ShadowQuery, r: ShadowResult | None) -> str:
         return "n/a"
     shadow_yes = r.decision == "accept"
     if shadow_yes == q.prod_committed:
-        if shadow_yes and r.pose is not None:
+        if shadow_yes and r.pose is not None and q.candidate is not None:
             import math
             d = math.hypot(r.pose[0] - q.candidate[0], r.pose[1] - q.candidate[1])
             return "both_accept" if d <= 1.0 else f"both_accept_far_{d:.1f}m"
