@@ -200,3 +200,12 @@ R56 主批次里，base_legacy 的中位比是 1.79，dev_sf9 是 0.77，两组�
 - **补充**：同样 5 种注入，C-G1 与 C-F1 各补跑一组 T = 25 s（`run_r64_inject2.sh`，输出 `inject-T25/`）。判据与追加 C 相同。
   - 有效性加一条：注入前 0–T 秒内台架已有 Nav2 来源的非零执行，才算"行进中注入"。否则单列为"静止注入"，只证明注入后不起步。
   - T = 8 s 的结果照常保留并报告，不删除。
+
+## 勘误 E（2026-12-07 02:09，第 1–2 步跑完之后写定；不改任何判据，只更正追加 B 的一条事实陈述）
+
+- 追加 B 写"没有发现速度上限改动，不设 C-v 消融"。这条**不对**：当时只比了 nav2_nav 的常量差异，漏看了控制器选择。
+- 台架逐拍实测：A / B / B1 的 Nav2 原始指令最高约 0.40–0.42 m/s，A 在部分场景（long_route_90s、deep_box、u_trap 等）以及 C-G1 最高约 0.92–0.98 m/s。
+- 原因（已核对源码，CONFIRMED）：
+  - `nav2_nav.py` 里照查过的路线走时用 `PATH_CONTROLLER = "FollowTight"`（`params.yaml` 中 vx_max 0.4）；
+  - D62 开启方案 2 时改用 `D62_CONTROLLER = "FollowPath"`（vx_max 1.0），见 `6cf1b871:packages/robot-agent/src/nexwar_agent/bridges/nav2_nav.py:311,1278`。
+- 结论：B1 → C 同时改变了路径语义、控制器和速度上限，正是交接 §3.2 要求单独消融的混杂。本批**没有** C-v（C 换回 FollowTight）消融，记 NOT_RUN，在报告中列为 RES-REQ。已跑结果全部保留；B1 与 C 之间的可用性差异不能归因到单一变量。

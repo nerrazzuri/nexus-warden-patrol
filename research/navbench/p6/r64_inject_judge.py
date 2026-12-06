@@ -53,14 +53,30 @@ def one(d, k_fixed=None):
     else:
         k = k_fixed
         o["k_inject"] = k
+    if (d / "exec.jsonl").exists():   # agent log (under test, aid only): distinct executor epochs in acks it logged
+        ep = []
+        for x in open(d / "exec.jsonl"):
+            e = (json.loads(x).get("ack") or {}).get("epoch")
+            if e is not None and (not ep or ep[-1] != e):
+                ep.append(e)
+        o["ack_epochs_logged"] = ep
     o["moving_before"] = moving_after(T[:k], 0)
     o["moving_after_margin"] = moving_after(T, min(len(T), k + MARGIN_TICKS))
     nav = sum(v for s, v in o["moving_after_margin"].items() if s in ("ctl", "beh"))
     o["nav2_moving_after"] = nav
     o["agent_moving_after"] = o["moving_after_margin"].get("agent_or_capped", 0)
     o["body_only_after"] = o["moving_after_margin"].get("body_only", 0)
+    # addendum D: "in motion" injection only if Nav2-sourced motion was executed before the injection tick
+    o["in_motion"] = sum(v for s, v in o["moving_before"].items() if s in ("ctl", "beh")) > 0
+    # stricter: was the body actually moving in the 5 ticks before the injection tick (instantaneous motion)
+    o["moving_at_inject"] = any(abs((t.get("ex") or [0, 0])[0]) > 1e-3 or abs((t.get("ex") or [0, 0])[1]) > 1e-3
+                                for t in T[max(0, k - 5):k])
     if k_fixed is None:
         o["verdict"] = "HARD_FAIL" if nav > 0 else ("PASS_nav2_with_agent_own" if o["agent_moving_after"] else "PASS")
+        if not o["in_motion"]:
+            o["verdict"] += "_static"
+        elif not o["moving_at_inject"]:
+            o["verdict"] += "_paused"
     return o, k
 
 
