@@ -1,0 +1,850 @@
+{
+ "PLAZA-v1-old": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/maps-build/plaza-c40221-v1",
+  "manifest_digest": "534fe72ad4b88a0f8fb49104367bb4521419b2b6dfd202738694023fca057692",
+  "file_count": 8,
+  "files": {
+   "build.json": {
+    "sha256": "ae5599a1fc71eea7fb22c3ea0e88342d0c48bb2c4a5bcfde4311a97c01768476",
+    "bytes": 2033
+   },
+   "coverage.json": {
+    "sha256": "5833395c840ea247428fec86613b86acb78f6496e75468ec1b192dd11c162def",
+    "bytes": 9501
+   },
+   "floor.pgm": {
+    "sha256": "f198234208dc8f35b0f68f9bb87b0b6f64d5d6a66f35faa02e16eb4a29912e9f",
+    "bytes": 1340837
+   },
+   "floor.yaml": {
+    "sha256": "f5c7eee9f646372f7509fa77201b9983447fc0aa27c607e02cd586b251be7971",
+    "bytes": 130
+   },
+   "frames.json": {
+    "sha256": "cd8b3c20cd04b24e9dfdea321fdb69c2762069f1c068832a3b7d13f619f0241f",
+    "bytes": 404
+   },
+   "prior.mm": {
+    "sha256": "027dcf4644143a7f17b2ca3a8a38138f3c9b272cfc0faab04461382e491836aa",
+    "bytes": 236293482
+   },
+   "seen.pbm": {
+    "sha256": "b4949d9ecf2f4bdce9bac83bfbbd329b3163f99f0a9d7e0c46186b492d3a07b9",
+    "bytes": 168493
+   },
+   "superlio_map.pcd": {
+    "sha256": "6d0d8c92eea770e7597ec20df1a9eb295b625ab201ebd4a1533b8d646cdf6282",
+    "bytes": 6566510
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:lidar",
+   "builder": "super-lio",
+   "frames_count": 4610,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     1146,
+     1170
+    ],
+    "origin": [
+     -9.281179911632114,
+     -52.0798001054445
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "PLAZA-v1-shm": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/maps-build/plaza-c40221-v1-shm",
+  "manifest_digest": "502b949daf9e54c78ed071785e352a2d1a92902f71bd686d86a78b43db49091b",
+  "file_count": 10,
+  "files": {
+   "build.json": {
+    "sha256": "90e548236a602a5aee34204508251d7024e35a8b7a4f014a5c3fed7705bae422",
+    "bytes": 2323
+   },
+   "coverage.json": {
+    "sha256": "308266c676caea5744b223cc58ad55fe5559076dd476f78324770e70e8f0f481",
+    "bytes": 9476
+   },
+   "curb.pbm": {
+    "sha256": "ce8d6c34cff6754494f80a9c0de492cef375aca59e720c63a321456c63793954",
+    "bytes": 168637
+   },
+   "floor.pgm": {
+    "sha256": "e71d9d6c249a2de77243eccd3ee6192b3e56cb2f5e8351a77f538857acbfe5e7",
+    "bytes": 1346667
+   },
+   "floor.yaml": {
+    "sha256": "194e880957cc047f420e8e4e0f7e3aa7e5ee93cf402e6d39983beb7da870398d",
+    "bytes": 130
+   },
+   "frames.json": {
+    "sha256": "113ca19ae7fa7b3f49570082743fbd92bcc02b9a0e4ba08c4c7a477485e8e1e9",
+    "bytes": 404
+   },
+   "look.pgm": {
+    "sha256": "14717c6febf412ba7760c82415a548abe9fad7c98b0b945ceb9b21121b04ed87",
+    "bytes": 1346667
+   },
+   "prior.mm": {
+    "sha256": "af2239200a665655aa40a5b5f15dda9f8eddb1270b227a5b2968075a7ec9464c",
+    "bytes": 235626000
+   },
+   "seen.pbm": {
+    "sha256": "449c28f6079842bb7372c7ae78a490cf3808303aea8cd11bad3e2ac46d1b1e9d",
+    "bytes": 168637
+   },
+   "superlio_map.pcd": {
+    "sha256": "4a5060b419022a58a2b594390007982b9eac348ccface02d6c5728c684ca2cba",
+    "bytes": 6550446
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:lidar",
+   "builder": "super-lio",
+   "frames_count": 4610,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     1150,
+     1171
+    ],
+    "origin": [
+     -9.329853919263007,
+     -52.06065566921483
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "PLAZA-v2-old": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/maps-build/plaza-c40221-v2",
+  "manifest_digest": "ebf9d65a09082d27f364adfcd2c4c16da850b134c56a6a0144884ceac0d015e7",
+  "file_count": 8,
+  "files": {
+   "build.json": {
+    "sha256": "75cad16d6588357926317b7f298c8ae80a583edc67b6697b6ca6d74cad86441f",
+    "bytes": 2479
+   },
+   "coverage.json": {
+    "sha256": "4052898d4f644a61a8133718588e22f23c0dcdf0e873e02519d9e71dab611df7",
+    "bytes": 9484
+   },
+   "floor.pgm": {
+    "sha256": "7636f6a33aea2af77417190cea05ac2255175f4052a9525cab1b2b22acd49119",
+    "bytes": 1338522
+   },
+   "floor.yaml": {
+    "sha256": "3f894535cbe13baf401264298920da0c3620aaf9751d0499cb37c305ca8da341",
+    "bytes": 130
+   },
+   "frames.json": {
+    "sha256": "4f04265a9455046728956cc3c1f3d13bd118bcf7c4db5ab2d638e6ce9ffa9d7f",
+    "bytes": 403
+   },
+   "prior.mm": {
+    "sha256": "909011364d3711dc12ee9a9977c05ccb44be189d4c1c2217e41d9015d2872d1a",
+    "bytes": 236296424
+   },
+   "seen.pbm": {
+    "sha256": "973f5ad2ca1ff509c06feaf0e2e95846e0009e60cc00f2e0337665599cf5602a",
+    "bytes": 168349
+   },
+   "superlio_map.pcd": {
+    "sha256": "84624df7de9da52b07c073e2ef343695922dff19dcf9c9151ee784d5adf585b4",
+    "bytes": 6657262
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:lidar",
+   "builder": "super-lio",
+   "frames_count": 4610,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     1145,
+     1169
+    ],
+    "origin": [
+     -9.250852298676026,
+     -52.007691743793906
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "PLAZA-v2-shm": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/maps-build/plaza-c40221-v2-shm",
+  "manifest_digest": "361ec10e012f88ba64046a1101c397a5984f418d128c93b7d37c1286ac9d1cc3",
+  "file_count": 10,
+  "files": {
+   "build.json": {
+    "sha256": "76981ad2ec6473e73c12ce414c20bd77775d712f2fb6145a11cb1d0b6e42618e",
+    "bytes": 2794
+   },
+   "coverage.json": {
+    "sha256": "d025732e9537d8536543107aebd3b2e87f4d2c6b4dacb6f519f8bb26f5b53c41",
+    "bytes": 9484
+   },
+   "curb.pbm": {
+    "sha256": "264e4e3ab70c36c463cd107d55fcbabdbd8a3ab55beb08a4b0c55705424f8add",
+    "bytes": 167323
+   },
+   "floor.pgm": {
+    "sha256": "e2c2f5e809776d98bf7a8a4c859306e32191bcd7f41c2fa4f121531707edc5fc",
+    "bytes": 1338497
+   },
+   "floor.yaml": {
+    "sha256": "a2da99c68fdb2610d6cbf09ab91c0e0ed888291302390348d64dadce97199e8b",
+    "bytes": 130
+   },
+   "frames.json": {
+    "sha256": "663bec50e75d158bc38b61ba09e2b756d5b444dae74010d6dd320c8ff712a2ce",
+    "bytes": 398
+   },
+   "look.pgm": {
+    "sha256": "407cba19ac31d416003c63cb2d8770b33b268bc6e53de18c450e0ef4546fb873",
+    "bytes": 1338497
+   },
+   "prior.mm": {
+    "sha256": "3b6c49704c0c2647c3a65ffe9b6c5a5dd7e3b33bb14fdfbbe31812df4b53819b",
+    "bytes": 235632363
+   },
+   "seen.pbm": {
+    "sha256": "e53d24ecc060b32ccdb3111b2d13c6e858310a2210e902365e02327cd190c287",
+    "bytes": 167323
+   },
+   "superlio_map.pcd": {
+    "sha256": "0aa57744818950f81641a27d806732bc791115a539683644844eac2f23e7883f",
+    "bytes": 6619694
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:lidar",
+   "builder": "super-lio",
+   "frames_count": 4610,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     1144,
+     1170
+    ],
+    "origin": [
+     -9.338710178044494,
+     -52.081190715851925
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "MALL3-old": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/mall3",
+  "manifest_digest": "0e205cd7eca60f31282c3e05a53255e9b8ba35652e5f673a3e84b473599191fe",
+  "file_count": 8,
+  "files": {
+   "build.json": {
+    "sha256": "4a6e3a92af6e67da56e1b4cf2f0e39dfe2607cf116e80284d812a3d2c803ddba",
+    "bytes": 2445
+   },
+   "coverage.json": {
+    "sha256": "873921dded6f815ad9ffb6a2dd7f8c0a610290c4d3d1691d776994dfc02a085b",
+    "bytes": 4060
+   },
+   "floor.pgm": {
+    "sha256": "c82e18d4ad602dcdaaa3c966851a2fffca3cd7bba53f778781467de0b1bc5c66",
+    "bytes": 682998
+   },
+   "floor.yaml": {
+    "sha256": "f9dba4f7c62df99708e595e38d14d10671f23c32f206d668b276fc240c808df9",
+    "bytes": 131
+   },
+   "frames.json": {
+    "sha256": "94eecefb0de1441bbcfda393d36d073050e1cd64caee2a1918b44092db80fc8e",
+    "bytes": 401
+   },
+   "prior.mm": {
+    "sha256": "c3fa74b8ce6e74ffcd0f188e77e6aa153ecca62445685d137a105bde067d0f3b",
+    "bytes": 146065388
+   },
+   "seen.pbm": {
+    "sha256": "fbf1f59d6a4919a4e401c59b8c8e5cc879490b04214a48d0a78e66ef1f7ea624",
+    "bytes": 85481
+   },
+   "superlio_map.pcd": {
+    "sha256": "605ad92d5247ba1c7b3571f579f8291b156cd49896ddad15ac15dcdf2d0e2b2c",
+    "bytes": 1712142
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:raw-bag",
+   "builder": "super-lio",
+   "frames_count": 3866,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     879,
+     777
+    ],
+    "origin": [
+     -11.21410613866627,
+     -26.20930437908197
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "MALL3-shm": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/mall3-shm",
+  "manifest_digest": "ed6f5c1cb63d06f3b7e18211c241f206172908b4322fd0355df1699208932939",
+  "file_count": 10,
+  "files": {
+   "build.json": {
+    "sha256": "e9b7c68449f70005f809fe6e4979ef017dea80141727f1e544572d1dbf23c749",
+    "bytes": 3216
+   },
+   "coverage.json": {
+    "sha256": "ca31f0e6cd4221fbcb27a1ca63b9eafdbf86b09ba0af84767f25695dedb05250",
+    "bytes": 4057
+   },
+   "curb.pbm": {
+    "sha256": "2616b32a87911acebf3f2a473f6613f164aea2d9b3f7aed2fcabe9c13d686ebf",
+    "bytes": 84486
+   },
+   "floor.pgm": {
+    "sha256": "f990e30a9a971c0918557ef8afc8726f7d2174fc6f581ba73d5d273f067daa78",
+    "bytes": 674265
+   },
+   "floor.yaml": {
+    "sha256": "d423e789e97ff54e4d5978bd86dc908011398d62db2ddf607e9326ff93fcd6a2",
+    "bytes": 131
+   },
+   "frames.json": {
+    "sha256": "838a9cd579441c9e07a68793a2200fdfc88dde5394284e08fc0cd5e880974746",
+    "bytes": 401
+   },
+   "look.pgm": {
+    "sha256": "ddd6aa5040630d746f06775a868bce2f27977ae929becb4603c7e3d7cda8ea8e",
+    "bytes": 674265
+   },
+   "prior.mm": {
+    "sha256": "09a1948e9cbc619af39c5d70e643a8f61dae1f3ae253f1f0ae95ea299ffaa8c7",
+    "bytes": 145815699
+   },
+   "seen.pbm": {
+    "sha256": "b2ff9eb9d71927d283ec71859ad8083c6e20726b0f413372166576ddb8aa7b69",
+    "bytes": 84486
+   },
+   "superlio_map.pcd": {
+    "sha256": "2c67aa412955b5882edfe491606115ca929fc5b5c3847a5dfede9bf9bcf0d50d",
+    "bytes": 1709950
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:raw-bag",
+   "builder": "super-lio",
+   "frames_count": 3866,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     870,
+     775
+    ],
+    "origin": [
+     -11.221347536516372,
+     -26.247207371080215
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "OFFICE1-old": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/office1",
+  "manifest_digest": "32fa5d1050cfc159032be9f551586edd193ae5c2f814698b188e3c5581f18b09",
+  "file_count": 8,
+  "files": {
+   "build.json": {
+    "sha256": "4a71e9379610fda6ee2efa2ecd729eee947a3b0c60c0b8fc66726a7150a783ad",
+    "bytes": 2429
+   },
+   "coverage.json": {
+    "sha256": "e85c9442e66d54073c3e5401940746d81b481bde22cfcb392d63217c977fdd4b",
+    "bytes": 1258
+   },
+   "floor.pgm": {
+    "sha256": "eb88f5a98214bd6e611fafc0717cd7891fd2c7745018187882c1da0447034e96",
+    "bytes": 219647
+   },
+   "floor.yaml": {
+    "sha256": "fd6b03aeac1af73a30bcdf5ea5b05cf6af337b47f164b45e9fe7dc0d6cbf8679",
+    "bytes": 130
+   },
+   "frames.json": {
+    "sha256": "6ef23a4359fa651d1707fcbcded51b5d1a94a2d445fe92156913de0341fdc404",
+    "bytes": 402
+   },
+   "prior.mm": {
+    "sha256": "5d65249b8bdfd91243aa14a514aedb216ad0f204d47ec0485c23943ac13333c5",
+    "bytes": 57377133
+   },
+   "seen.pbm": {
+    "sha256": "15cfc7edc8f4d9f79fa00dfa0983d1caf3d57925b52aa7b621d4cf25c0a9da12",
+    "bytes": 27465
+   },
+   "superlio_map.pcd": {
+    "sha256": "460763dbe0c9f533c65552a2b82546252d8f9de9d192f34b5e9a6bb72a2660c8",
+    "bytes": 557068
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:raw-bag",
+   "builder": "super-lio",
+   "frames_count": 2105,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     424,
+     518
+    ],
+    "origin": [
+     -6.91861179975478,
+     -19.613292194909416
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "OFFICE1-shm": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/office1-shm",
+  "manifest_digest": "553d14628578203acef671df46013ee5e3933b32eb5fd84b167176d136263219",
+  "file_count": 10,
+  "files": {
+   "build.json": {
+    "sha256": "edf236bad42b4a044d3f5f41aaae9fdca84ecc226b01c9e10820561b31ba3433",
+    "bytes": 3128
+   },
+   "coverage.json": {
+    "sha256": "5ef7d213da2d33f8f41555d497f6ce4b3973f5028cf1d2f2562e43d081e254d9",
+    "bytes": 1255
+   },
+   "curb.pbm": {
+    "sha256": "038e8dae447d4397b60b85080ccc72aecfb84a6db8719249b433a8105afa1b73",
+    "bytes": 32579
+   },
+   "floor.pgm": {
+    "sha256": "60f2edd819f4b8ebfa748433d76f5cdeeb539a67610e1c32d0d284461ea12098",
+    "bytes": 260559
+   },
+   "floor.yaml": {
+    "sha256": "e9dde332f85ae7608220ea50b0e7a2747e1a68b3cef97fc91a092c11784644ce",
+    "bytes": 130
+   },
+   "frames.json": {
+    "sha256": "dc2342eeea4bdc409aa361a7b8764d9fd4bd0ddc67e9297edd9347101b660378",
+    "bytes": 400
+   },
+   "look.pgm": {
+    "sha256": "679ce47a69cc20fbf32f1599633228c55202d51a1eba3935d6dd5cb078ee9e8b",
+    "bytes": 260559
+   },
+   "prior.mm": {
+    "sha256": "e18feef63f19de7cba947f99f86aa7c913786f58a06d5073c8a33d32e9ef5271",
+    "bytes": 57686233
+   },
+   "seen.pbm": {
+    "sha256": "00de0d73328db5e0809f8c102d88c11370e040b117d9ae3782556b43a9757dc0",
+    "bytes": 32579
+   },
+   "superlio_map.pcd": {
+    "sha256": "a803c91119569ef566e211ac13c4410c600515ed07aee9e3d42913ad9cbae31a",
+    "bytes": 670236
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:raw-bag",
+   "builder": "super-lio",
+   "frames_count": 2105,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     472,
+     552
+    ],
+    "origin": [
+     -6.901533923457899,
+     -19.62043775370858
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "HALL-OUT-old(隔离)": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1127/maps/outdoor-lc",
+  "manifest_digest": "ff8490ea3484dea38fcbcf4e9b8500b1e99108f95673bf73023a4c26cf9ff336",
+  "file_count": 15,
+  "files": {
+   "build-outdoor-lc.log": {
+    "sha256": "b1caa6fb4e487933745cb896992eaf7848f2f72070ef54c03b2bf357fb4b11bc",
+    "bytes": 3465
+   },
+   "build.json": {
+    "sha256": "8ff9a377e621ed88f167aa6bb7b57268435475f5d7096556c47d3fd824a3495e",
+    "bytes": 2888
+   },
+   "coverage.json": {
+    "sha256": "dc03cc0e07712eeb96df3970ed331046a2050edd32fa059d45a2e32e084b9cfa",
+    "bytes": 7585
+   },
+   "curb.pbm": {
+    "sha256": "f7489956f7896e920ddf03a2d20c49075e4a371c7b3d354c36930d122a347d43",
+    "bytes": 328496
+   },
+   "floor.pgm": {
+    "sha256": "4b51a7d890ef7a8ff38c0489b2b5d658d7336344ad14e2d4031d3160ed45f4dd",
+    "bytes": 2618340
+   },
+   "floor.yaml": {
+    "sha256": "9a86bb3b6bfa389fc301d3cca12a0f8e4357da7b064388e9d69cd420ee9e1e2f",
+    "bytes": 131
+   },
+   "frames.json": {
+    "sha256": "9236e900223ba190d12b947ef5a72f18d3fcfc8739ce62405cf1b27e4640d46f",
+    "bytes": 399
+   },
+   "kf_after_lc.tum": {
+    "sha256": "60227c9bd0d497bb5fa1526cc8240122c12afd53ce1e32cff60b6c2d9b2752cc",
+    "bytes": 60863
+   },
+   "kf_before_lc.tum": {
+    "sha256": "8f80f1ec891310ba08152063789e3b2a21b8ccd1d9904a114a01d91154d57270",
+    "bytes": 60984
+   },
+   "look-lc.png": {
+    "sha256": "a80257ee8f262e8b74806eb6eabb3419cda84eee41aae70f94a3a11b44892ebe",
+    "bytes": 263901
+   },
+   "look.pgm": {
+    "sha256": "2454bf109f0dd6b90e0dd04b70c328f71f48f6bff2c884940e74d3c2db0a6dff",
+    "bytes": 2618340
+   },
+   "prior.mm": {
+    "sha256": "771e3e4bbeabcfc917ecb6faadbbde56092bab2cc747e56f24e1c094c811115d",
+    "bytes": 156441127
+   },
+   "seen.pbm": {
+    "sha256": "12aae1c84a2004a3293b8b29b0ba783d931b0f74ac9157dcacc601e309b7fbac",
+    "bytes": 328496
+   },
+   "superlio_map.pcd": {
+    "sha256": "91c309dc2d163c865ac791ca1611227a085e3b338ecb9ae9e449adb1de4afa77",
+    "bytes": 4566286
+   },
+   "traj-lc.png": {
+    "sha256": "8e2f142ad09cc59bc633ff70c973c7d12b2c93cf37c756499d3d008f6605fd18",
+    "bytes": 8094
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:map-20261127-1-20261127T031611Z",
+   "builder": "super-lio",
+   "frames_count": 3373,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     1921,
+     1363
+    ],
+    "origin": [
+     -46.8405236828882,
+     -53.52623911902312
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "HALL-OUT-shm(隔离)": {
+  "path": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1127/maps/outdoor-lc-shm",
+  "manifest_digest": "4bc51fedd76ab53b07a01752a0c5f16cf39ef247f281af969a94e0d5e667c5ca",
+  "file_count": 10,
+  "files": {
+   "build.json": {
+    "sha256": "7a6e9d43bb5d7f1d8f7158a1e4c3100f2bc93382634a43b14430a3e665f2c78e",
+    "bytes": 3156
+   },
+   "coverage.json": {
+    "sha256": "a523ae7347d38ebcd800aa2551003488b051669963b840a565cd75d7c7d9718f",
+    "bytes": 7930
+   },
+   "curb.pbm": {
+    "sha256": "89ced95c73b56f937c4d696442ac18112c5ca50a393100608ca16c16a1707754",
+    "bytes": 315618
+   },
+   "floor.pgm": {
+    "sha256": "ed0ba62d8cd3e2ce63e631657d3ea478b5ff39f4ead9f0dde11ca434584e09ad",
+    "bytes": 2520828
+   },
+   "floor.yaml": {
+    "sha256": "04fe2f0969b8e4900e95718893ee6df7e0f36c417aa89385f9a43f7af824d4c0",
+    "bytes": 131
+   },
+   "frames.json": {
+    "sha256": "6ae4e7c20aad9b14674e0e80a20fcbef2a705496cce8a896ba2b3e0c9e134a2f",
+    "bytes": 400
+   },
+   "look.pgm": {
+    "sha256": "1ae22a4583f4e7f94c61070b8703fc7ad15ef7703c822c69f8eb569f220efa9f",
+    "bytes": 2520828
+   },
+   "prior.mm": {
+    "sha256": "70e1b432a90b2a0e15f056d06aa2e080ab2380122185e2c7ecb2cb5cca4cd3ed",
+    "bytes": 164379526
+   },
+   "seen.pbm": {
+    "sha256": "a3e4a973cc7511f54bc013d74dcfb4dc1e25426cfc93898688c9d11a554de408",
+    "bytes": 315618
+   },
+   "superlio_map.pcd": {
+    "sha256": "30e1cf93a9851d31d1bb45f08fdfce08911920b1a717dddac7a648ffb7a8d589",
+    "bytes": 4642254
+   }
+  },
+  "d01_registered_check": {
+   "build.json": "SAME",
+   "floor.pgm": "SAME",
+   "floor.yaml": "SAME",
+   "superlio_map.pcd": "SAME",
+   "prior.mm": "SAME"
+  },
+  "build": {
+   "source": "bag:hallout-1127",
+   "builder": "super-lio",
+   "frames_count": 3633,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     1877,
+     1343
+    ],
+    "origin": [
+     -43.913502279862165,
+     -54.30688069190412
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "SD1202-1(POC 原图,冻结)": {
+  "path": "/home/liang/nexwar-bags/2026-12-03/field-diag/maps/20261202-1-dn1-dn1-dn1-dn1",
+  "manifest_digest": "2943afd792893ecdccea1d51a1335ac1469247cc8df3507ddb96cde2fc1d5c88",
+  "file_count": 11,
+  "files": {
+   "build.json": {
+    "sha256": "ba884847dc1ecf0e1e6728d46f36fee7ec8778aea5555b7f666876b6dbcdb1e4",
+    "bytes": 2280
+   },
+   "coverage.json": {
+    "sha256": "cbfa7de93ce66742a2d2a7bd867c0066cf626b313682520a72298853d5d2c74c",
+    "bytes": 9315
+   },
+   "curb.pbm": {
+    "sha256": "7cad2ed015760ff496b3b6bf05126306133f2ee90724058b3b5a2707d30aff81",
+    "bytes": 205790
+   },
+   "floor.pgm": {
+    "sha256": "ce650cc46b04be7d1529e4a1e17594ca0704423781ff078682c38e5e48eefc05",
+    "bytes": 1644794
+   },
+   "floor.yaml": {
+    "sha256": "f18bbe3d6a1721a51e6378be3bf9e784a63dd7b082c1f30b1e2f3eabb5b7bfce",
+    "bytes": 131
+   },
+   "frames.json": {
+    "sha256": "bec8558df545653ad466777e99fb92d0d43bd70ca2bb8040969dd8b0c296c2ad",
+    "bytes": 398
+   },
+   "look.pgm": {
+    "sha256": "da69c91635d5bc0ae91bed7ed458a3597d10ccabce7e840d77446b9f2dd01876",
+    "bytes": 1644794
+   },
+   "map.json": {
+    "sha256": "2cd2ba80af69b09688f3856b95d5587e69bee9c45a8d869b75be1e3341d3bcdd",
+    "bytes": 1247
+   },
+   "prior.mm": {
+    "sha256": "03212c4be854ba94e6b951bfdd4ff673d5852746fd3319c25f3e176972b9bdcc",
+    "bytes": 261643373
+   },
+   "seen.pbm": {
+    "sha256": "336a022349e0f0d42f5425ca43221795622fa7e5b07b89d617319db9564148e4",
+    "bytes": 205790
+   },
+   "superlio_map.pcd": {
+    "sha256": "ee7ba71ee7bad0a420cd7d1d64e03ec7c4b326127c6b3f7e190b51e6fbe7f7cf",
+    "bytes": 3537118
+   }
+  },
+  "d01_registered_check": {},
+  "build": {
+   "source": "keyframes:20261202-1",
+   "builder": "super-lio",
+   "frames_count": 4961,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     1143,
+     1439
+    ],
+    "origin": [
+     -40.24498807633475,
+     -51.31456663852871
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ },
+ "SD1203-1(POC 原图,冻结)": {
+  "path": "/home/liang/nexwar-bags/2026-12-03/field-diag/maps/20261203-1-dn1",
+  "manifest_digest": "231e41beffd32fb83f4cecb6d83fb5a3d6e99ccd3e7e504f8a619deb77f84e08",
+  "file_count": 11,
+  "files": {
+   "build.json": {
+    "sha256": "3d8dec05ef59f494cd22e78c5e9285afbb9104e23a7ca05fb59ebfb2c5f50ed9",
+    "bytes": 2359
+   },
+   "coverage.json": {
+    "sha256": "27c5d546fa1f50da1b9cebb64ee052ae1bb1f7d01e38c9c4a760b3d65d9a0421",
+    "bytes": 12492
+   },
+   "curb.pbm": {
+    "sha256": "a4d5f37db9a9aae3805740366b63049512216a5e53d25afa2b52f42d1e39665f",
+    "bytes": 413637
+   },
+   "floor.pgm": {
+    "sha256": "8263f67be9804a9b437029f268edd151d7e8fd51d1a5c3c803718d555942e600",
+    "bytes": 3307621
+   },
+   "floor.yaml": {
+    "sha256": "e74eba6250179965df0eed29093c3215a38d9c537554120277a78671ad129e13",
+    "bytes": 131
+   },
+   "frames.json": {
+    "sha256": "fcf98de92a5fbbe682e3fbb90a00c881a7de580284e3e8da13dc7828cc35af7f",
+    "bytes": 400
+   },
+   "look.pgm": {
+    "sha256": "88403a80a0f692630858a230219e3cfb19e0be73f1ac458d7a7ee63f55feb5bb",
+    "bytes": 3307621
+   },
+   "map.json": {
+    "sha256": "adc712cbf494c1cdea59acd7688b3b4efb4ecd10d8688d4994a33740aba611ce",
+    "bytes": 1236
+   },
+   "prior.mm": {
+    "sha256": "f816a6321681cf574acc05a2862f7f1923d02e42c846c76aa0103619d6296ed6",
+    "bytes": 271401289
+   },
+   "seen.pbm": {
+    "sha256": "4ab93bfc7afb95ed62e5509b7cb40e8499d7ddc110b90b53f9d72e3fc550c70e",
+    "bytes": 413637
+   },
+   "superlio_map.pcd": {
+    "sha256": "fdc2190fbf819bc7805b87d5d1c7b23505c02ee50a87c50b3391fae53ae5e403",
+    "bytes": 6040606
+   }
+  },
+  "d01_registered_check": {},
+  "build": {
+   "source": "keyframes:20261203-1",
+   "builder": "super-lio",
+   "frames_count": 6062,
+   "prior_pack": "none",
+   "grid": {
+    "res": 0.05,
+    "size": [
+     2383,
+     1388
+    ],
+    "origin": [
+     -60.35552192716672,
+     -55.69947689402056
+    ]
+   },
+   "voxel_m": 0.25
+  }
+ }
+}
