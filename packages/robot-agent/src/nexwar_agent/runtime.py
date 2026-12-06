@@ -1675,6 +1675,7 @@ class AgentRuntime:
         for f in found:
             log.warning("受力检测:%s %s", f.kind, f.data)
             self.events.emit(f"force_{f.kind}", f.data)
+        self._force_moved(found)
         # 系统审查 S02:**先落盘、再做要等的安全动作** —— 等撤任务、停车的时候进程没了,重启也还记得
         # 危险和欠着的动作。写不进去照样马上做安全动作,标记留着下一拍再写。
         self._force_save()
@@ -1686,6 +1687,17 @@ class AgentRuntime:
             self._force_told = key
             if self.transport.connected:
                 await self._publish_caps()
+
+    def _force_moved(self, found: Any) -> None:
+        """D53 / T11:抱起来、翻倒 = 可能被搬动过,腿式里程不变、定位器也不一定跳 → 证明不了位置
+        还有效:会话作废、旧锚不当证据(放回地上后要重新核对才签许可)。"""
+        anchor = self.parts.nav.anchor if self.parts is not None else None
+        mv = getattr(anchor, "moved_unobserved", None)
+        if not callable(mv):
+            return
+        for f in found:
+            if f.kind in ("lifted", "flipped"):
+                mv("被抱起来" if f.kind == "lifted" else "翻倒")
 
     def _force_save(self) -> None:
         if self.force.dirty:                      # W26 复查 1:没写成盘的每拍重写,写成为止

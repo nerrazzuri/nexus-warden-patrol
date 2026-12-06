@@ -45,6 +45,9 @@ class SlioRos:
         best_effort = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT,
                                  history=HistoryPolicy.KEEP_LAST)
         self._on_scan, self._on_estimate, self._n = on_scan, on_estimate, 0
+        from collections import deque
+        #: D53:最近收到的点云 (帧头时间, 第几帧);只在 rclpy 线程里读写
+        self._scans: deque[tuple[float, int]] = deque(maxlen=L.SRC_KEEP)
         self.node.create_subscription(Odometry, L.POSE_TOPIC, self._on_pose, 10)
         self.node.create_subscription(PointCloud2, S.LIDAR_TOPIC, self._scan, best_effort,
                                       raw=True)
@@ -80,6 +83,9 @@ class SlioRos:
 
     def _scan(self, raw: bytes) -> None:
         self._n += 1
+        st = L.scan_stamp(raw)
+        if st is not None:
+            self._scans.append((st, self._n))
         valid = None
         if self._n % COUNT_EVERY == 0:
             try:
@@ -98,5 +104,7 @@ class SlioRos:
         pp, oo = m.pose.pose.position, m.pose.pose.orientation
         lp, lq = L.lidar_pose((pp.x, pp.y, pp.z), (oo.x, oo.y, oo.z, oo.w), self._ext)
         quality = self.scorer.pose(stamp, lp, lq)
+        src = L.match_scan(self._scans, stamp)
         self._loop.call_soon_threadsafe(
-            self._on_estimate, Estimate(stamp=stamp, p=lp, q=lq, quality=quality))
+            self._on_estimate, Estimate(stamp=stamp, p=lp, q=lq, quality=quality, src_seq=src))
+

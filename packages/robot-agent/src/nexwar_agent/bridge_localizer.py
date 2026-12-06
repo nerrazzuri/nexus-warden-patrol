@@ -577,6 +577,14 @@ class BridgeLocalizer:
         self._reloc_last = 0
         #: 丢掉的迟到旧报文数(诊断)
         self.stale_dropped = 0
+        #: D53 源端采样身份:当前源端会话、它最后一帧雷达序号、换掉的旧会话(迟到帧丢掉)、
+        #: 因重复 / 乱序 / 源冻结丢掉的帧数、最近一帧的「没证明」原因
+        from collections import deque as _dq
+        self._src_epoch: str | None = None
+        self._src_last = 0
+        self._src_retired: Any = _dq(maxlen=32)
+        self.src_dup_dropped = 0
+        self._src_proof = "还没收到带源端身份的定位帧"
 
     # ------------------------------------------------------------ 本机桥喂进来的
 
@@ -616,6 +624,41 @@ class BridgeLocalizer:
         from nexwar_contract.locbridge import LIDAR_BLOCKED_REASON
         return self._state == "lost" and self._state_reason.startswith(LIDAR_BLOCKED_REASON)
 
+    def _src_drop(self, p: Pose) -> bool:
+        """D53 源端采样身份(T12 / T21)。要丢回 True。
+
+        - 没带(老定位器、MOLA、对不上雷达帧):照收,但记下「新鲜度没有源端证明」
+          (:meth:`freshness_why`);
+        - 带了:已经换掉的旧源端会话(引擎重启、定位器换进程以前的)迟到的帧 → 丢;
+          同一会话里对上的雷达帧不比上一帧新(重复、乱序、缓存重发、时间戳是新的但对上的是
+          旧雷达帧)→ 丢。
+          雷达帧不再往前走而位姿还在来(源冻结)→ 都被这一条丢掉,新鲜度按 :data:`FRESH_S` 过期。
+
+        **限制**:身份是定位器按时间把位姿对到它自己收到的雷达帧上推出来的,不是 Super-LIO 给的;
+        引擎把旧内容盖上一帧新雷达帧的时间,这里看不出来(靠 3D 打分:动起来时对不上新点云)。"""
+        if p.src_epoch is None or p.src_seq is None:
+            self._src_proof = "定位器这一帧没带源端身份(老定位器 / 对不上雷达帧):新鲜度没有源端证明"
+            return False
+        if p.src_epoch in self._src_retired:
+            self.stale_dropped += 1
+            log.warning("丢掉已换掉的源端会话 %s 的迟到帧(雷达帧 %d)", p.src_epoch, p.src_seq)
+            return True
+        if p.src_epoch != self._src_epoch:
+            if self._src_epoch is not None:
+                self._src_retired.append(self._src_epoch)
+                log.warning("定位源端会话换了:%s → %s", self._src_epoch, p.src_epoch)
+            self._src_epoch, self._src_last = p.src_epoch, 0
+        if p.src_seq <= self._src_last:
+            self.src_dup_dropped += 1
+            return True
+        self._src_last = p.src_seq
+        self._src_proof = ""
+        return False
+
+    def freshness_why(self) -> str:
+        """D53:最近收下的那一帧有没有源端身份证明;有回空串。生产标定后的许可要它为空。"""
+        return self._src_proof
+
     def on_pose(self, p: Pose) -> None:
         if (p.map_id, p.map_version) != self._map:
             self._wrong_map = True
@@ -634,6 +677,8 @@ class BridgeLocalizer:
             self.stale_dropped += 1
             log.warning("丢掉迟到的旧重定位帧(请求号 %d,现在最后一次是 %d)", p.reloc_id,
                         self._reloc_last)
+            return
+        if self._src_drop(p):
             return
         self._stamp = stamp
         self._wrong_map = False
@@ -1547,6 +1592,18 @@ class BridgeLocalizer:
         log.warning("自动找位置找到的位置跟定位器给的一致:当绝对位置证据,候选接着核")
         self._save_keep()
         return True
+
+    def moved_unobserved(self, why: str) -> None:
+        """D53 / T11:机器人可能被搬动过,而腿式里程、定位器都不一定看得出来(被抱起来、翻倒)。
+        证明不了位置还有效 → 会话作废(撤许可),旧的锚和参照位置都不能再当证据(连盘上的一起删),
+        之后的帧当候选从头核(要独立核对)。"""
+        log.warning("机器人可能被搬动过(%s):定位会话作废,旧锚不再当证据", why)
+        self._ref = self._good = self._anchor = None
+        self._anchor_m, self._anchor_what = ANCHOR_M, "最后可信的位置"
+        self._anchor_yaw = ANCHOR_YAW_RAD
+        self._anchor_hold = None
+        self._save_keep()
+        self._void(f"机器人可能被搬动过:{why}")
 
     def _void(self, why: str) -> None:
         """当前会话作废(不锁存):之后的帧当候选从头核。"""

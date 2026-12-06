@@ -19,7 +19,7 @@ import math
 import os
 import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -343,3 +343,31 @@ class ScanScorer:
                     or abs(stamp - self._last_at) > SCORE_STALE_S:
                 self._last = 0.0                         # 没图、太久没打出分(或时间跳了):不算证据
             return self._last
+
+
+#: D53:Super-LIO 的位姿时间戳跟它用的那帧前雷达点云差多少以内算对上(秒,**暂定**)。12-03 POC 录包
+#: 实测:差的中位约 1 ms,97–98% 在 50 ms 内;对不上的那帧不带源端身份(代理当「新鲜度没证明」)。
+SRC_MATCH_S = 0.05
+#: 记最近多少帧点云的时间戳(10 Hz 雷达约 6 秒)
+SRC_KEEP = 64
+
+
+def scan_stamp(raw: bytes) -> float | None:
+    """D53:从原始 CDR 读点云帧头时间(不反序列化整帧)。读不出回 None。"""
+    import struct
+    try:
+        sec, ns = struct.unpack_from("<iI", raw, 4)
+    except struct.error:
+        return None
+    return sec + ns * 1e-9
+
+
+def match_scan(scans: Iterable[tuple[float, int]], stamp: float) -> int | None:
+    """D53:离 ``stamp`` 最近、差不超过 :data:`SRC_MATCH_S` 的那帧点云是第几帧;没有回 None。"""
+    best: tuple[float, int] | None = None
+    for st, n in scans:
+        d = abs(st - stamp)
+        if d <= SRC_MATCH_S and (best is None or d < best[0]):
+            best = (d, n)
+    return best[1] if best is not None else None
+

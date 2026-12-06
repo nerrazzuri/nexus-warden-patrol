@@ -173,6 +173,8 @@ class Estimate:
     p: tuple[float, float, float]                    # MOLA 系里雷达的位置
     q: tuple[float, float, float, float]             # MOLA 系里雷达的姿态(x, y, z, w)
     quality: float                                   # ICP 质量,0–1
+    #: D53:这一帧估计对上的雷达帧在本进程收到的点云里排第几(对不上 = None,见 ``slioros``)
+    src_seq: int | None = None
 
 
 @dataclass(frozen=True)
@@ -195,6 +197,10 @@ class LocalizerCore:
         self.qs = quality
         self.source = source
         self._seq = 0
+        #: D53 源端会话:本进程随机号 + 引擎第几次启动(``backend_started`` 加一)
+        import uuid
+        self._src_proc = uuid.uuid4().hex[:12]
+        self._src_n = 0
         self._out: list[Any] = []
         self._state: tuple[str, str] | None = None
         self._map: tuple[str, str] | None = None
@@ -282,6 +288,7 @@ class LocalizerCore:
     def backend_started(self) -> None:
         """MOLA(重新)起来了:它的位置作废,要重新给初值。人给的、还没确认的那次重定位按原请求号
         重发;没有就按最后可信的位置自己请。"""
+        self._src_n += 1                                 # D53:引擎换会话,src_epoch 跟着换
         self._down = ""
         self._restart = self._restarting = False
         self._need_init = True
@@ -466,7 +473,8 @@ class LocalizerCore:
             map_version=self._map[1], x=x, y=y, yaw=yaw, sigma_xy=sigma,
             sigma_yaw=0.01 + 0.2 * sigma, source=self.source, jump=jump,
             reloc_id=tag[0] if tag is not None else None, meas_age_ms=max(0, age_ms),
-            icp_quality=min(1.0, max(0.0, round(e.quality, 3)))))
+            icp_quality=min(1.0, max(0.0, round(e.quality, 3))),
+            src_epoch=self.src_epoch if e.src_seq is not None else None, src_seq=e.src_seq))
         if sigma <= TRUST_SIGMA_M and not self._jump_lost and not jump:
             self._good = (x, y, yaw)                     # 跳过之后 σ 给「不可信」,自然进不来
 
@@ -483,6 +491,11 @@ class LocalizerCore:
         self._set_state(*self._judge(now))
 
     # ------------------------------------------------------------ 出
+
+    @property
+    def src_epoch(self) -> str:
+        """D53 源端会话号:``<进程随机号>-<引擎第几次启动>``。"""
+        return f"{self._src_proc}-{self._src_n}"
 
     @property
     def map_ref(self) -> tuple[str, str] | None:

@@ -104,6 +104,12 @@ class Pose:
     meas_age_ms: int = 0
     #: MOLA 这一帧的原始 ICP 质量(0–1;工单 11:站点原来只看得到 σ 换算的 1−2σ)。老定位器不报。
     icp_quality: float | None = None
+    #: D53 源端采样身份(T12 / T21):``src_epoch`` = 定位器进程 + 引擎这一次启动(引擎重启就换);
+    #: ``src_seq`` = 这一帧估计对上的那一帧雷达点云,在定位器**自己**收到的点云里排第几(同一 epoch
+    #: 里严格递增)。两个要么都给、要么都不给;对不上雷达帧的估计不给(老定位器、MOLA 也不给)——
+    #: 代理按「新鲜度没有源端证明」处理,不当已验证的新鲜证据。
+    src_epoch: str | None = None
+    src_seq: int | None = None
 
     def __post_init__(self) -> None:
         _pos_int(self.seq, "seq")
@@ -121,6 +127,11 @@ class Pose:
             raise ContractError("定位桥:jump 要是 true/false")
         if self.reloc_id is not None:
             _pos_int(self.reloc_id, "reloc_id")
+        if (self.src_epoch is None) != (self.src_seq is None):
+            raise ContractError("定位桥:src_epoch、src_seq 要么都给、要么都不给")
+        if self.src_epoch is not None:
+            _text(self.src_epoch, "src_epoch", 64, empty=False)
+            _pos_int(self.src_seq, "src_seq")
         if self.icp_quality is not None:
             _num(self.icp_quality, "icp_quality", nonneg=True)
             if self.icp_quality > 1.0:
@@ -229,8 +240,10 @@ _TYPES: dict[str, type] = {c.T: c for c in (Hello, Pose, State, Heartbeat, Reply
 
 #: 后来才加的字段 → 默认值:取默认值时不写进报文,老版本收到的跟以前一字不差(W40/W41 外审 R9:新代理的
 #: 人工重定位总带 ``human: true``,老定位器整条拒收)。不是默认值照写 —— 老的拒收,不悄悄理解错。
+#: D53:``src_epoch`` / ``src_seq`` 没有时不写出(老代理解析不了多出的字段;有的时候老代理整行丢掉 =
+#: 收不到位姿 = 不可信,fail closed —— 代理、定位器要一起升级)。
 _LATE_DEFAULTS: dict[str, Any] = {"human": True, "icp_quality": None, "fatal": "",
-                                  "radius_m": 0.0}
+                                  "radius_m": 0.0, "src_epoch": None, "src_seq": None}
 
 #: 人在图上点的位置的先验范围(米,V0.2.1 §7.1 ``R_HUMAN``;**暂定、未标定**,等人点图误差实测)。
 #: 工单 10 的 4 m(人点偏 4 m、定位器收敛到对的地方)要在范围内,由独立核对决定提交不提交。

@@ -127,3 +127,6 @@ def _测试隔离_故障锁存文件(monkeypatch):
     源码默认值由守卫测试核对。"""
     from nexwar_agent import fault_latch
     monkeypatch.setattr(fault_latch, "MISSING_POLICY", "clean")
+    # D53:测试里的假定位器大都不带源端采样身份;生产值(True)由 test_d53_* 的守卫测试核对
+    from nexwar_agent import motion_permit
+    monkeypatch.setattr(motion_permit, "REQUIRE_SRC_PROOF", False)

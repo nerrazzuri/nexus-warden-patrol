@@ -104,6 +104,9 @@ class Uncalibrated:
 
 #: 生产默认。**不要在生产代码里换它**;测试用构造参数注入替身。
 PRODUCTION_BOUNDS: BoundSource = Uncalibrated()
+#: D53:签生产许可要最近一帧定位有源端采样身份(``BridgeLocalizer.freshness_why`` 为空)。测试夹具
+#: 改成 False(测试里的假定位器大都不带身份);守卫测试核对源码里是 True。
+REQUIRE_SRC_PROOF = True
 
 
 def _finite_pos(v: Any) -> bool:
@@ -430,6 +433,11 @@ class PermitIssuer:
         why = self._bound_why(b)
         if why:
             return why
+        fw = getattr(a, "freshness_why", None)
+        if REQUIRE_SRC_PROOF and callable(fw):
+            why = fw()
+            if why:
+                return f"定位新鲜度没有源端证明,不签生产运动许可(D53):{why}"
         sp = self.space() if self.space is not None else None
         c = self._caps_for(b, sp)
         if c.why:
