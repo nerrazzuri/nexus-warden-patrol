@@ -21,6 +21,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from nexwar_contract import footprint as FP
+
 Pose = tuple[float, float, float]
 
 
@@ -36,8 +38,8 @@ class Zone:
 
 @dataclass(frozen=True)
 class Body:
-    length: float = 0.93            # PROVISIONAL(LAB)
-    width: float = 0.48
+    length: float = FP.BODY_LEN     # 车身尺寸只从 footprint 取(PROVISIONAL,LAB)
+    width: float = FP.BODY_WID
     out_front: float = 0.0          # 外伸(腿 / 上装)
     out_rear: float = 0.0
     out_side: float = 0.0
