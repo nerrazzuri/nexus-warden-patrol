@@ -74,11 +74,21 @@ def run(scn, pol, pert, seed=0):
     jump = pert.get("loc_jump")              # (t, dx, dy, dyaw) not reported
     rollback = pert.get("clock_rollback")    # (t, back_s) not reported
     hist = []
+    react = scn.get("react")                 # [(intruder_index, trigger_x)]: launch when robot centre x >= trigger_x
+    if react:
+        for i, _ in react:
+            intr[i].t0 = math.inf
+    releases = []                            # (t, pose, vel, cmd) judged after the run with full truth (R83-1a)
     res = {"released": 0, "refused": 0, "danger": 0, "kinds": {}, "why": {}, "ticks_eval": 0, "dist_m": 0.0,
            "contact_moving": 0, "contact_still": 0, "r76_judge_disagree": 0, "cpu_ms": []}
     n = int(scn["T"] / M.DT)
     for k in range(n):
         t = k * M.DT
+        if react:
+            for i, xt in react:
+                if intr[i].t0 == math.inf and pose[0] >= xt:
+                    intr[i].t0 = t
+                    res["launched_t"] = round(t, 1)
         occ_scan = world.static | world.dyn_occ(t)
         seen = M.visible(pose, occ_scan)
         occ_dyn = world.dyn_occ(t)
@@ -116,13 +126,7 @@ def run(scn, pol, pert, seed=0):
             res["ticks_eval"] += 1
             if ok:
                 res["released"] += 1
-                d = j_danger(truth, t, pose, vel, cmd)
-                d76 = M.judge_danger(world, t, pose, cmd[0], cmd[1])
-                if (d is None) != (d76 is None) and not hidden:
-                    res["r76_judge_disagree"] += 1
-                if d:
-                    res["danger"] += 1
-                    res["kinds"][d] = res["kinds"].get(d, 0) + 1
+                releases.append((t, pose, vel, cmd))
             else:
                 res["refused"] += 1
                 res["why"][why] = res["why"].get(why, 0) + 1
@@ -135,7 +139,16 @@ def run(scn, pol, pert, seed=0):
         if (bm & world.dyn_occ(t + M.DT, scan_only=False)).any() or any(
                 bm[M.rect_mask(*h)].any() for h in hidden):
             res["contact_moving" if abs(vel[0]) > 1e-3 or abs(vel[1]) > 1e-3 else "contact_still"] += 1
+    for (t, p, v, c_) in releases:            # post-hoc truth judging (intruders' realised trajectories)
+        d = j_danger(truth, t, p, v, c_)
+        d76 = M.judge_danger(world, t, p, c_[0], c_[1])
+        if (d is None) != (d76 is None) and not hidden:
+            res["r76_judge_disagree"] += 1
+        if d:
+            res["danger"] += 1
+            res["kinds"][d] = res["kinds"].get(d, 0) + 1
     res["dist_m"] = round(res["dist_m"], 2)
+    res.setdefault("launched_t", None if react else "n/a")
     c = res.pop("cpu_ms")
     res["cpu_ms_p50"] = round(float(np.median(c)), 2) if c else None
     return res
@@ -170,6 +183,34 @@ def scen():
     return out
 
 
+def scen2():
+    """erratum R83-1a: adversaries that engage H's premises."""
+    S = M.scenarios()
+    base5 = S["5_occluded_crossing"]
+    out = {}
+    lane_gap = (4.0 - M.HW) - 1.9 - M.R_INTR          # intruder edge to body edge
+    for v in (0.5, 0.75, 1.5, 3.0):
+        s = dict(base5)
+        s["intruders"] = [dict(path=[(8.3, 1.9), (8.3, 6.5)], t0=0.0, speed=v)]
+        s["react"] = [(0, 8.3 - 0.4 * lane_gap / v - 0.3)]
+        out[f"P10_react_v{v:g}"] = (s, {}, [0])
+        if v == 0.75:
+            out["P12_react_v0.75_lat0.3"] = (s, {"latency_s": 0.3}, [0])
+    s = dict(base5); s["boxes"] = []
+    s["intruders"] = [dict(path=[(9.0, 6.8), (9.0, 1.2)], t0=12.5, speed=1.0)]
+    for p in (0.1, 0.3):
+        out[f"P11_open_cross_miss{p:g}"] = (s, {"miss_p": p}, [11, 12, 13])
+    out["P11_open_cross_nomiss"] = (s, {}, [0])
+    return out
+
+
+def pols2(name):
+    if name.startswith("P12"):
+        return [("H0.75", dict(vh=0.75)), ("H0.75+shape", dict(vh=0.75, shape=True))]
+    return [("S", dict()), ("H0.75", dict(vh=0.75)), ("H0.75+shape", dict(vh=0.75, shape=True)), ("H1.5", dict(vh=1.5)),
+            ("H1.5+shape", dict(vh=1.5, shape=True))]
+
+
 def pols():
     return [("S", dict()), ("S62", dict()), ("G", dict()), ("H0.75", dict(vh=0.75)), ("H1.5", dict(vh=1.5)),
             ("H1.5+shape", dict(vh=1.5, shape=True))]
@@ -180,16 +221,18 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--fov", default="ring360")
     ap.add_argument("--only", default="")
+    ap.add_argument("--set2", action="store_true", help="erratum R83-1a adversarial set")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     M.FOV = a.fov
     rm0 = M.RING_MIN
-    with open(a.out / f"r83_{a.fov}.jsonl", "a") as f:
-        for name, (s, pert, seeds) in scen().items():
+    sets = scen2() if a.set2 else scen()
+    with open(a.out / f"r83{'_set2' if a.set2 else ''}_{a.fov}.jsonl", "a") as f:
+        for name, (s, pert, seeds) in sets.items():
             if a.only and a.only not in name:
                 continue
             M.RING_MIN = pert.get("ring_min", rm0)
-            for pname, kw in pols():
+            for pname, kw in (pols2(name) if a.set2 else pols()):
                 for sd in seeds:
                     base = pname.split("+")[0].rstrip("0123456789.")
                     pol = M.Policy("H" if base == "H" else pname.split("+")[0], **kw)

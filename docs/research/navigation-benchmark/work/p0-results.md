@@ -331,3 +331,17 @@ r2 = 生产 2D 评分（对手 / 参考处）；r3 = 3D 内点率（对手 / 参
   - `degen/`、`eval-tune/FROZEN.json`。
 - **账本**：E-P0-GLOC-*，见 `docs/research/navigation-benchmark/04-experiment-ledger.jsonl`。
 - **复现**：`run_p0.sh <lane> <cores>` → `evaluate.py <m dirs> --tune ROUTE2,ROUTE2-static`。
+
+---
+
+## 勘误（2026-12-07，第 7A.1 阶段追加；正文不改）
+
+来源：`p7a-r72-gate-evidence.md` §3.1，由 `p7a1-r89-replay-audit.md` 复核。
+
+1. **第 63 行**写"L：约 1 s 的局部图（行进集）"，与代码不符。行进集、amb、vs1202 的 L 形式实际约 3 s（`--local-s 3.0`，经 KISS 运动补偿）。站着累积的 1 s，指的是静止集。
+2. **第 35 行**写"前后 3 s 位移 < 0.15 m"。实际的筛选条件是 [t − 1, t + 2] 窗口内 KISS 平移 < 0.15 m，**不检查转角**。结果：102 条静止查询中，15 条原地转动 ≥ 5°，18 条 ≥ 2°。其中 ROUTE2-static q3 在 KISS 和 mc_odom 两个里程来源中都确认在转。
+3. **影响**：
+   - 第 1 阶段结论保留，但要加标记（局部图做过运动补偿）；
+   - R52 二维核对的分母要把这 18 条单独拆出来，因为它们用的是未补偿的帧；
+   - R53 / R63 的 48 行子集与这些查询不重叠，结论不变。
+   - 旧结论不重判，只加标记。
