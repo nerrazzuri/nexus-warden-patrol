@@ -54,6 +54,10 @@ class SensorProfile:
     rings: tuple[int, int]                      # 2D 必须 (1, 1)
     mount: tuple[float, float, float, float, float, float]   # x y z roll pitch yaw(机身系)
     calibration_id: str | None                  # 这台雷达在这台机器人上的标定;2D / 3D 各自标
+    #: D81:设备身份从哪来。``device`` = 设备 / 驱动自报序列号(档案里要有 ``serial``);
+    #: ``install_registration`` = 设备报不出可靠序列号(M10),用装机登记的 USB 口路径 + VID:PID 组合,
+    #: **不冒充**自动读到了序列号(状态里照实写身份来源)
+    identity_source: str = "device"
 
 
 @dataclass(frozen=True)
@@ -144,6 +148,14 @@ def identify(o: Observation, p: SensorProfile | None) -> str:
     if o.driver in PROJECTION_DRIVERS or o.driver != p.driver:
         return f"{o.sensor_id}:驱动是 {o.driver},档案要 {p.driver}(驱动 / 档案冲突)"
     have = dict(o.device)
+    reg = dict(p.device)
+    if p.identity_source == "device" and "serial" not in reg:
+        return f"{o.sensor_id}:档案说设备自报身份,但没登记序列号(档案不完整)"
+    if p.identity_source == "install_registration":
+        if not {"usb_path", "vid_pid"} <= set(reg):
+            return f"{o.sensor_id}:装机登记身份要有 USB 口路径和 VID:PID"
+    elif p.identity_source != "device":
+        return f"{o.sensor_id}:身份来源 {p.identity_source!r} 不认识"
     for k, v in p.device:
         if have.get(k) != v:
             return f"{o.sensor_id}:设备 {k}={have.get(k)!r},档案登记 {v!r}(换过雷达?)"
@@ -197,6 +209,12 @@ class BackendSelector:
             return self.decision
         if not obs:
             return self._block("没发现雷达")
+        ids = [o.sensor_id for o in obs]
+        if len(set(ids)) != len(ids):
+            return self._block(f"同一个雷达号出现多次 {sorted(ids)}(多候选冲突)")
+        devs = [tuple(sorted(o.device)) for o in obs if o.device]
+        if len(set(devs)) != len(devs):
+            return self._block("两个雷达报了同一个设备身份(多候选冲突)")
         for o in obs:
             why = identify(o, self.sensors.get(o.sensor_id))
             if why:
@@ -274,9 +292,14 @@ class BackendSelector:
                 and backend != self.decision.backend):
             why = f"后端变成 {backend}"
         if why:
-            self.gen += 1                               # 旧一代的结果从此一律不认
-            self.state = REVOKE_AND_STOP
-            self.decision = Decision(REVOKE_AND_STOP, why, None, None, self.gen, REVOKE_ACTIONS)
+            self.force_revoke(why)
+        return self.decision
+
+    def force_revoke(self, why: str) -> Decision:
+        """D81:外面发现的变化(地图 / 定位会话 / TF / 后端握手)也走同一条撤销路。"""
+        self.gen += 1                                   # 旧一代的结果从此一律不认
+        self.state = REVOKE_AND_STOP
+        self.decision = Decision(REVOKE_AND_STOP, why, None, None, self.gen, REVOKE_ACTIONS)
         return self.decision
 
     def stopped_confirmed(self, *, measured_still: bool) -> Decision:

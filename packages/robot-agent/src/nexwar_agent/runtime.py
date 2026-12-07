@@ -312,6 +312,12 @@ class AgentRuntime:
         if self._mgate_mode in ("audit", "enforce"):
             from nexwar_agent import motion_gate as _MG
             self._mgate = _MG.MotionGate(clock=monotonic or time.monotonic)
+        #: D81 自动识别雷达 / 选后端:默认关。``NEXWAR_D81_SELECT=isolated`` 开:没接上激活控制器、
+        #: 或者控制器没到 READY,一律拒非零自主速度(停车照发)。只在隔离环境用。
+        self._d81_mode = os.environ.get("NEXWAR_D81_SELECT", "")
+        self._d81: Any = None
+        self._d81_clock = monotonic or time.monotonic
+        self.d81_revocations: list[str] = []
         self._guard_velocity(hal)
         self.boot_id = boot_id or f"boot-{uuid.uuid4().hex[:10]}"
         self._now = now_ms
@@ -1507,6 +1513,20 @@ class AgentRuntime:
                                      rejected=True, reason=f"{code}: {why}")
                 return res, None, res
             st(r, "arbiter", "pass")
+            if self._d81_mode == "isolated" and getattr(cmd, "origin", "nav") in (
+                    "nav", "relative") and (cmd.vx or cmd.vy or cmd.wz):
+                c81 = self._d81
+                d81 = None if c81 is None else c81.tick(self._d81_clock())
+                if d81 is None or d81.state != "READY":
+                    why81 = "没接激活控制器" if d81 is None else f"{d81.state}: {d81.reason}"
+                    st(r, "d81", "reject", why81)
+                    try:
+                        await hal.stop()
+                    except Exception:
+                        log.exception("D81 拒了速度命令后停车失败")
+                    res = VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
+                                         rejected=True, reason=f"d81_backend: {why81}")
+                    return res, None, res
             mg = self._mgate
             if mg is not None and getattr(cmd, "origin", "nav") in ("nav", "relative") \
                     and (cmd.vx or cmd.vy or cmd.wz):
@@ -1551,6 +1571,23 @@ class AgentRuntime:
         hal.set_velocity = guarded  # type: ignore[method-assign]
         if self._cmdtrace is not None:                  # 关着时 HAL 原样不动
             hal.stop = traced_stop  # type: ignore[method-assign]
+
+    def attach_backend_activation(self, ctrl: Any) -> None:
+        """D81:接上激活控制器(隔离环境;真机的设备发现没做)。撤销时撤 D74 全部授权并停车。"""
+        self._d81 = ctrl
+        ctrl.on_revoke = self._d81_on_revoke
+
+    def _d81_on_revoke(self, why: str, actions: tuple[str, ...]) -> None:
+        self.d81_revocations.append(why)
+        if self._mgate is not None:
+            self._mgate.revoke_all(f"D81 后端撤销:{why}")
+        cur = getattr(getattr(self, "processor", None), "current", None)
+        if cur is not None and not getattr(cur, "done", True) and self._mgate is not None:
+            self._mgate.needs_reauth.add(cur.task_id)        # 不续旧任务:要任务层重授权
+        try:
+            asyncio.get_running_loop().create_task(self.hal.stop())
+        except RuntimeError:                                 # 没有事件循环(单元测试直接调)
+            pass
 
     #: D74 动作授权的上限(PROVISIONAL 台架值,不是 D1 Max 标定)
     D74_LIMITS: dict[str, tuple[float, float, float, float]] = {
