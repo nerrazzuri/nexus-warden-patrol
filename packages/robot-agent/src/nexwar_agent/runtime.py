@@ -1651,13 +1651,61 @@ class AgentRuntime:
         route = route or "relative"
         ev = None if p is None else f"{p.kind}:{p.session}:{p.seq}"
         t = mg.task
+        if t is not None:
+            self._d86_last_task, self._d86_last_route = t.task_id, t.route_digest
         if t is None or t.task_id != cur.task_id or t.route_digest != route:
             if ev is not None:
-                mg.issue_task(task_id=cur.task_id, route_digest=route,
-                              actions={k: _MG.Limits(*v) for k, v in self.D74_LIMITS.items()},
-                              ttl_s=1.0, evidence=ev)
+                tok = None
+                c86 = getattr(self, "_d86", None)
+                if c86 is not None and (mg.fault != "none" or cur.task_id in mg.needs_reauth):
+                    tok = c86.token_for(cur.task_id, route, mg)
+                got = mg.issue_task(task_id=cur.task_id, route_digest=route,
+                                    actions={k: _MG.Limits(*v)
+                                             for k, v in self.D74_LIMITS.items()},
+                                    ttl_s=1.0, evidence=ev, reauth=tok)
+                if got is not None and tok is not None:
+                    c86.consumed(cur.task_id)
         elif ev is not None and ev != t.evidence:
             mg.renew_task(evidence=ev, ttl_s=1.0)
+
+    # ------------------------------------------------------------ D86 恢复(隔离)
+
+    def attach_d86(self, client: Any) -> None:
+        """D86:接恢复客户端(只申请 + 本地核;授权由站点的恢复服务签)。"""
+        self._d86 = client
+        self._d86_epoch = getattr(self.hal, "exec_epoch", None)
+
+    async def _d86_feed_motion(self) -> None:
+        """严格模式每拍:把**实测**运动反馈(里程速度 + 反馈年龄)喂给闸,判停稳用;执行端代次变了,
+        存着的恢复授权全部作废。读不到就不喂(停稳判不成立,fail closed)。"""
+        mg = self._mgate
+        ep = getattr(self.hal, "exec_epoch", None)
+        c = getattr(self, "_d86", None)
+        if c is not None and ep != getattr(self, "_d86_epoch", None):
+            c.revoke_all()
+            self._d86_epoch = ep
+        try:
+            o = await self.hal.odometry()
+        except Exception:                               # noqa: BLE001
+            return
+        age = max(0.0, (self._now() - o.stamp_ms) / 1000.0)
+        mg.observe_motion(o.vx, o.wz, age)
+
+    def d86_request(self, health: dict[str, bool]) -> Any:
+        """给站点的恢复申请(旧任务 = 最近被撤的那一个)。"""
+        c, mg = getattr(self, "_d86", None), self._mgate
+        if c is None or mg is None:
+            return None
+        nav = getattr(getattr(self, "parts", None), "nav", None)
+        route = (nav._route_key() if nav is not None and hasattr(nav, "_route_key") else None) \
+            or self._d86_last_route
+        old = next(iter(mg.needs_reauth), None) or self._d86_last_task
+        if old is None or route is None:
+            return None
+        return c.build(mg, old_task_id=old, route_digest=route, health=health)
+
+    _d86_last_task: str | None = None
+    _d86_last_route: str | None = None
 
     # ------------------------------------------------------------ D85 严格模式(隔离)
 
@@ -4275,6 +4323,8 @@ class AgentRuntime:
     # ------------------------------------------------------------ 每拍
 
     async def step(self, dt_s: float) -> None:
+        if self._mgate is not None and self._mgate.strict:
+            await self._d86_feed_motion()
         if self._reconnect_pending and self.transport.connected:
             await self._flush_reconnect()
         if self._went_offline:

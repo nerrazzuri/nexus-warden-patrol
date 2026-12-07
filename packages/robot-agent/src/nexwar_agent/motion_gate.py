@@ -198,6 +198,11 @@ class MotionGate:
             if self.task is not None:
                 self.needs_reauth.add(self.task.task_id)
             self._still_since = None                     # 停稳要在撤销以后重新确认
+            if old.exec_epoch is not None and old.exec_epoch != ctx.exec_epoch \
+                    and self.fault == "none":
+                # D86:执行端换了代次 → 之后**任何**任务(不只是旧的)都要任务层重授权;
+                # 不然换个任务号就绕过去了
+                self.fault = "exec_restart"
             self.revoke_all("上下文变了(地图 / 定位会话 / 执行端代次)")
 
     def revoke_all(self, why: str) -> int:
