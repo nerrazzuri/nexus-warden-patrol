@@ -1316,6 +1316,7 @@ class Nav2NavBackend(PlannedNavBackend):
             self._guarded(Verdict(False, "原地转会扫到地图上的墙(窄处不转)"), here)
             await self._send(0.0, 0.0, dt_s)
             return
+        sv = None                                          # D74:这一拍的核验结论
         if self.guard is not None and self.obstacles is not None and (abs(vx) > 1e-6
                                                                      or abs(wz) > 1e-6):
             v = self._guard_check(vx, wz)
@@ -1330,6 +1331,7 @@ class Nav2NavBackend(PlannedNavBackend):
                 return
             _CT.note("guard", stops=bool(v.stops), cause=getattr(v, "cause", None),
                      vx=vx, wz=wz)
+            sv = ("guard", not v.stops)
             if v.stops:
                 self._guarded(v, here)
                 await self._send(0.0, 0.0, dt_s)
@@ -1346,6 +1348,7 @@ class Nav2NavBackend(PlannedNavBackend):
             await self._send(0.0, 0.0, dt_s)
             return
         self._trail_note(here)
+        self._claim(src, sv)
         await self._send(vx, wz, dt_s)
 
     async def _edge_stuck(self, here: Any, vx: float) -> bool:
@@ -1394,6 +1397,9 @@ class Nav2NavBackend(PlannedNavBackend):
                 v = self._guard_check(vx, 0.0)
                 blocked = v.stops
             if not (done or blocked or now - e["t"] > EDGE_STEP_S):
+                self._claim("recovery", ("guard", True) if self.guard is not None
+                            and self.obstacles is not None else None,
+                            self._act_gen("recovery", e, here))
                 await self._send(vx, 0.0, dt_s)
                 return
             await self._send(0.0, 0.0, dt_s)
@@ -1410,6 +1416,9 @@ class Nav2NavBackend(PlannedNavBackend):
             v = self._guard_check(0.0, wz, free_s=obstacles_mod.REC_FREE_S)  # 台阶脱困(用户 11-14)
             blocked = v.stops
         if abs(err) > TURN_DONE_RAD * 2 and not blocked and now - e["t"] <= EDGE_STEP_S:
+            self._claim("recovery", ("guard+map", True) if self.guard is not None
+                        and self.obstacles is not None else ("map", True),
+                        self._act_gen("recovery", e, here))
             await self._send(0.0, wz, dt_s)
             return
         await self._send(0.0, 0.0, dt_s)
@@ -1652,6 +1661,7 @@ class Nav2NavBackend(PlannedNavBackend):
             m["cur"] = None
             await self._send(0.0, 0.0, dt_s)
             return
+        self._claim("recovery", ("rec_safe", True), self._act_gen("recovery", m, here))
         await self._send(vx, wz, dt_s)
 
     async def _rec_safe(self, here: Any, vx: float, wz: float) -> Any:
@@ -1832,6 +1842,7 @@ class Nav2NavBackend(PlannedNavBackend):
                 await self._back_finish(here, False, dt_s)
             return
         b["blocked"] = None
+        self._claim("retreat", ("rec_safe", True), self._act_gen("retreat", b, here))
         await self._send(vx, wz, dt_s)
 
     async def retarget(self, pose: Pose) -> bool:
@@ -2190,6 +2201,7 @@ class Nav2NavBackend(PlannedNavBackend):
                 self._look = None
             return False
         self._trail_note(here)                             # 挪过的也是走过的路(沿原路倒退要用)
+        self._claim("look", ("rec_safe", True), self._act_gen("look", lk, here))
         await self._send(vx, 0.0, dt_s)
         return True
 
@@ -2222,6 +2234,13 @@ class Nav2NavBackend(PlannedNavBackend):
             return
         if blocked is None:
             self._turn_blocked_at = None
+            hold = self.__dict__.setdefault("_d74_turn", {})
+            if hold.get("key") != self._route_key():       # 一个目标一次原地转授权
+                hold.clear()
+                hold["key"] = self._route_key()
+            self._claim("rotate", ("guard+map", True) if self.guard is not None
+                        and self.obstacles is not None else ("map", True),
+                        self._act_gen("rotate", hold, here))
             await self._send(0.0, wz, dt_s)
             return
         self._guarded(blocked, here)

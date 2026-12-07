@@ -1,0 +1,159 @@
+diff --git a/src/super_lio/include/common/ds.h b/src/super_lio/include/common/ds.h
+index 4a32e22..c4ac267 100644
+--- a/src/super_lio/include/common/ds.h
++++ b/src/super_lio/include/common/ds.h
+@@ -124,6 +124,10 @@ struct LidarData
+   double start_time = 0.0;
+   double end_time = 0.0;
+   pcl::PointCloud<LI2Sup::PointXTZIT>::Ptr pc{nullptr};
++  // nexwar D72: identity of the input message this measure was built from
++  uint64_t nx_in_seq = 0;      // n-th lidar message the engine received (this process)
++  int64_t  nx_hdr_ns = 0;      // that message's header stamp
++  int64_t  nx_recv_ns = 0;     // engine steady clock when it was received
+ };
+ 
+ 
+diff --git a/src/super_lio/include/ros/ROSWrapper.h b/src/super_lio/include/ros/ROSWrapper.h
+index 2ba36fc..0de7dc5 100644
+--- a/src/super_lio/include/ros/ROSWrapper.h
++++ b/src/super_lio/include/ros/ROSWrapper.h
+@@ -19,6 +19,8 @@
+ #include <sensor_msgs/msg/imu.hpp>
+ #include <nav_msgs/msg/path.hpp>
+ #include <nav_msgs/msg/odometry.hpp>
++#include <std_msgs/msg/string.hpp>
++#include <builtin_interfaces/msg/time.hpp>
+ #include <sensor_msgs/msg/point_cloud2.hpp>
+ #include <visualization_msgs/msg/marker.hpp>
+ #include <geometry_msgs/msg/point.hpp>
+@@ -100,6 +102,14 @@ private:
+ 
+   std::deque<IMUData>   imu_buffer_;
+   std::deque<LidarData> lidar_buffer_;
++  // nexwar D72: native consumption identity (default off: lio.nexwar.src_ident)
++  bool nx_enabled_ = false;
++  std::string nx_epoch_;
++  uint64_t nx_in_seq_ = 0, nx_out_seq_ = 0, nx_dropped_old_ = 0;
++  std::string nx_consumed_;   // JSON of the measure consumed in this cycle; cleared once published
++  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_src_ident_;
++  void nx_mark_input(LidarData& d, const builtin_interfaces::msg::Time& t);
++  static int64_t nx_mono_ns();
+   bool lidar_pushed_ = false;
+   double last_timestamp_imu_ = -1.0;
+   double last_timestamp_lidar_ = -1.0;
+diff --git a/src/super_lio/src/ros/ROSWrapper.cpp b/src/super_lio/src/ros/ROSWrapper.cpp
+index 5e156b4..db8d5b5 100644
+--- a/src/super_lio/src/ros/ROSWrapper.cpp
++++ b/src/super_lio/src/ros/ROSWrapper.cpp
+@@ -1,3 +1,6 @@
++#include <random>
++#include <chrono>
++#include <cstdio>
+ 
+ #include "ros/ROSWrapper.h"
+ #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
+@@ -326,6 +329,16 @@ void ROSWrapper::setupIO(){
+   pub_odom_ = this->create_publisher<nav_msgs::msg::Odometry>(
+       "/lio/odom", 100);
+ 
++  this->declare_parameter<bool>("lio.nexwar.src_ident", false);
++  this->get_parameter("lio.nexwar.src_ident", nx_enabled_);
++  if (nx_enabled_) {
++    std::random_device rd;
++    char e[24];
++    std::snprintf(e, sizeof(e), "%08x%08x", rd(), rd());
++    nx_epoch_ = e;
++    pub_src_ident_ = this->create_publisher<std_msgs::msg::String>("/lio/src_ident", 100);
++  }
++
+   pub_imu_odom_ = this->create_publisher<nav_msgs::msg::Odometry>(
+       "/lio/imu/odom", 10);
+ 
+@@ -437,6 +450,7 @@ void ROSWrapper::livoxHandler(const livox_ros_driver2::msg::CustomMsg::SharedPtr
+   }
+   lidar_data.start_time = stampToSec(msg->header.stamp);
+   lidar_data.end_time   = lidar_data.start_time + offset_time;
++  nx_mark_input(lidar_data, msg->header.stamp);
+   lidar_buffer_.push_back(lidar_data);
+ }
+ 
+@@ -525,6 +539,7 @@ void ROSWrapper::stdMsgHandler(const sensor_msgs::msg::PointCloud2::SharedPtr ms
+     return;
+   }
+   
++  nx_mark_input(lidar_data, msg->header.stamp);
+   lidar_buffer_.push_back(lidar_data);
+ }
+ 
+@@ -540,6 +555,7 @@ bool ROSWrapper::sync_measure(MeasureGroup& meas){
+   }
+ 
+   if(last_timestamp_lidar_ > meas.lidar.end_time){
++    ++nx_dropped_old_;
+     lidar_buffer_.pop_front();
+     lidar_pushed_ = false;
+     return false;
+@@ -561,6 +577,20 @@ bool ROSWrapper::sync_measure(MeasureGroup& meas){
+   last_timestamp_lidar_ = meas.lidar.end_time;
+   lidar_buffer_.pop_front();
+   lidar_pushed_ = false;
++  if (nx_enabled_) {
++    char b[512];
++    const int64_t f = meas.imu.empty() ? 0 : (int64_t)(meas.imu.front().secs * 1e9);
++    const int64_t l = meas.imu.empty() ? 0 : (int64_t)(meas.imu.back().secs * 1e9);
++    std::snprintf(b, sizeof(b),
++      "{\"in_seq\":%llu,\"hdr_ns\":%lld,\"recv_mono_ns\":%lld,\"start_ns\":%lld,"
++      "\"end_ns\":%lld,\"imu_n\":%zu,\"imu_first_ns\":%lld,\"imu_last_ns\":%lld,"
++      "\"backlog\":%zu,\"consume_mono_ns\":%lld}",
++      (unsigned long long)meas.lidar.nx_in_seq, (long long)meas.lidar.nx_hdr_ns,
++      (long long)meas.lidar.nx_recv_ns, (long long)(meas.lidar.start_time * 1e9),
++      (long long)(meas.lidar.end_time * 1e9), meas.imu.size(), (long long)f, (long long)l,
++      lidar_buffer_.size(), (long long)nx_mono_ns());
++    nx_consumed_ = b;
++  }
+   return true;
+ }
+ 
+@@ -585,6 +615,21 @@ void ROSWrapper::pub_odom(const NavState& state){
+   odom.twist.twist.linear.z = state.v[2];
+ 
+   pub_odom_->publish(odom);    // imu frame -> lidar frequency
++  if (nx_enabled_ && pub_src_ident_) {
++    // nexwar D72: which input this output was computed from. "consumed": null = this output
++    // was not preceded by a fresh consumption in this cycle (never stamp the latest scan instead).
++    std_msgs::msg::String m;
++    char b[256];
++    const int64_t os = (int64_t)odom.header.stamp.sec * 1000000000LL + odom.header.stamp.nanosec;
++    std::snprintf(b, sizeof(b),
++      "{\"epoch\":\"%s\",\"out_seq\":%llu,\"odom_stamp_ns\":%lld,\"dropped_old\":%llu,"
++      "\"pub_mono_ns\":%lld,\"consumed\":",
++      nx_epoch_.c_str(), (unsigned long long)++nx_out_seq_, (long long)os,
++      (unsigned long long)nx_dropped_old_, (long long)nx_mono_ns());
++    m.data = std::string(b) + (nx_consumed_.empty() ? "null" : nx_consumed_) + "}";
++    nx_consumed_.clear();
++    pub_src_ident_->publish(m);
++  }
+ 
+   V3 robo_position = state.R.R_ * ( - g_odom_robo.R_ * g_odom_robo.t_) + state.p;
+ 
+@@ -791,4 +836,18 @@ void ROSWrapper::set_initial_data(BASIC::SE3& init_pose, bool& flg_get_init_gues
+ }
+ 
+ 
+-} // namespace END.
+\ No newline at end of file
++} // namespace END.
++
++// nexwar D72 -------------------------------------------------------------------------------
++namespace LI2Sup {
++int64_t ROSWrapper::nx_mono_ns() {
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++      std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++void ROSWrapper::nx_mark_input(LidarData& d, const builtin_interfaces::msg::Time& t) {
++  d.nx_in_seq = ++nx_in_seq_;
++  d.nx_hdr_ns = (int64_t)t.sec * 1000000000LL + t.nanosec;
++  d.nx_recv_ns = nx_mono_ns();
++}
++}  // namespace LI2Sup

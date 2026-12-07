@@ -1197,6 +1197,7 @@ class PlannedNavBackend(HalNavBackend):
         **不发 13330**;障碍数据断了太久发 13331(雷达掉线,引擎中止)。"""
         wz = self._kick(vx, wz)
         if self.obstacles is None or self.guard is None:
+            self._claim("ctl", None)                        # 没配避障:没有核验(D74 缺口)
             await self._send(vx, wz, dt_s)
             return
         self._expire_temp()
@@ -1259,6 +1260,7 @@ class PlannedNavBackend(HalNavBackend):
                 self._detoured = False
                 if self._creep_from is None:
                     self._crept = False
+            self._claim("ctl", ("guard", True))
             await self._send(vx, wz, dt_s)
             return
         await self._blocked(v, here, dt_s, vx, wz)

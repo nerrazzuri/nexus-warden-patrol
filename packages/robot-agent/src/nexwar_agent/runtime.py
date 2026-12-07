@@ -306,6 +306,12 @@ class AgentRuntime:
         self._recovering = False
         #: D67 逐条运动指令追踪:默认关(``NEXWAR_CMDTRACE=1`` 才开);不阻塞、不抛,只记本机
         self._cmdtrace: _CT.CmdTrace | None = _CT.from_env()
+        #: D74 统一运动授权闸:默认关。``NEXWAR_D74_GATE=audit`` 只记不拦,``enforce`` 拦。
+        self._mgate_mode = os.environ.get("NEXWAR_D74_GATE", "")
+        self._mgate: Any = None
+        if self._mgate_mode in ("audit", "enforce"):
+            from nexwar_agent import motion_gate as _MG
+            self._mgate = _MG.MotionGate(clock=monotonic or time.monotonic)
         self._guard_velocity(hal)
         self.boot_id = boot_id or f"boot-{uuid.uuid4().hex[:10]}"
         self._now = now_ms
@@ -327,6 +333,8 @@ class AgentRuntime:
                                  monotonic=monotonic or time.monotonic, map_id=loaded_map[0],
                                  home=home, nav_kind=nav, robot_radius_m=robot_radius_m)
         self.parts = parts
+        if getattr(self, "_mgate", None) is not None and getattr(parts, "nav", None) is not None:
+            parts.nav.motion_gate = self._mgate             # D74:第一拍就要写声明
         #: 区域(W10):每个几何版本一份,落盘;``_zones`` 是正在用的那一份,``_zones_pending`` 是等狗空闲
         #: 再换的放宽。
         self.zonebook = ZoneBook(store_dir / "zones.json")
@@ -1499,6 +1507,21 @@ class AgentRuntime:
                                      rejected=True, reason=f"{code}: {why}")
                 return res, None, res
             st(r, "arbiter", "pass")
+            mg = self._mgate
+            if mg is not None and getattr(cmd, "origin", "nav") in ("nav", "relative") \
+                    and (cmd.vx or cmd.vy or cmd.wz):
+                mv = self._mgate_check(mg, cmd)
+                if not mv.ok:
+                    st(r, "d74", "reject" if self._mgate_mode == "enforce" else "audit",
+                       f"{mv.code}: {mv.why}")
+                    if self._mgate_mode == "enforce":
+                        try:
+                            await hal.stop()
+                        except Exception:
+                            log.exception("D74 拒了速度命令后停车失败")
+                        res = VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
+                                             rejected=True, reason=f"d74_{mv.code}: {mv.why}")
+                        return res, None, res
             cap = self._cap_now()
             if getattr(cmd, "origin", "nav") == "teleop" and (cmd.vx or cmd.vy or cmd.wz):
                 tg = self._teleop_fault_gate()
@@ -1528,6 +1551,67 @@ class AgentRuntime:
         hal.set_velocity = guarded  # type: ignore[method-assign]
         if self._cmdtrace is not None:                  # 关着时 HAL 原样不动
             hal.stop = traced_stop  # type: ignore[method-assign]
+
+    #: D74 动作授权的上限(PROVISIONAL 台架值,不是 D1 Max 标定)
+    D74_LIMITS: dict[str, tuple[float, float, float, float]] = {
+        # 种类: (半径 m, 累计转角 rad, 累计位移 m, 有效期 s)
+        "rotate": (0.3, 2 * math.pi + 0.5, 0.4, 15.0), "look": (1.0, 0.3, 2.2, 8.0),
+        "retreat": (3.0, 1.6, 3.5, 25.0), "recovery": (1.0, 2 * math.pi, 1.5, 20.0),
+        "rejoin": (1.0, 1.0, 1.5, 8.0)}
+
+    def _mgate_sync(self, mg: Any) -> None:
+        """D74:把这一刻的上下文给闸;当前自主任务没有授权就按**这一份新许可**签(许可号当证据号,
+        同一份许可不能签 / 续两次 —— 许可不续,授权跟着过期)。"""
+        from nexwar_agent import motion_gate as _MG
+        arb = self.arbiter
+        nav = getattr(getattr(self, "parts", None), "nav", None)
+        if nav is not None and getattr(nav, "motion_gate", None) is not mg:
+            nav.motion_gate = mg
+        p = arb.permit                              # 属性:过期的读出来是 None
+        m = self.loaded_map
+        mg.set_context(_MG.Context(
+            map_digest=None if m is None else f"{m[0]}@{m[1]}",      # 缺口:不是完整清单摘要
+            loc_session=arb.session, exec_epoch=id(nav),               # 缺口:没有执行端进程身份
+            loc_valid=p is not None,
+            tf_age_s=0.0 if p is not None else None))                  # 缺口:主线没有 TF 年龄
+        cur = getattr(getattr(self, "processor", None), "current", None)
+        if cur is None or getattr(cur, "done", True) or cur.kind not in _AUTONOMOUS_KINDS:
+            if mg.task is not None:
+                mg.revoke_all("没有在跑的自主任务")
+            return
+        route = nav._route_key() if nav is not None and hasattr(nav, "_route_key") else None
+        route = route or "relative"
+        ev = None if p is None else f"{p.kind}:{p.session}:{p.seq}"
+        t = mg.task
+        if t is None or t.task_id != cur.task_id or t.route_digest != route:
+            if ev is not None:
+                mg.issue_task(task_id=cur.task_id, route_digest=route,
+                              actions={k: _MG.Limits(*v) for k, v in self.D74_LIMITS.items()},
+                              ttl_s=1.0, evidence=ev)
+        elif ev is not None and ev != t.evidence:
+            mg.renew_task(evidence=ev, ttl_s=1.0)
+
+    def _mgate_check(self, mg: Any, cmd: Any) -> Any:
+        from nexwar_agent import motion_gate as _MG
+        self._mgate_sync(mg)
+        claim = _MG.CLAIM.get()
+        cur = getattr(getattr(self, "processor", None), "current", None)
+        tid = getattr(cur, "task_id", None)
+        if getattr(cmd, "origin", "nav") == "relative":
+            age = getattr(cmd, "obs_age_ms", None)       # 缺口:只核观测新鲜,不是扫掠
+            claim = _MG.Claim("relative", tid, None, None,
+                              ("relative_obs", age is not None and age <= 500), mg.clock())
+        elif claim is not None:
+            claim = dataclasses.replace(claim, task_id=tid)
+        a = self._anchor_now()
+        pose = None
+        try:
+            if a is not None and getattr(a, "pose", None) is not None:
+                q = a.pose
+                pose = (q.x, q.y, q.yaw)
+        except Exception:                               # noqa: BLE001
+            pose = None
+        return mg.check(cmd.vx, cmd.vy, cmd.wz, claim, pose)
 
     def _trace_ctx(self) -> dict[str, Any]:
         """D67:这一刻的上游身份(任务、导航目标、许可代次、停车世代)。读不到就 None,不许抛。"""

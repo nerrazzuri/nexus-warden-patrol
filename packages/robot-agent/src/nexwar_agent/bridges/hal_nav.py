@@ -131,6 +131,9 @@ class HalNavBackend(NavBackend):
         self._target: Pose | None = None
         self._due: tuple[int, NavStatus] | None = None      # (时刻, 到时进入的状态)
         self._seq = 0
+        #: D74(默认 None = 关):统一运动授权闸;开着时每个非零出口要写声明(:meth:`_claim`)
+        self.motion_gate: Any = None
+        self._claim_next: Any = None
         #: 最近一拍的里程新不新鲜(运控报的 ``loc_quality`` 改义为「里程新鲜」,W08 决定 9)。
         self.odom_ok = False
         self.head = "unknown"
@@ -461,6 +464,7 @@ class HalNavBackend(NavBackend):
             if abs(err) <= YAW_TOL_RAD:
                 await self._enter_terminal(NavStatus.SUCCEED)
                 return
+            self._claim("ctl", None)                    # 直线桥:没有障碍核验(D74 缺口)
             await self._send(0.0, max(-self._wmax, min(self._wmax, K_ANG * err)), dt_s)
             return
         d = self._dir or 1                               # 狗尾为前:狗尾对着目标、往后退(W09i)
@@ -470,15 +474,51 @@ class HalNavBackend(NavBackend):
             vx = 0.0
         else:
             vx = d * min(self._vlim(), max(K_LIN * dist, self._caps.deadband_vx))
+        self._claim("ctl", None)
         await self._send(vx, wz, dt_s)
+
+    # ------------------------------------------------------------ D74:声明与动作授权
+
+    def _route_key(self) -> str | None:
+        t = self._target
+        return None if t is None else repr(t)            # 目标位姿的完整表示(换了目标就换)
+
+    def _claim(self, source: str, sweep: tuple[str, bool] | None,
+               action_gen: int | None = None) -> None:
+        """D74:下一拍 ``_send`` 的来源声明。闸关着什么都不做。"""
+        g = self.motion_gate
+        if g is not None:
+            from nexwar_agent.motion_gate import Claim
+            self._claim_next = Claim(source, None, self._route_key(), action_gen, sweep, g.clock())
+
+    def _act_gen(self, kind: str, holder: dict, here: Any) -> int | None:
+        """D74:这次动作的动作授权(存在动作状态字典里,换阶段 ``{**e, …}`` 会一起带过去)。
+        要不到 → -1(下一拍被闸拒,动作失败,不另找绕法)。"""
+        g = self.motion_gate
+        if g is None:
+            return None
+        if "_d74" not in holder:
+            a = g.request_action(kind, (here.x, here.y, here.yaw))
+            holder["_d74"] = -1 if a is None else a.gen
+        return holder["_d74"]
 
     async def _send(self, vx: float, wz: float, dt_s: float) -> None:
         self._seq += 1
         _CT.note("producer", backend=type(self).__name__, nav_seq=self._seq, vx=vx, wz=wz)
+        claim, self._claim_next = self._claim_next, None
+        tok = None
+        if self.motion_gate is not None:
+            from nexwar_agent.motion_gate import CLAIM
+            tok = CLAIM.set(claim if (vx or wz) else None)
         # Phase 3:带上算这一拍位姿用的定位会话号(``_drive`` 同一拍从锚上取的);仲裁器对不上就零速
-        got = await self._hal.set_velocity(VelocityCommand(
-            seq=self._seq, ttl_ms=max(300, int(dt_s * 3000)), frame="base", vx=vx, vy=0.0, wz=wz,
-            origin="nav", session=getattr(self.anchor, "session", None)))
+        try:
+            got = await self._hal.set_velocity(VelocityCommand(
+                seq=self._seq, ttl_ms=max(300, int(dt_s * 3000)), frame="base", vx=vx, vy=0.0,
+                wz=wz, origin="nav", session=getattr(self.anchor, "session", None)))
+        finally:
+            if tok is not None:
+                from nexwar_agent.motion_gate import CLAIM
+                CLAIM.reset(tok)
         if got.rejected:
             log.warning("HAL 拒了速度命令(%s),导航按 Failed 收尾", got.reason)
             code, _, detail = (got.reason or "").partition(":")
