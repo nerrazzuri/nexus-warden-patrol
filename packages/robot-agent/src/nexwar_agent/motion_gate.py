@@ -78,6 +78,27 @@ class ActionGrant:
     last: tuple[float, float, float] | None = None
 
 
+FAULT_CLASSES = ("none", "exec_restart", "comm_loss", "fatal", "unknown", "runaway")
+MANUAL_FAULTS = ("fatal", "unknown", "runaway")
+#: 停稳判据(PROVISIONAL 台架值):实测速度低于阈值、反馈新鲜,连续保持
+STILL_V, STILL_W, STILL_HOLD_S, STILL_FB_MAX_AGE_S = 0.02, 0.05, 0.5, 0.3
+
+
+@dataclass(frozen=True)
+class ReauthToken:
+    """D75:任务层(独立身份)对「这个任务在新执行端代次上继续」的显式确认。一次性(nonce)、有时效、
+    绑定任务 / 路线 / 新代次 / 地图 / 会话;``reason`` 进审计。"""
+    issuer: str
+    task_id: str
+    route_digest: str
+    exec_epoch: Any
+    map_digest: str
+    loc_session: int
+    nonce: str
+    expires: float
+    reason: str = ""
+
+
 @dataclass(frozen=True)
 class Claim:
     """出口在发这一拍之前写下的声明。"""
@@ -87,6 +108,7 @@ class Claim:
     action_gen: int | None                    # 动作类要带动作授权代次
     sweep: tuple[str, bool] | None            # (验证器名, 通过?);None = 没核
     made_at: float                            # 本闸单调钟:声明时刻
+    exec_epoch: Any = None                    # D75:出口知道的执行端代次(None = 不知道,不核)
 
 
 @dataclass(frozen=True)
@@ -121,6 +143,18 @@ class MotionGate:
     ctx: Context | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
     _evidence_seen: set[str] = field(default_factory=set)
+    # ---- D75:执行端重启 / 失联 / 换图 / 会话故障后的重新授权
+    #: 上下文变了时正在跑的任务:**不能**自己再签,要任务层的独立重授权
+    needs_reauth: set[str] = field(default_factory=set)
+    #: 结束 / 取消的任务:永远不再签
+    closed_tasks: set[str] = field(default_factory=set)
+    #: 故障分类:none / exec_restart / comm_loss(可恢复);fatal / unknown / runaway(只能人工)
+    fault: str = "none"
+    latched: bool = False
+    task_layer_id: str = "task_layer"
+    _nonces: set[str] = field(default_factory=set)
+    _still_since: float | None = None
+    _fb_at: float | None = None
     counts: dict[str, int] = field(default_factory=dict)
 
     # ------------------------------------------------------------- 事件
@@ -146,6 +180,9 @@ class MotionGate:
         self.ctx = ctx
         if old is not None and (old.map_digest, old.loc_session, old.exec_epoch) != \
                 (ctx.map_digest, ctx.loc_session, ctx.exec_epoch):
+            if self.task is not None:
+                self.needs_reauth.add(self.task.task_id)
+            self._still_since = None                     # 停稳要在撤销以后重新确认
             self.revoke_all("上下文变了(地图 / 定位会话 / 执行端代次)")
 
     def revoke_all(self, why: str) -> int:
@@ -157,9 +194,25 @@ class MotionGate:
     # ------------------------------------------------------------- 签发
 
     def issue_task(self, *, task_id: str, route_digest: str, actions: dict[str, Limits],
-                   ttl_s: float, evidence: str) -> TaskGrant | None:
-        """任务层调:上下文必须在、定位有效;证据号不能用过。"""
+                   ttl_s: float, evidence: str,
+                   reauth: ReauthToken | None = None) -> TaskGrant | None:
+        """任务层调:上下文必须在、定位有效;证据号不能用过。
+        D75:任务已结束 → 永不再签;上下文变过 / 有故障 → 要停稳 + 任务层独立重授权。"""
         c = self.ctx
+        if task_id in self.closed_tasks:
+            self._ev("issue_refused", why="任务已结束 / 已撤", task_id=task_id)
+            return None
+        if task_id in self.needs_reauth or self.fault != "none" or self.latched:
+            why = self._reauth_why(task_id, route_digest, reauth)
+            if why:
+                self._ev("issue_refused", why=why, task_id=task_id)
+                return None
+            assert reauth is not None
+            self._nonces.add(reauth.nonce)
+            self.needs_reauth.discard(task_id)
+            self.fault = "none"
+            self._ev("reauth_accepted", task_id=task_id, nonce=reauth.nonce,
+                     reason=reauth.reason, epoch=str(c.exec_epoch) if c else None)
         if c is None or not c.loc_valid or c.map_digest is None:
             self._ev("issue_refused", why="上下文不全或定位无效", task_id=task_id)
             return None
@@ -191,8 +244,73 @@ class MotionGate:
         return True
 
     def cancel_task(self, task_id: str) -> None:
+        self.closed_tasks.add(task_id)
+        self.needs_reauth.discard(task_id)
         if self.task is not None and self.task.task_id == task_id:
             self.revoke_all(f"任务 {task_id} 结束 / 取消")
+
+    # ------------------------------------------------------------- D75
+    def set_fault(self, cls: str, *, latch: bool | None = None) -> None:
+        """故障分类变化;任何非 none 都先撤销全部、停稳要重新确认。"""
+        if cls not in FAULT_CLASSES:
+            cls = "unknown"
+        if cls != "none":
+            if self.task is not None:
+                self.needs_reauth.add(self.task.task_id)
+            self._still_since = None
+            self.revoke_all(f"故障 {cls}")
+        if cls in MANUAL_FAULTS:
+            self.latched = True                          # 致命 / 未知 / 失控:锁存,人工清
+            self.closed_tasks |= self.needs_reauth       # 旧任务不续(清了锁存也不续)
+            self.needs_reauth.clear()
+        if latch is not None and cls not in MANUAL_FAULTS:
+            self.latched = latch
+        self.fault = cls
+        self._ev("fault", cls=cls, latched=self.latched)
+
+    def clear_latch(self, *, by_operator: str) -> None:
+        """人工清锁存(审计)。不签任何授权、不续旧任务。"""
+        self.latched = False
+        self._ev("latch_cleared", by=by_operator)
+
+    def observe_motion(self, v_lin: float, v_ang: float, fb_age_s: float) -> None:
+        """实测运动反馈(里程,不是取消回执 / 零指令)。新鲜且低于阈值连续够久才算停稳。"""
+        now = self.clock()
+        if fb_age_s > STILL_FB_MAX_AGE_S:
+            self._still_since = None
+            return
+        self._fb_at = now - fb_age_s
+        if abs(v_lin) < STILL_V and abs(v_ang) < STILL_W:
+            if self._still_since is None:
+                self._still_since = now
+        else:
+            self._still_since = None
+
+    def still_confirmed(self) -> bool:
+        now = self.clock()
+        return (self._still_since is not None and self._fb_at is not None
+                and now - self._fb_at <= STILL_FB_MAX_AGE_S
+                and now - self._still_since >= STILL_HOLD_S)
+
+    def _reauth_why(self, task_id: str, route_digest: str, tok: ReauthToken | None) -> str:
+        c = self.ctx
+        if self.latched or self.fault in MANUAL_FAULTS:
+            return f"故障 {self.fault} / 锁存未清:只能人工处理"
+        if not self.still_confirmed():
+            return "没有确认实际停稳(要新鲜的实测反馈,取消回执不算)"
+        if tok is None:
+            return "要任务层的独立重新授权(本闸 / 执行端不能给自己签旧任务)"
+        if tok.issuer != self.task_layer_id:
+            return f"重授权签发方 {tok.issuer!r} 不是任务层"
+        if tok.nonce in self._nonces:
+            return "重授权重放"
+        if self.clock() > tok.expires:
+            return "重授权过期"
+        if c is None or (tok.task_id, tok.route_digest, tok.exec_epoch, tok.map_digest,
+                         tok.loc_session) != (task_id, route_digest, c.exec_epoch,
+                                              c.map_digest, c.loc_session):
+            return "重授权绑定的任务 / 路线 / 执行端代次 / 地图 / 会话跟现在不一致"
+        return ""
 
     def request_action(self, kind: str, pose: tuple[float, float, float]) -> ActionGrant | None:
         """动作开始时要授权。只给任务授权里列了的种类,范围用任务授权写的上限。"""
@@ -239,6 +357,8 @@ class MotionGate:
                 (c.map_digest, c.loc_session, c.exec_epoch):
             return self._no("context_mismatch", "授权的地图 / 会话 / 执行端代次跟现在不一样",
                             claim)
+        if claim.exec_epoch is not None and claim.exec_epoch != c.exec_epoch:
+            return self._no("stale_epoch", "命令来自旧的执行端代次", claim)
         if claim.task_id != t.task_id:
             return self._no("wrong_task", f"声明的任务 {claim.task_id},授权的是 {t.task_id}",
                             claim)
