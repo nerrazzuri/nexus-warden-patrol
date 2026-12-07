@@ -157,19 +157,37 @@ def test_外审R9_后加的字段取默认值时不写进报文_老定位器照�
     p = Pose(seq=1, stamp_ns=1, map_id="m", map_version="1", x=0.0, y=0.0, yaw=0.0,
              sigma_xy=0.1, sigma_yaw=0.02, source="scan_match")
     assert "icp_quality" not in json.loads(encode(p))
-    # 老定位器的解析器(真代码)认得新代理的人工重定位
+    # 老定位器的解析器(真代码)认得新代理的人工重定位。
+    # D90(7A.1):6793485 早于 11-04 的 d1max → nexwar 改名,老文件在 ``d1max_contract/`` 下,
+    # 而且依赖同一提交的 errors / maps —— 原来按新路径取,``git show`` 失败,被当成「没有 git 历史」
+    # 跳过了(worktree 的 .git 是文件这个猜测也不对)。现在三份都从那个提交取,装在临时的
+    # ``d1max_contract`` 包名下,用完撤掉;不拿新代码冒充老依赖。
     import subprocess
     import sys
     import types
     from pathlib import Path
     root = Path(__file__).resolve().parents[3]
+    if not (root / ".git").exists():
+        pytest.skip("不在 git 工作区里(.git 目录或 worktree 的 .git 文件都没有)")
+    old_rev, pkg = "6793485", "d1max_contract"
+    src = {}
+    for name in ("errors", "maps", "locbridge"):
+        src[name] = subprocess.check_output(        # 取不到就让测试失败,不再悄悄跳过
+            ["git", "-C", str(root), "show",
+             f"{old_rev}:packages/contract/src/{pkg}/{name}.py"])
+    saved = {k: sys.modules.pop(k) for k in list(sys.modules) if k.split(".")[0] == pkg}
     try:
-        old = subprocess.check_output(["git", "-C", str(root), "show",
-                                       "6793485:packages/contract/src/nexwar_contract/locbridge.py"])
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        pytest.skip("没有 git 历史")
-    mod = types.ModuleType("old_locbridge_6793485")
-    sys.modules[mod.__name__] = mod
-    exec(compile(old, "<old-locbridge>", "exec"), mod.__dict__)
+        sys.modules[pkg] = types.ModuleType(pkg)
+        sys.modules[pkg].__path__ = []
+        for name in ("errors", "maps", "locbridge"):
+            m = types.ModuleType(f"{pkg}.{name}")
+            sys.modules[m.__name__] = m
+            setattr(sys.modules[pkg], name, m)
+            exec(compile(src[name], f"<{old_rev}:{name}.py>", "exec"), m.__dict__)
+        mod = sys.modules[f"{pkg}.locbridge"]
+    finally:
+        for k in [k for k in sys.modules if k.split(".")[0] == pkg]:
+            del sys.modules[k]
+        sys.modules.update(saved)
     got = mod.parse(encode(r))
     assert (got.x, got.y) == (1.0, 1.0)
