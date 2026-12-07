@@ -127,10 +127,11 @@ class CorridorSweep:
     body: Body = field(default_factory=Body)
     dyn: Dyn = field(default_factory=Dyn)
     route_digest: str = ""
+    step: float = 0.04                          # 车体采样间距(台架可放粗;越粗越不保守)
     _pts: list[tuple[float, float]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self._pts = body_points(self.body)
+        self._pts = body_points(self.body, self.step)
 
     def check(self, pose: Pose, vx: float, wz: float, now: float) -> tuple[bool, str]:
         if vx == 0.0 and wz == 0.0:
@@ -145,6 +146,29 @@ class CorridorSweep:
         if worst > 1e-9 and at is not None:
             return False, (f"车体扫掠在 ({at[0]:.2f}, {at[1]:.2f}) 出授权区域 {worst:.2f} m")
         return True, ""
+
+    def swept_new(self, pose: Pose, vx: float, wz: float) -> list[tuple[float, float]]:
+        """D85 / D88:扫掠区域 S 减去**当前**车体 B0(B0 是车体自己占着的地方,不是「自由」的证据,
+        也不用观测去证)。S\\B0 的每一点都要有独立的观测覆盖。B0 按闭集算(边界是车体自己);
+        车体动出去哪怕一点,新占的地方都要证 —— 不额外扣任何余量(没有死区)。"""
+        f, r, sd = self.body.half()
+        c0, s0 = math.cos(pose[2]), math.sin(pose[2])
+        out: list[tuple[float, float]] = []
+        seen: set[tuple[int, int]] = set()
+        for (x, y, th) in trajectory(pose, vx, wz, self.dyn):
+            c, s = math.cos(th), math.sin(th)
+            for (bx, by) in self._pts:
+                wx, wy = x + c * bx - s * by, y + s * bx + c * by
+                dx, dy = wx - pose[0], wy - pose[1]
+                lx, ly = c0 * dx + s0 * dy, -s0 * dx + c0 * dy        # 当前车体系
+                e = 1e-9                                               # 只容浮点误差
+                if -r - e <= lx <= f + e and -sd - e <= ly <= sd + e:  # B0 闭集(含边界)才扣
+                    continue
+                key = (round(wx / 0.04), round(wy / 0.04))
+                if key not in seen:
+                    seen.add(key)
+                    out.append((wx, wy))
+        return out
 
     def validate(self, pose: Pose, vx: float, wz: float, now: float) -> tuple[str, bool]:
         """给 D74 闸的核验结论:(验证器名, 通过?)。"""

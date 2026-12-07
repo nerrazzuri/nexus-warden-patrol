@@ -133,6 +133,9 @@ class HalNavBackend(NavBackend):
         self._seq = 0
         #: D74(默认 None = 关):统一运动授权闸;开着时每个非零出口要写声明(:meth:`_claim`)
         self.motion_gate: Any = None
+        #: D85 严格模式:每一拍非零速度算 (验证器名, 过没过, 用的位姿, 观测版本, 执行端代次);
+        #: 闸关着 / 没接就是 None
+        self.d85_validate: Any = None
         self._claim_next: Any = None
         #: 最近一拍的里程新不新鲜(运控报的 ``loc_quality`` 改义为「里程新鲜」,W08 决定 9)。
         self.odom_ok = False
@@ -436,6 +439,7 @@ class HalNavBackend(NavBackend):
         if here is None:
             await self._fail(self._loc_why(), code="localization_unreliable")
             return
+        self.last_here = here                            # D85:这一拍核验用的位姿
         hold = getattr(self, "permit_hold", None)
         why = hold() if callable(hold) else ""
         if why:
@@ -506,6 +510,11 @@ class HalNavBackend(NavBackend):
         self._seq += 1
         _CT.note("producer", backend=type(self).__name__, nav_seq=self._seq, vx=vx, wz=wz)
         claim, self._claim_next = self._claim_next, None
+        if claim is not None and self.d85_validate is not None and (vx or wz):
+            import dataclasses as _dc
+            name, ok, pose_at, ver, epoch = self.d85_validate(vx, wz, self._seq)
+            claim = _dc.replace(claim, sweep=(name, ok), cmd_id=self._seq, pose_at=pose_at,
+                                obs_ver=ver, exec_epoch=epoch)
         tok = None
         if self.motion_gate is not None:
             from nexwar_agent.motion_gate import CLAIM

@@ -312,6 +312,15 @@ class AgentRuntime:
         if self._mgate_mode in ("audit", "enforce"):
             from nexwar_agent import motion_gate as _MG
             self._mgate = _MG.MotionGate(clock=monotonic or time.monotonic)
+        elif self._mgate_mode == "strict":
+            # D85 严格模式(隔离):强制 + 上下文不许代理值 + 声明绑命令 / 位姿 / 观测 + 只认
+            # 「车体扫掠 + 独立观测覆盖」
+            from nexwar_agent import motion_gate as _MG
+            self._mgate = _MG.MotionGate(clock=monotonic or time.monotonic, strict=True,
+                                         validators=_MG.STRICT_VALIDATORS)
+        #: D85:任务的物理区域、观测覆盖、TF 年龄来源(``attach_d85`` 接;没接 = 严格模式一律拒)
+        self._d85: dict[str, Any] = {}
+        self.d85_reasons: list[tuple[int, str]] = []
         #: D81 自动识别雷达 / 选后端:默认关。``NEXWAR_D81_SELECT=isolated`` 开:没接上激活控制器、
         #: 或者控制器没到 READY,一律拒非零自主速度(停车照发)。只在隔离环境用。
         self._d81_mode = os.environ.get("NEXWAR_D81_SELECT", "")
@@ -1528,13 +1537,15 @@ class AgentRuntime:
                                          rejected=True, reason=f"d81_backend: {why81}")
                     return res, None, res
             mg = self._mgate
+            d85_tok: Any = None
             if mg is not None and getattr(cmd, "origin", "nav") in ("nav", "relative") \
                     and (cmd.vx or cmd.vy or cmd.wz):
-                mv = self._mgate_check(mg, cmd)
+                gpose = await self._gate_pose(hal)
+                mv = self._mgate_check(mg, cmd, gpose)
                 if not mv.ok:
-                    st(r, "d74", "reject" if self._mgate_mode == "enforce" else "audit",
+                    st(r, "d74", "audit" if self._mgate_mode == "audit" else "reject",
                        f"{mv.code}: {mv.why}")
-                    if self._mgate_mode == "enforce":
+                    if self._mgate_mode in ("enforce", "strict"):
                         try:
                             await hal.stop()
                         except Exception:
@@ -1542,6 +1553,9 @@ class AgentRuntime:
                         res = VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
                                              rejected=True, reason=f"d74_{mv.code}: {mv.why}")
                         return res, None, res
+                elif self._mgate_mode == "strict":
+                    st(r, "d74", "pass", f"cmd_id={cmd.seq} ev={mv.event}")
+                    d85_tok = mv.token
             cap = self._cap_now()
             if getattr(cmd, "origin", "nav") == "teleop" and (cmd.vx or cmd.vy or cmd.wz):
                 tg = self._teleop_fault_gate()
@@ -1566,6 +1580,16 @@ class AgentRuntime:
                 k = cap / v
                 cmd = dataclasses.replace(cmd, vx=cmd.vx * k, vy=cmd.vy * k)
                 st(r, "speed_cap", "clamp", f"上限 {cap:.2f} m/s")
+            if d85_tok is not None and not mg.confirm(d85_tok):
+                # D85:核完到交给执行端之前,授权代次或上下文变了 → 不发(停车照发)
+                st(r, "d74", "reject", "核完以后授权或上下文变了")
+                try:
+                    await hal.stop()
+                except Exception:
+                    log.exception("D85 拒了速度命令后停车失败")
+                res = VelocityResult(applied_vx=0.0, applied_wz=0.0, clamped=False,
+                                     rejected=True, reason="d74_toctou")
+                return res, None, res
             res = await inner(cmd)
             return res, cmd, res
         hal.set_velocity = guarded  # type: ignore[method-assign]
@@ -1606,11 +1630,18 @@ class AgentRuntime:
             nav.motion_gate = mg
         p = arb.permit                              # 属性:过期的读出来是 None
         m = self.loaded_map
+        if mg.strict:
+            self._d85_sync(mg, nav, p)
+            return self._mgate_task(mg, nav, p)
         mg.set_context(_MG.Context(
             map_digest=None if m is None else f"{m[0]}@{m[1]}",      # 缺口:不是完整清单摘要
             loc_session=arb.session, exec_epoch=id(nav),               # 缺口:没有执行端进程身份
             loc_valid=p is not None,
             tf_age_s=0.0 if p is not None else None))                  # 缺口:主线没有 TF 年龄
+        return self._mgate_task(mg, nav, p)
+
+    def _mgate_task(self, mg: Any, nav: Any, p: Any) -> None:
+        from nexwar_agent import motion_gate as _MG
         cur = getattr(getattr(self, "processor", None), "current", None)
         if cur is None or getattr(cur, "done", True) or cur.kind not in _AUTONOMOUS_KINDS:
             if mg.task is not None:
@@ -1628,7 +1659,82 @@ class AgentRuntime:
         elif ev is not None and ev != t.evidence:
             mg.renew_task(evidence=ev, ttl_s=1.0)
 
-    def _mgate_check(self, mg: Any, cmd: Any) -> Any:
+    # ------------------------------------------------------------ D85 严格模式(隔离)
+
+    def attach_d85(self, *, region_for: Any, coverage: Any, tf_age: Any,
+                   body: Any = None, dyn: Any = None, step: float = 0.04) -> None:
+        """D85:接任务的物理区域(``region_for(task) -> Region``,由任务层给,不是代理自己画)、
+        独立观测覆盖(:mod:`nexwar_agent.obs_coverage`)、TF 年龄来源。只在严格模式下有用。"""
+        self._d85 = {"region_for": region_for, "cov": coverage, "tf_age": tf_age,
+                     "body": body, "dyn": dyn, "step": step, "sweep": None, "task": None}
+        nav = getattr(getattr(self, "parts", None), "nav", None)
+        if nav is not None:
+            nav.d85_validate = self._d85_validate
+
+    def _d85_full_digest(self) -> str | None:
+        """完整清单摘要(``maps.map_digest``);没清单 / 跟在用的不是一张 → None(严格模式拒)。"""
+        if self.maps is None or self.loaded_map is None:
+            return None
+        act = self.maps.active()
+        if act is None or (act.map_id, act.version) != self.loaded_map:
+            return None
+        from nexwar_contract.maps import map_digest
+        return map_digest(act)
+
+    def _d85_sync(self, mg: Any, nav: Any, p: Any) -> None:
+        from nexwar_agent import motion_gate as _MG
+        d = self._d85
+        tf = d["tf_age"]() if d.get("tf_age") else None
+        cov = d.get("cov")
+        mg.set_context(_MG.Context(
+            map_digest=self._d85_full_digest(), loc_session=self.arbiter.session,
+            exec_epoch=getattr(self.hal, "exec_epoch", None), loc_valid=p is not None,
+            tf_age_s=tf, obs_ver=None if cov is None else cov.version))
+
+    def _d85_validate(self, vx: float, wz: float, seq: int) -> tuple[Any, ...]:
+        from nexwar_agent import corridor_sweep as _CS
+        d = self._d85
+        epoch = getattr(self.hal, "exec_epoch", None)
+        cov = d.get("cov")
+        ver = None if cov is None else cov.version
+        nav = getattr(getattr(self, "parts", None), "nav", None)
+        q = getattr(nav, "last_here", None)
+        pose = None if q is None else (q.x, q.y, q.yaw)
+        cur = getattr(getattr(self, "processor", None), "current", None)
+        tid = getattr(cur, "task_id", None)
+        if d.get("task") != tid:
+            reg = d["region_for"](cur) if (d.get("region_for") and cur is not None) else None
+            d["sweep"] = None if reg is None else _CS.CorridorSweep(
+                reg, d.get("body") or _CS.Body(), d.get("dyn") or _CS.Dyn(), step=d["step"])
+            d["task"] = tid
+        cs = d.get("sweep")
+        name = "corridor_sweep+obs"
+        if pose is None or cs is None or cov is None:
+            self.d85_reasons.append((seq, "没有位姿 / 任务区域 / 观测覆盖"))
+            return name, False, pose, ver, epoch
+        now = self._d81_clock()
+        ok1, why1 = cs.check(pose, vx, wz, now)
+        ok2, why2 = cov.covered_free(pose, cs.swept_new(pose, vx, wz), now) if ok1 else (False, "")
+        if not (ok1 and ok2):
+            self.d85_reasons.append((seq, why1 or why2))
+            if len(self.d85_reasons) > 5000:
+                del self.d85_reasons[:2500]
+        return name, ok1 and ok2, pose, ver, epoch
+
+    async def _gate_pose(self, hal: Any) -> tuple[float, float, float] | None:
+        """闸自己这一刻的位姿:重新读里程、用导航的锚算(不拿出口说的位姿当证据)。读不到 → None。"""
+        nav = getattr(getattr(self, "parts", None), "nav", None)
+        anchor = getattr(nav, "anchor", None)
+        if anchor is None or not hasattr(anchor, "estimate"):
+            return None
+        try:
+            o = await hal.odometry()
+            q = anchor.estimate((o.x, o.y, o.yaw))
+        except Exception:                               # noqa: BLE001
+            return None
+        return None if q is None else (q.x, q.y, q.yaw)
+
+    def _mgate_check(self, mg: Any, cmd: Any, gpose: Any = None) -> Any:
         from nexwar_agent import motion_gate as _MG
         self._mgate_sync(mg)
         claim = _MG.CLAIM.get()
@@ -1640,15 +1746,8 @@ class AgentRuntime:
                               ("relative_obs", age is not None and age <= 500), mg.clock())
         elif claim is not None:
             claim = dataclasses.replace(claim, task_id=tid)
-        a = self._anchor_now()
-        pose = None
-        try:
-            if a is not None and getattr(a, "pose", None) is not None:
-                q = a.pose
-                pose = (q.x, q.y, q.yaw)
-        except Exception:                               # noqa: BLE001
-            pose = None
-        return mg.check(cmd.vx, cmd.vy, cmd.wz, claim, pose)
+        pose = gpose
+        return mg.check(cmd.vx, cmd.vy, cmd.wz, claim, pose, cmd_id=getattr(cmd, "seq", None))
 
     def _trace_ctx(self) -> dict[str, Any]:
         """D67:这一刻的上游身份(任务、导航目标、许可代次、停车世代)。读不到就 None,不许抛。"""

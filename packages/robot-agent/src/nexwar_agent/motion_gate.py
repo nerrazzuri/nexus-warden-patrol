@@ -40,6 +40,12 @@ DEFAULT_VALIDATORS = frozenset({"guard", "guard+map", "rec_safe", "relative_obs"
 MAX_CMD_AGE_S = 0.3
 TF_MAX_AGE_S = 0.35
 
+#: D85 严格模式认可的验证器:**只有**「D76 完整车体扫掠 + 独立观测覆盖」两样都过。旧的
+#: guard / rec_safe / relative_obs 不算生产安全证据(指令 7A.1 §2)。
+STRICT_VALIDATORS = frozenset({"corridor_sweep+obs"})
+#: D85:声明绑的位姿跟闸这一拍拿到的位姿最多差多少(PROVISIONAL)
+BIND_POSE_M, BIND_YAW_RAD = 0.05, math.radians(3.0)
+
 
 @dataclass(frozen=True)
 class Limits:
@@ -109,6 +115,10 @@ class Claim:
     sweep: tuple[str, bool] | None            # (验证器名, 通过?);None = 没核
     made_at: float                            # 本闸单调钟:声明时刻
     exec_epoch: Any = None                    # D75:出口知道的执行端代次(None = 不知道,不核)
+    # ---- D85 严格模式:声明要绑本次命令、算核验时用的位姿、观测版本
+    cmd_id: int | None = None
+    pose_at: tuple[float, float, float] | None = None
+    obs_ver: Any = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +128,7 @@ class Context:
     exec_epoch: Any
     loc_valid: bool
     tf_age_s: float | None
+    obs_ver: Any = None                       # D85:当前观测版本(严格模式要有)
 
 
 @dataclass(frozen=True)
@@ -126,6 +137,7 @@ class Verdict:
     code: str = ""
     why: str = ""
     event: int = 0
+    token: Any = None                         # D85:放行那一刻的 (授权代次, 上下文),发之前再核
 
 
 #: 出口写声明用的上下文变量(跟 D67 的 note 一样,同一个 asyncio 任务里一路传到统一出口)
@@ -156,6 +168,8 @@ class MotionGate:
     _still_since: float | None = None
     _fb_at: float | None = None
     counts: dict[str, int] = field(default_factory=dict)
+    #: D85 严格模式:上下文每个字段都要有真值;声明要绑命令号 / 位姿 / 观测版本;只认严格验证器
+    strict: bool = False
 
     # ------------------------------------------------------------- 事件
 
@@ -169,7 +183,8 @@ class MotionGate:
     def _no(self, code: str, why: str, claim: Claim | None) -> Verdict:
         self.counts[code] = self.counts.get(code, 0) + 1
         eid = self._ev("reject", code=code, why=why,
-                       source=None if claim is None else claim.source)
+                       source=None if claim is None else claim.source,
+                       cmd_id=getattr(self, "_cmd_now", None))
         return Verdict(False, code, why, eid)
 
     # ------------------------------------------------------------- 上下文与撤销
@@ -332,9 +347,45 @@ class MotionGate:
     # ------------------------------------------------------------- 每拍
 
     def check(self, vx: float, vy: float, wz: float, claim: Claim | None,
-              pose: tuple[float, float, float] | None) -> Verdict:
+              pose: tuple[float, float, float] | None, cmd_id: int | None = None) -> Verdict:
         if vx == 0.0 and vy == 0.0 and wz == 0.0:
             return Verdict(True)                         # 零速 / 停车永远放行
+        self._cmd_now = cmd_id
+        v = self._check(vx, vy, wz, claim, pose, cmd_id)
+        if v.ok and self.strict:
+            eid = self._ev("pass", cmd_id=cmd_id, source=claim.source if claim else None,
+                           gen=self.gen, vx=vx, wz=wz)
+            return Verdict(True, event=eid, token=(self.gen, self.ctx))
+        return v
+
+    def confirm(self, token: Any) -> bool:
+        """D85:核完到真正交给执行端之前再核一次 —— 授权代次和上下文都没变才发。"""
+        return token is not None and token == (self.gen, self.ctx)
+
+    def _strict_check(self, claim: Claim, pose: tuple[float, float, float] | None,
+                      cmd_id: int | None) -> tuple[str, str]:
+        c = self.ctx
+        assert c is not None
+        missing = [k for k, v in (("map_digest", c.map_digest), ("loc_session", c.loc_session),
+                                  ("exec_epoch", c.exec_epoch), ("tf_age_s", c.tf_age_s),
+                                  ("obs_ver", c.obs_ver)) if v is None]
+        if missing:
+            return "missing_field", f"上下文缺字段 {missing}(严格模式不用代理值)"
+        if claim.cmd_id is None or cmd_id is None or claim.cmd_id != cmd_id:
+            return "unbound_cmd", f"声明绑的命令 {claim.cmd_id},这一拍是 {cmd_id}"
+        if claim.exec_epoch is None or claim.exec_epoch != c.exec_epoch:
+            return "stale_epoch", "声明没写执行端代次,或者是旧代次"
+        if claim.pose_at is None or pose is None:
+            return "unbound_pose", "声明没绑算核验时的位姿,或者闸拿不到位姿"
+        if math.dist(claim.pose_at[:2], pose[:2]) > BIND_POSE_M or \
+                abs(math.remainder(claim.pose_at[2] - pose[2], math.tau)) > BIND_YAW_RAD:
+            return "unbound_pose", "核验时的位姿跟现在差太多(核验过期)"
+        if claim.obs_ver is None or claim.obs_ver != c.obs_ver:
+            return "stale_obs", f"核验用的观测版本 {claim.obs_ver},现在是 {c.obs_ver}"
+        return "", ""
+
+    def _check(self, vx: float, vy: float, wz: float, claim: Claim | None,
+               pose: tuple[float, float, float] | None, cmd_id: int | None) -> Verdict:
         now = self.clock()
         if claim is None or claim.source not in SOURCES:
             return self._no("unknown_source", "非零速度没有来源声明", claim)
@@ -362,6 +413,10 @@ class MotionGate:
         if claim.task_id != t.task_id:
             return self._no("wrong_task", f"声明的任务 {claim.task_id},授权的是 {t.task_id}",
                             claim)
+        if self.strict:
+            code, why = self._strict_check(claim, pose, cmd_id)
+            if code:
+                return self._no(code, why, claim)
         if claim.sweep is None:
             return self._no("no_validator", "这一拍没有扫掠 / 观测核验", claim)
         vname, vok = claim.sweep
