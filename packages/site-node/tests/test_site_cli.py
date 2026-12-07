@@ -65,6 +65,11 @@ def test_add_admin口令太短退2(home, monkeypatch, capsys):
 
 
 def test_serve连不上broker退1(home):
+    # D90(7A.1):intake 默认绑 0.0.0.0:8444,test_site_acceptance 的站点子进程也绑它 —— 并发跑时
+    # 本条在 intake 绑定处 Errno 98(占住 8444 可稳定复现)。跟 test_site_wiring 一样给 0。
+    cfg = json.loads((home / "site.json").read_text())
+    cfg["intake"] = {"host": "127.0.0.1", "port": 0}
+    (home / "site.json").write_text(json.dumps(cfg))
     port = free_port()
     rc = site_main.cmd_serve(home, "127.0.0.1", free_port(), f"mqtts://127.0.0.1:{port}")
     assert rc == 1

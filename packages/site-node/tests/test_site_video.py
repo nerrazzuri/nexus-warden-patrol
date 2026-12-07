@@ -51,19 +51,24 @@ class 观众:
         self.resp = self.conn.getresponse()
 
     def jpegs(self, n: int) -> list[bytes]:
-        got, buf = [], b""
-        while len(got) < n:
-            chunk = self.resp.read1(65536)
-            if not chunk:
-                break
-            buf += chunk
-            while True:
+        # D90(7A.1):原来一个数据块里有几帧就收几帧,块里正好 3 帧时回 3 帧(偶发 3 == 2)。
+        # 现在最多回 n 帧,多出来的留给下一次。
+        got, buf = [], getattr(self, "_rest", b"")
+        while True:
+            while len(got) < n:
                 a = buf.find(b"\xff\xd8")
                 b = buf.find(b"\xff\xd9", a + 2) if a >= 0 else -1
                 if a < 0 or b < 0:
                     break
                 got.append(buf[a:b + 2])
                 buf = buf[b + 2:]
+            if len(got) >= n:
+                break
+            chunk = self.resp.read1(65536)
+            if not chunk:
+                break
+            buf += chunk
+        self._rest = buf
         return got
 
     def close(self) -> None:
