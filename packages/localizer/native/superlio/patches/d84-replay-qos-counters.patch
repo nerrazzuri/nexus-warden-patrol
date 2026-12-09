@@ -1,0 +1,86 @@
+diff -ru a/src/super_lio/include/ros/ROSWrapper.h b/src/super_lio/include/ros/ROSWrapper.h
+--- a/src/super_lio/include/ros/ROSWrapper.h	2026-12-07 08:48:09.741765600 +0800
++++ b/src/super_lio/include/ros/ROSWrapper.h	2026-12-09 19:41:09.825121000 +0800
+@@ -106,6 +106,7 @@
+   bool nx_enabled_ = false;
+   std::string nx_epoch_;
+   uint64_t nx_in_seq_ = 0, nx_out_seq_ = 0, nx_dropped_old_ = 0;
++  uint64_t nx_lidar_rx_ = 0, nx_lidar_tiny_ = 0, nx_imu_rx_ = 0;   // nexwar D84 counters
+   std::string nx_consumed_;   // JSON of the measure consumed in this cycle; cleared once published
+   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_src_ident_;
+   void nx_mark_input(LidarData& d, const builtin_interfaces::msg::Time& t);
+diff -ru a/src/super_lio/src/ros/ROSWrapper.cpp b/src/super_lio/src/ros/ROSWrapper.cpp
+--- a/src/super_lio/src/ros/ROSWrapper.cpp	2026-12-07 08:49:01.021950600 +0800
++++ b/src/super_lio/src/ros/ROSWrapper.cpp	2026-12-09 19:41:14.936281300 +0800
+@@ -295,13 +295,23 @@
+   rclcpp::SubscriptionOptions sub_opt;
+   sub_opt.callback_group = cb_sensor_;
+ 
+-  auto imu_qos = rclcpp::QoS(rclcpp::KeepLast(500))
+-                 .best_effort()
+-                 .durability_volatile();
+-
+-  auto lidar_qos = rclcpp::QoS(rclcpp::KeepLast(20))
+-                   .best_effort()
+-                   .durability_volatile();
++  // nexwar D84 (replay build only): subscription QoS as two separate factors.
++  // Defaults = upstream (best_effort, depth 20 / 500).
++  this->declare_parameter<bool>("lio.nexwar.lidar_reliable", false);
++  this->declare_parameter<int>("lio.nexwar.lidar_depth", 20);
++  this->declare_parameter<bool>("lio.nexwar.imu_reliable", false);
++  this->declare_parameter<int>("lio.nexwar.imu_depth", 500);
++  bool nx_lr = false, nx_ir = false; int nx_ld = 20, nx_id = 500;
++  this->get_parameter("lio.nexwar.lidar_reliable", nx_lr);
++  this->get_parameter("lio.nexwar.lidar_depth", nx_ld);
++  this->get_parameter("lio.nexwar.imu_reliable", nx_ir);
++  this->get_parameter("lio.nexwar.imu_depth", nx_id);
++  auto imu_qos = rclcpp::QoS(rclcpp::KeepLast(nx_id)).durability_volatile();
++  if (nx_ir) imu_qos.reliable(); else imu_qos.best_effort();
++  auto lidar_qos = rclcpp::QoS(rclcpp::KeepLast(nx_ld)).durability_volatile();
++  if (nx_lr) lidar_qos.reliable(); else lidar_qos.best_effort();
++  RCLCPP_INFO(this->get_logger(), "nexwar D84 qos lidar %s depth %d / imu %s depth %d",
++              nx_lr ? "reliable" : "best_effort", nx_ld, nx_ir ? "reliable" : "best_effort", nx_id);
+ 
+   sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(
+       g_imu_topic,
+@@ -358,6 +368,7 @@
+ 
+ 
+ void ROSWrapper::imuHandler(const sensor_msgs::msg::Imu::SharedPtr msg){
++  ++nx_imu_rx_;   // nexwar D84: every IMU callback, before any early return
+   IMUData data;
+   data.secs = stampToSec(msg->header.stamp);
+   data.acc  = V3(msg->linear_acceleration.x,
+@@ -456,7 +467,8 @@
+ 
+ 
+ void ROSWrapper::stdMsgHandler(const sensor_msgs::msg::PointCloud2::SharedPtr msg){
+-  if(msg->data.size() < 10) return;
++  ++nx_lidar_rx_;  // nexwar D84: every lidar callback, incl. the early return below
++  if(msg->data.size() < 10) { ++nx_lidar_tiny_; return; }
+   
+   LidarData lidar_data;
+   lidar_data.pc.reset(new pcl::PointCloud<LI2Sup::PointXTZIT>());
+@@ -578,17 +590,19 @@
+   lidar_buffer_.pop_front();
+   lidar_pushed_ = false;
+   if (nx_enabled_) {
+-    char b[512];
++    char b[768];
+     const int64_t f = meas.imu.empty() ? 0 : (int64_t)(meas.imu.front().secs * 1e9);
+     const int64_t l = meas.imu.empty() ? 0 : (int64_t)(meas.imu.back().secs * 1e9);
+     std::snprintf(b, sizeof(b),
+       "{\"in_seq\":%llu,\"hdr_ns\":%lld,\"recv_mono_ns\":%lld,\"start_ns\":%lld,"
+       "\"end_ns\":%lld,\"imu_n\":%zu,\"imu_first_ns\":%lld,\"imu_last_ns\":%lld,"
+-      "\"backlog\":%zu,\"consume_mono_ns\":%lld}",
++      "\"backlog\":%zu,\"consume_mono_ns\":%lld,\"lidar_rx\":%llu,\"lidar_tiny\":%llu,"
++      "\"imu_rx\":%llu,\"imu_backlog\":%zu}",
+       (unsigned long long)meas.lidar.nx_in_seq, (long long)meas.lidar.nx_hdr_ns,
+       (long long)meas.lidar.nx_recv_ns, (long long)(meas.lidar.start_time * 1e9),
+       (long long)(meas.lidar.end_time * 1e9), meas.imu.size(), (long long)f, (long long)l,
+-      lidar_buffer_.size(), (long long)nx_mono_ns());
++      lidar_buffer_.size(), (long long)nx_mono_ns(), (unsigned long long)nx_lidar_rx_,
++      (unsigned long long)nx_lidar_tiny_, (unsigned long long)nx_imu_rx_, imu_buffer_.size());
+     nx_consumed_ = b;
+   }
+   return true;
