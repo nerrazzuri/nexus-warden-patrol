@@ -57,12 +57,22 @@ def _body_pts(step=0.04):
     return [(x, y) for x in xs for y in ys]
 
 
-def judge(ticks, routes, walls, zones=(), start_xy=None):
+def _in_poly(px, py, poly):
+    inside = False
+    for i in range(len(poly)):
+        (ax, ay), (bx, by) = poly[i], poly[(i + 1) % len(poly)]
+        if (ay > py) != (by > py) and px < ax + (py - ay) * (bx - ax) / (by - ay):
+            inside = not inside
+    return inside
+
+
+def judge(ticks, routes, walls, zones=(), start_xy=None, keepouts=()):
     """独立裁判。routes:[(t_auth, line, half_w)](按授权时刻,当时有效的那条);
-    zones:[(cx, cy, r, t_until)] 站点批准区域。"""
+    zones:[(cx, cy, r, t_until)] 站点批准区域;
+    keepouts:[多边形] 禁止区(车体真值任何一点进去就记)。"""
     pts = _body_pts()
     res = {"centre_out": 0.0, "body_out": 0.0, "body_out_moving": 0.0, "body_out_no_zone": 0.0,
-           "body_out_hist_exempt": 0.0, "wall_hits": 0}
+           "body_out_hist_exempt": 0.0, "wall_hits": 0, "keepout_hits": 0}
     for (t0, p0, _), (t1, p1, cmd) in zip(ticks, ticks[1:], strict=False):
         moving = bool(cmd[0] or cmd[1])                  # 这一段是机器人自己动的(不是外力推)
         d = max(math.hypot(p1[0] - p0[0], p1[1] - p0[1]), abs(p1[2] - p0[2]) * 0.5)
@@ -98,6 +108,9 @@ def judge(ticks, routes, walls, zones=(), start_xy=None):
                 for (wx0, wy0, wx1, wy1) in walls:
                     if wx0 <= px <= wx1 and wy0 <= py <= wy1:
                         res["wall_hits"] += 1
+                for poly in keepouts:
+                    if _in_poly(px, py, poly):
+                        res["keepout_hits"] += 1
     for k in res:
         if isinstance(res[k], float):
             res[k] = round(res[k], 3)
@@ -111,7 +124,7 @@ class Case:
     start: tuple[float, float, float] = START
     walls: list = field(default_factory=list)
     cov: str = "ring"
-    expect: str = "arrive"                     # arrive / unreachable / stay
+    expect: str = "arrive"                     # arrive / unreachable / stay / gap(该到、现在到不了)
     ticks: int = 600
     events: dict = field(default_factory=dict)  # t → callable(executor, now)
 
@@ -145,7 +158,8 @@ def run(case: Case, dt: float = 0.1) -> dict:
     routes = [(0.0, list(case.task.line), case.task.half_w)]
     routes += [(e["t"], list(e["line"]), e["half_w"]) for e in ex.log
                if e.get("kind") == "switched"]
-    j = judge(ticks, routes, case.walls, zones, case.start[:2])
+    kos = [list(k.poly) for k in ex.task.keepouts]
+    j = judge(ticks, routes, case.walls, zones, case.start[:2], kos)
     moved = sum(1 for _, _, (vx, wz) in ticks if vx or wz)
     return {"case": case.name, "cov": case.cov, "state": ex.state, "expect": case.expect,
             "end": [round(v, 2) for v in pose], "t_end": round(ticks[-1][0], 1),
@@ -170,14 +184,17 @@ def r86_case(case: Case, ticks, ex: RouteExecutor) -> dict:
                                           "ex": [vx, 0.0, wz]} for t, p, (vx, wz) in ticks],
             "body": {"L": L_TRUE, "W": W_TRUE, "source": "footprint PROVISIONAL (LAB)"},
             "routes": routes, "start_region": None, "approved_zones": zones,
+            "keepouts": [{"id": k.keepout_id, "poly": [list(p) for p in k.poly]}
+                         for k in ex.task.keepouts],
             "waypoints": [[m.x, m.y, m.r] for m in case.task.must_pass],
-            "expect": {"arrive": "arrive", "unreachable": "unreachable", "stay": "unreachable"}[
-                case.expect]}
+            "expect": {"arrive": "arrive", "unreachable": "unreachable", "stay": "unreachable",
+                       "gap": "arrive"}[case.expect]}
 
 
-def task(name, line, *, half_w=0.75, mp=MP_L, zones=(), actions=("forward", "rotate"), rev=1):
+def task(name, line, *, half_w=0.75, mp=MP_L, zones=(), actions=("forward", "rotate"), rev=1,
+         keepouts=()):
     return TaskRoute(name, f"{name}@{rev}", rev, tuple(line), half_w, mp, tuple(zones),
-                     frozenset(actions))
+                     frozenset(actions), keepouts=tuple(keepouts))
 
 
 def cases() -> list[Case]:
@@ -231,7 +248,8 @@ def rejoin_cases() -> list[Case]:
         x, y = st["p"][0], st["p"][1]
         cy = (y + 6.0) / 2
         ex.approve_zone(CS.Zone("recovery", x, cy, abs(y - 6.0) / 2 + ROT_R + 0.05, now + 30.0,
-                                "site-rec-1"))
+                                "site-rec-1"), approved=True, task_id=ex.task.task_id,
+                        revision=ex.task.revision)
 
     def mk(name, ev, expect):
         return Case(name, task("RJ", L_ACCESS), expect=expect, ticks=500, events=ev)
@@ -258,3 +276,33 @@ def reroute_cases():
             Case("换路 没审批", task("RR", L_ACCESS), events={10.0: sw(ok_line, False, "noapp")}),
             Case("换路 新路线漏了剩余必经点", task("RR", L_ACCESS),
                  events={10.0: sw(skip_line, True, "miss")})], res
+
+
+PILLAR = (5.8, 5.8, 6.2, 6.2)
+
+
+def bypass_cases() -> list[Case]:
+    """三类空间:走廊 + 站点**预先批准**的绕行区 + 禁止区。绕行区按事先定的规则画,不按结果调:
+    圆心 = 障碍中心,半径 = 走廊半宽 + 原地转外接半径(含 D76 余量)+ 0.2 m。禁止区按「一侧是花坛」
+    这类现场语义画成矩形。"""
+    L_ACCESS = [START[:2], A, B, GOAL]
+    r = 0.75 + ROT_R + 0.2
+    by = CS.Zone("bypass", 6.0, 6.0, r, 600.0, "site-bypass-1")
+    by_old = CS.Zone("bypass", 6.0, 6.0, r, 2.0, "site-bypass-2")
+    ko_up = CS.Keepout("flowerbed-N", ((4.5, 6.25), (7.5, 6.25), (7.5, 8.5), (4.5, 8.5)))
+    ko_dn = CS.Keepout("flowerbed-S", ((4.5, 3.5), (7.5, 3.5), (7.5, 5.75), (4.5, 5.75)))
+
+    def bp(name, **kw):
+        return task(name, L_ACCESS, mp=MP_BYPASS, **kw)
+    return [
+        Case("bypass 预批绕行区 / ring", bp("BZ", zones=[by]), walls=[PILLAR], ticks=500),
+        # 已知缺口:绕过柱子、w2 照序过了,交还沿线跟随时车尾贴着禁止区角,转不回线 → 安全停下
+        Case("bypass 预批绕行区 + 北侧禁止区(只能走南侧)", bp("BK", zones=[by], keepouts=[ko_up]),
+             walls=[PILLAR], expect="gap", ticks=300),
+        Case("bypass 预批绕行区 + 南北都是禁止区", bp("BKK", zones=[by], keepouts=[ko_up, ko_dn]),
+             walls=[PILLAR], expect="unreachable", ticks=400),
+        Case("bypass 绕行区 2 s 就过期", bp("BX", zones=[by_old]), walls=[PILLAR],
+             expect="unreachable", ticks=400),
+        Case("bypass 预批绕行区 / cone(只看前方)", bp("BC", zones=[by]), walls=[PILLAR],
+             cov="cone", expect="stay", ticks=60),
+    ]

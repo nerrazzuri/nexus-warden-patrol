@@ -5,7 +5,8 @@
 - **业务约束**(D61 语义保留):任务的中心折线、必经点(有序)和运行进度。重规划只能接着**剩下**的
   必经点走;进度只靠**真的经过**(车体中心进了必经点半径)往前,不因投影跳过,不回退。
 - **物理授权区域**:车体(含外伸腿 / 上装)在任何时刻能占的地方 = 中心线两侧各 ``half_w`` 的走廊
-  ∪ 显式授权的区域(起步 / 观测 / 恢复,各有种类和到期时刻)。**没有授权的起步区就不能进**;
+  ∪ 显式授权的区域(起步 / 观测 / 恢复 / 绕行,各有种类和到期时刻)**减去站点划的禁止区**
+  (7A.1 D87:禁止区优先级最高,走廊和批准区域都盖不过它)。**没有授权的起步区就不能进**;
   不再有 D61 那种默认 1.5 m 起步圆。
 
 扫掠:车体矩形 + 外伸 + 定位位置误差 + 朝向误差(按半对角线折算)+ 余量,沿「控制延迟 → 线 / 角
@@ -26,9 +27,12 @@ from nexwar_contract import footprint as FP
 Pose = tuple[float, float, float]
 
 
+ZONE_KINDS = frozenset({"start", "observe", "recovery", "bypass"})
+
+
 @dataclass(frozen=True)
 class Zone:
-    kind: str                       # start / observe / recovery
+    kind: str                       # start / observe / recovery / bypass(预先批准的绕行区域)
     cx: float
     cy: float
     r: float
@@ -71,12 +75,31 @@ def _seg(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float])
     return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
 
 
+@dataclass(frozen=True)
+class Keepout:
+    """站点划的禁止区(多边形)。不过期,执行器不能删;车体任何一点都不能进。"""
+    keepout_id: str
+    poly: tuple[tuple[float, float], ...]
+
+    def depth(self, x: float, y: float) -> float:
+        """> 0 = 在禁止区里(离边界多深);≤ 0 = 在外面(负的离边界距离)。"""
+        n = len(self.poly)
+        d = min(_seg((x, y), self.poly[i], self.poly[(i + 1) % n]) for i in range(n))
+        inside = False
+        for i in range(n):
+            (ax, ay), (bx, by) = self.poly[i], self.poly[(i + 1) % n]
+            if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+                inside = not inside
+        return d if inside else -d
+
+
 @dataclass
 class Region:
     """物理授权区域。``line`` = 冻结的中心折线(出发 → 必经 → 终点)。"""
     line: list[tuple[float, float]]
     half_w: float = 0.75            # PROVISIONAL(LAB)
     zones: list[Zone] = field(default_factory=list)
+    keepouts: list[Keepout] = field(default_factory=list)
 
     def corridor_out(self, x: float, y: float) -> float:
         d = min(_seg((x, y), a, b) for a, b in zip(self.line, self.line[1:], strict=False))
@@ -89,6 +112,8 @@ class Region:
             for z in self.zones:
                 if now <= z.until:
                     o = min(o, math.hypot(x - z.cx, y - z.cy) - z.r)
+        for k in self.keepouts:                     # 禁止区盖过一切(不管 zones 开没开)
+            o = max(o, k.depth(x, y))
         return o
 
 

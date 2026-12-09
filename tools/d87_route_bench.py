@@ -18,7 +18,7 @@ def main(out: Path) -> None:
     (out / "r86").mkdir(parents=True, exist_ok=True)
     rr, res = RB.reroute_cases()
     with (out / "summary.jsonl").open("w") as f:
-        for c in RB.cases() + RB.rejoin_cases() + rr:
+        for c in RB.cases() + RB.rejoin_cases() + RB.bypass_cases() + rr:
             r = RB.run(c)
             r86 = r.pop("r86")
             name = re.sub(r"[^\w.-]+", "_", c.name)

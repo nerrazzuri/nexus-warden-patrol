@@ -61,6 +61,15 @@ class BenchFovCoverage:
                     return False, f"({x:.2f}, {y:.2f}) 被障碍挡住:未知"
         return True, ""
 
+    def cell_state(self, pose: tuple[float, float, float], pt: tuple[float, float],
+                   now: float) -> str:
+        """规划用的三态:``free`` / ``occ``(看见了障碍)/
+        ``unknown``(视场外、量程外、被挡、观测旧)。"""
+        ok, why = self.covered_free(pose, [pt], now)
+        if ok:
+            return "free"
+        return "occ" if why.endswith("有障碍") else "unknown"
+
 
 def _seg_hits(ax: float, ay: float, bx: float, by: float, ox: float, oy: float, r: float) -> bool:
     dx, dy = bx - ax, by - ay
