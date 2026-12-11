@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexwar_adapter_d1ultra"
-version = "0.0.0"
-description = "D1 Ultra 的 RobotHAL 骨架(MP-ULTRA-01):没接 SDK,全部能力 UNKNOWN,等厂家资料"
+version = "0.1.0"
+description = "D1 Ultra-W 的 RobotHAL(MP-ULTRA-02):接厂家 SDK zsl-1w,运动默认关;档案只填厂家明写规格"
 requires-python = ">=3.10"
 # 只依赖契约层;**不依赖** nexwar_adapter_d1max(不拷 D1 Max 专属逻辑)。
 dependencies = ["nexwar_contract"]

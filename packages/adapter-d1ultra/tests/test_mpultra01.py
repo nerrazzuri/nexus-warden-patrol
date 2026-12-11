@@ -16,20 +16,28 @@ from nexwar_contract.hal import HalUnsupported, RobotHAL
 PKG = Path(__file__).resolve().parents[1] / "src" / "nexwar_adapter_d1ultra"
 
 
-def test_档案全UNKNOWN_没有一个数():
+def test_档案只填厂家明写的规格_遥控停车余量感知全UNKNOWN():
+    # MP-ULTRA-02 起:厂家指南 V2.0.7 明写的几项是 vendor_spec(带章节证据),其余一律 UNKNOWN
     w = D1ULTRA.to_wire()
-    vals = [v for s in RP.SECTIONS for v in w[s].values()]
-    assert vals and all(v["source"] == "unknown" and v["value"] is None for v in vals)
+    for s in RP.SECTIONS:
+        for k, v in w[s].items():
+            if v["source"] != "unknown":
+                assert v["source"] == "vendor_spec" and "V2.0.7" in v["evidence"], (s, k)
+    for s in ("braking", "margin_policy", "sensing"):
+        assert all(v["source"] == "unknown" for v in w[s].values()), s
+    assert w["motion"]["teleop_max_vx"]["source"] == "unknown"
+    assert w["motion"]["teleop_max_wz"]["source"] == "unknown"
     assert w["calibration"] == []
 
 
-def test_档案登记了_但不给默认遥控_自主项全缺():
+def test_档案登记了_但不给默认遥控_自主项缺停车和感知():
     assert RP.profile_for("d1ultra") is D1ULTRA
     st = RP.status_for("d1ultra")
     assert st.present and not st.teleop_ok
-    assert set(st.autonomy_missing) == {f"{s}.{k}" for s, k in RP.AUTONOMY_REQUIRED}
-    with pytest.raises(Exception, match="body_len"):
-        RP.derived(D1ULTRA)                                # 算不了车身,不拿 D1 Max 补
+    assert set(st.autonomy_missing) == {"braking.stop_confirm_s", "braking.stop_settle_s",
+                                        "sensing.obstacle_h_lo", "sensing.obstacle_h_hi"}
+    with pytest.raises(Exception, match="base_margin"):
+        RP.derived(D1ULTRA)                                # 余量是站点策略,不拿 D1 Max 补
 
 
 def test_没抄D1Max的数():
@@ -41,7 +49,7 @@ def test_没抄D1Max的数():
                 assert v["value"] != d1[s][k]["value"] or d1[s][k]["value"] is None, (s, k)
 
 
-def test_HAL实现全部原语_全部拒_能力报0():
+def test_没给机身_HAL实现全部原语_全部拒_能力报0():
     names = [n for n, _ in inspect.getmembers(RobotHAL, predicate=inspect.isfunction)
              if not n.startswith("_")]
     hal = D1UltraHal()
