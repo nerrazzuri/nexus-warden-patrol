@@ -1,0 +1,353 @@
+{
+ "built_from_research_sha": null,
+ "maps": {
+  "MALL3": {
+   "source": "/home/liang/Projects/D1_Max/d1max-patrol/runs/w70-dn/mall3",
+   "files": {
+    "superlio_map.pcd": {
+     "sha256": "605ad92d5247ba1c7b3571f579f8291b156cd49896ddad15ac15dcdf2d0e2b2c",
+     "bytes": 1712142
+    },
+    "floor.pgm": {
+     "sha256": "c82e18d4ad602dcdaaa3c966851a2fffca3cd7bba53f778781467de0b1bc5c66",
+     "bytes": 682998
+    },
+    "floor.yaml": {
+     "sha256": "f9dba4f7c62df99708e595e38d14d10671f23c32f206d668b276fc240c808df9",
+     "bytes": 131
+    },
+    "frames.json": {
+     "sha256": "94eecefb0de1441bbcfda393d36d073050e1cd64caee2a1918b44092db80fc8e",
+     "bytes": 401
+    },
+    "coverage.json": {
+     "sha256": "873921dded6f815ad9ffb6a2dd7f8c0a610290c4d3d1691d776994dfc02a085b",
+     "bytes": 4060
+    },
+    "build.json": {
+     "sha256": "4a6e3a92af6e67da56e1b4cf2f0e39dfe2607cf116e80284d812a3d2c803ddba",
+     "bytes": 2445
+    }
+   }
+  },
+  "PLAZA2": {
+   "source": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/maps-build/plaza-c40221-v2",
+   "files": {
+    "superlio_map.pcd": {
+     "sha256": "84624df7de9da52b07c073e2ef343695922dff19dcf9c9151ee784d5adf585b4",
+     "bytes": 6657262
+    },
+    "floor.pgm": {
+     "sha256": "7636f6a33aea2af77417190cea05ac2255175f4052a9525cab1b2b22acd49119",
+     "bytes": 1338522
+    },
+    "floor.yaml": {
+     "sha256": "3f894535cbe13baf401264298920da0c3620aaf9751d0499cb37c305ca8da341",
+     "bytes": 130
+    },
+    "frames.json": {
+     "sha256": "4f04265a9455046728956cc3c1f3d13bd118bcf7c4db5ab2d638e6ce9ffa9d7f",
+     "bytes": 403
+    },
+    "coverage.json": {
+     "sha256": "4052898d4f644a61a8133718588e22f23c0dcdf0e873e02519d9e71dab611df7",
+     "bytes": 9484
+    },
+    "build.json": {
+     "sha256": "75cad16d6588357926317b7f298c8ae80a583edc67b6697b6ca6d74cad86441f",
+     "bytes": 2479
+    }
+   }
+  },
+  "M1120": {
+   "source": "/home/liang/Projects/D1_Max/d1max-patrol/runs/field-c40221/1120/mapkf/out",
+   "files": {
+    "superlio_map.pcd": {
+     "sha256": "8993aa888a944331310f42cadb8109e4aec36f81b70d59c17aa3cdb467e6f246",
+     "bytes": 2079038
+    },
+    "floor.pgm": {
+     "sha256": "0cfdccbfc9fb9d51e40ecd75fa7a320c4d70e14279984a986c5651eccfac0811",
+     "bytes": 813711
+    },
+    "floor.yaml": {
+     "sha256": "6c97607e4871aba41d9688f52ffe6a86cb6709664173fe9babec7a939b2b7acc",
+     "bytes": 131
+    },
+    "frames.json": {
+     "sha256": "24b365ee75f64e33a38aec27928c63d32d078da448d096f949d443085411157c",
+     "bytes": 397
+    },
+    "coverage.json": {
+     "sha256": "8d8eba25752cc411f610e3d561ec5ec81b07a249c90039169c506dafbe913c75",
+     "bytes": 4802
+    },
+    "build.json": {
+     "sha256": "3911f20ba59a1766f42c4be514b6f5fc7d0929bb82fa6b9fadd18689ac43b471",
+     "bytes": 2296
+    }
+   }
+  },
+  "SD03": {
+   "source": "/home/liang/nexwar-bags/2026-12-03/field-diag/maps/20261203-1-dn1",
+   "files": {
+    "superlio_map.pcd": {
+     "sha256": "fdc2190fbf819bc7805b87d5d1c7b23505c02ee50a87c50b3391fae53ae5e403",
+     "bytes": 6040606
+    },
+    "floor.pgm": {
+     "sha256": "8263f67be9804a9b437029f268edd151d7e8fd51d1a5c3c803718d555942e600",
+     "bytes": 3307621
+    },
+    "floor.yaml": {
+     "sha256": "e74eba6250179965df0eed29093c3215a38d9c537554120277a78671ad129e13",
+     "bytes": 131
+    },
+    "frames.json": {
+     "sha256": "fcf98de92a5fbbe682e3fbb90a00c881a7de580284e3e8da13dc7828cc35af7f",
+     "bytes": 400
+    },
+    "coverage.json": {
+     "sha256": "27c5d546fa1f50da1b9cebb64ee052ae1bb1f7d01e38c9c4a760b3d65d9a0421",
+     "bytes": 12492
+    },
+    "build.json": {
+     "sha256": "3d8dec05ef59f494cd22e78c5e9285afbb9104e23a7ca05fb59ebfb2c5f50ed9",
+     "bytes": 2359
+    },
+    "map.json": {
+     "sha256": "adc712cbf494c1cdea59acd7688b3b4efb4ecd10d8688d4994a33740aba611ce",
+     "bytes": 1236
+    }
+   }
+  },
+  "SD02": {
+   "source": "/home/liang/nexwar-bags/2026-12-03/field-diag/maps/20261202-1-dn1-dn1-dn1-dn1",
+   "files": {
+    "superlio_map.pcd": {
+     "sha256": "ee7ba71ee7bad0a420cd7d1d64e03ec7c4b326127c6b3f7e190b51e6fbe7f7cf",
+     "bytes": 3537118
+    },
+    "floor.pgm": {
+     "sha256": "ce650cc46b04be7d1529e4a1e17594ca0704423781ff078682c38e5e48eefc05",
+     "bytes": 1644794
+    },
+    "floor.yaml": {
+     "sha256": "f18bbe3d6a1721a51e6378be3bf9e784a63dd7b082c1f30b1e2f3eabb5b7bfce",
+     "bytes": 131
+    },
+    "frames.json": {
+     "sha256": "bec8558df545653ad466777e99fb92d0d43bd70ca2bb8040969dd8b0c296c2ad",
+     "bytes": 398
+    },
+    "coverage.json": {
+     "sha256": "cbfa7de93ce66742a2d2a7bd867c0066cf626b313682520a72298853d5d2c74c",
+     "bytes": 9315
+    },
+    "build.json": {
+     "sha256": "ba884847dc1ecf0e1e6728d46f36fee7ec8778aea5555b7f666876b6dbcdb1e4",
+     "bytes": 2280
+    },
+    "map.json": {
+     "sha256": "2cd2ba80af69b09688f3856b95d5587e69bee9c45a8d869b75be1e3341d3bcdd",
+     "bytes": 1247
+    }
+   }
+  }
+ },
+ "queries": {
+  "ROUTE2__on__MALL3": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/ROUTE2",
+   "orig_q": [
+    0
+   ],
+   "wrong_map": false,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "500aed4a3f9c7c65995b84c5f532b7712383be87642af5691a5aa906158a4652",
+     "bytes": 310
+    },
+    "queries.npz": {
+     "sha256": "37b297ce64d884175731a0e90cee727e28a614fdfd442d86e452aace18287c0c",
+     "bytes": 787176
+    }
+   }
+  },
+  "PATROL1-static__on__MALL3": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/PATROL1-static",
+   "orig_q": [
+    0,
+    1
+   ],
+   "wrong_map": false,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "f7f6c2fa3cdf87ed4df5e316d2b80a39e27d21811c119472ef7889cfcceb9f24",
+     "bytes": 652
+    },
+    "queries.npz": {
+     "sha256": "1b7e37564d971f7a882c43228f59eebfa7094c9e08ccefee99a7371fb26433e1",
+     "bytes": 1495780
+    }
+   }
+  },
+  "PLAZAV4-plaza2__on__PLAZA2": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/PLAZAV4-plaza2",
+   "orig_q": [
+    7
+   ],
+   "wrong_map": false,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "2efc2b7b2336f037ee7929b8dfcacb12ff93726211f1cd8f35ec66920a5addb6",
+     "bytes": 319
+    },
+    "queries.npz": {
+     "sha256": "16900eab9d54675e59280b459d89aa0cfc501bcd97f4a49bf3eb0aede452c2b1",
+     "bytes": 896976
+    }
+   }
+  },
+  "ROUTE2__on__PLAZA2": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/ROUTE2",
+   "orig_q": [
+    8
+   ],
+   "wrong_map": true,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "0dca676677ce30dcea5417a74e118ab0e423185362fc146c9cdadc52cc701400",
+     "bytes": 320
+    },
+    "queries.npz": {
+     "sha256": "8a87c6abc5f4d9519ce60398d7ebb4464f3880ed3b2950715de9051264a0ad1e",
+     "bytes": 835152
+    }
+   }
+  },
+  "PLAZAV4-plaza2__on__MALL3": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/PLAZAV4-plaza2",
+   "orig_q": [
+    7
+   ],
+   "wrong_map": true,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "2efc2b7b2336f037ee7929b8dfcacb12ff93726211f1cd8f35ec66920a5addb6",
+     "bytes": 319
+    },
+    "queries.npz": {
+     "sha256": "16900eab9d54675e59280b459d89aa0cfc501bcd97f4a49bf3eb0aede452c2b1",
+     "bytes": 896976
+    }
+   }
+  },
+  "NARROW-1120__on__M1120": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/NARROW-1120",
+   "orig_q": [
+    16
+   ],
+   "wrong_map": false,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "91d822ce7ac95b1a8e7ca7880aa12df52f59b5e0a0bffe71934bf206bdce29cf",
+     "bytes": 318
+    },
+    "queries.npz": {
+     "sha256": "8c3e4d5b9fe76b3bd38206157c417d7de06314082c28378a8cd1183b6da599a1",
+     "bytes": 986220
+    }
+   }
+  },
+  "PATROL3-1120__on__M1120": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/PATROL3-1120",
+   "orig_q": [
+    17
+   ],
+   "wrong_map": false,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "b198d35c3c4c8b8b7195038722a6910cb74162921fc0a5d5b176a0696b1956ef",
+     "bytes": 323
+    },
+    "queries.npz": {
+     "sha256": "7025a72d061da0cb3caa9ea020ff89d04c54ee0c215cd58c0dbd31f4bd2f5398",
+     "bytes": 810204
+    }
+   }
+  },
+  "SD1203-POC-amb__on__SD03": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/SD1203-POC-amb",
+   "orig_q": [
+    7,
+    13
+   ],
+   "wrong_map": false,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "8aa343f85e66e0e9c40efec3f7fce792677d0c9d4eacadbf7dcd4faf1ecf02f7",
+     "bytes": 730
+    },
+    "queries.npz": {
+     "sha256": "405f2f451c5473261803f79e860bd54a3fd07dd3d00b35cb4366af61317a9b46",
+     "bytes": 1004920
+    }
+   }
+  },
+  "SD1203-POC-static__on__SD03": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/SD1203-POC-static",
+   "orig_q": [
+    1
+   ],
+   "wrong_map": false,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "a95e4f97c7c4a4ccefac052329b07f389431df0a65260b08f1a97a6947932585",
+     "bytes": 332
+    },
+    "queries.npz": {
+     "sha256": "a05515d14d4587e8b343315302b862e132cdfe76fa95a813745f8fbe9ffa7223",
+     "bytes": 599664
+    }
+   }
+  },
+  "SD1203-POC__on__SD03": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/SD1203-POC",
+   "orig_q": [
+    16
+   ],
+   "wrong_map": false,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "a032809aeb22764ecb53c80fa5f7428fbf300d2559949f4fcb57af0620c6c586",
+     "bytes": 321
+    },
+    "queries.npz": {
+     "sha256": "fa129e7cd97ea1d97c9ca37c25c196b02092da975ccc155b73915cebc9a55944",
+     "bytes": 944424
+    }
+   }
+  },
+  "SD1203-POC-vs1202__on__SD02": {
+   "source": "/home/liang/Projects/D1_Max/navigation_research/runs/navigation-benchmark/p0/q/SD1203-POC-vs1202",
+   "orig_q": [
+    0
+   ],
+   "wrong_map": false,
+   "files": {
+    "queries.jsonl": {
+     "sha256": "c1c6ed7ee1749f2b700e96887c0e3d91ec9272e67337813667f3d4ba493cb843",
+     "bytes": 320
+    },
+    "queries.npz": {
+     "sha256": "304cbcfa157b4f3bbfbf93c99815a74f14d04a7c33e0b4c91a457e715d064880",
+     "bytes": 761091
+    }
+   }
+  }
+ },
+ "expected": {
+  "sha256": "3344e4ae01ea3668af05e961948b7dcd9d44f92d15f73b0d6e860a41a48b949b",
+  "units": 26
+ }
+}
