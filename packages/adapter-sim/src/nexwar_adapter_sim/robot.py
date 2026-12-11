@@ -48,6 +48,8 @@ class SimRobot:
 
     #: 代理合成能力时写进 ``adapter`` 字段。
     adapter_id = ADAPTER_ID
+    #: MP-CORE-01:仿真模拟的是 D1 Max 的机身(车身尺寸、不横移),所以明写 d1max
+    robot_model = "d1max"
 
     def __init__(self, *, now_ms: Callable[[], int], max_vx: float = 1.0, max_wz: float = 1.5,
                  deadband_vx: float = 0.05, stop_latency_s: float = 0.2,

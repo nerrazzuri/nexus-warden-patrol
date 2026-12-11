@@ -119,6 +119,8 @@ class D1MaxHal:
     """``host:port`` 是旁路进程(默认只绑回环 127.0.0.1:8090)。"""
 
     adapter_id = ADAPTER_ID
+    #: MP-CORE-01:机型(代理按它取能力档案;取不到不回落别的机型)
+    robot_model = "d1max"
 
     def __init__(self, host: str = DEFAULT_AGENT_HOST, port: int = DEFAULT_AGENT_PORT, *,
                  mps_per_unit: float = 1.0, radps_per_unit: float = 1.5,

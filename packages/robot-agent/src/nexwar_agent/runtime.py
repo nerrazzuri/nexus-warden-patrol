@@ -278,6 +278,13 @@ class AgentRuntime:
         self._rtk_reloc: asyncio.Task | None = None
         self.topics = registration.topics
         self.hal = hal
+        # MP-CORE-01 P1:按适配器声明的机型取能力档案。缺档案只告警、不拦自主(P4 再定);
+        # 声明了机型但运动 / 停车没核实 → 不给默认遥控。没有任何路径回落 D1 Max 数值。
+        from nexwar_contract.robot_profile import status_for
+        self.robot_model: str | None = getattr(hal, "robot_model", None)
+        self.profile_status = status_for(self.robot_model)
+        for w in self.profile_status.warnings:
+            log.warning("能力档案:%s", w)
         from nexwar_agent.bridges.hal_nav import LOC_DEGRADED_MPS
         from nexwar_agent.motion_permit import MotionArbiter, PermitIssuer
         #: Phase 3 最终指令仲裁:装在 ``_guard_velocity`` 那一道闸上;运动许可管理每拍续签(``step``)。
@@ -931,6 +938,10 @@ class AgentRuntime:
         事件派遣的 ``goto``、遥控不拍照、不产生文件,照接。正在换图时不接自动任务(遥控照接)。"""
         if self._restarting:
             return "restarting"
+        if cmd.kind == "teleop" and self.robot_model is not None \
+                and not self.profile_status.teleop_ok:
+            # MP-CORE-01:机型声明了、但运动 / 停车能力没核实(或没档案)→ 不给默认遥控
+            return f"profile: {self.profile_status.teleop_why}"[:200]
         if cmd.kind in _CONTROL_KINDS and self._control_held is False:
             # 11-27:在线但控制权在手持遥控器(或别的程序)那儿:站点也会拦,
             # 这里兜底(站点拿到的状态可能是旧的)
