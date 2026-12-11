@@ -380,11 +380,16 @@ async def test_影子记录导出成v3b格式(tmp_path):
         {"loop": "loc_backend", "t": 1.1, "period_ms": 100.0})) + "\n")
     assert m.main(["--shadow", str(tmp_path / "sh"), "--cycle-on", str(cyc),
                    "--out", str(tmp_path / "o")]) == 0
-    r = json.loads((tmp_path / "o" / "shadow.jsonl").read_text().splitlines()[0])
+    # N2:台账保留每一行;这条没有点数 / 帧数,冻结 v3b 判不了 → 不进 shadow.jsonl,单列
+    r = json.loads((tmp_path / "o" / "ledger.jsonl").read_text().splitlines()[0])
+    assert (tmp_path / "o" / "shadow.jsonl").read_text() == ""
+    assert json.loads((tmp_path / "o" / "v3b_unjudgeable.jsonl").read_text())["v3b_excluded"] \
+        == "completeness_fields_missing"
     for k in ("req_id", "epoch", "seq", "session", "map_digest", "t_req", "t_in", "t_done",
               "outcome", "n_pts", "sectors", "frames", "frames_expected", "best", "writes"):
         assert k in r
-    # 第 4 轮 F:没开写回监控 → writes 是 None(UNKNOWN),不是写死的空数组
-    assert r["outcome"] == "accept_shadow" and r["writes"] is None and r["map_digest"] == "D1"
+    # 第 4 轮 F / N2:没给生产记录 → 写回 UNKNOWN(log_missing),不是写死的空数组
+    assert r["outcome"] == "accept_shadow" and r["writes"] == ["UNKNOWN:log_missing"]
+    assert r["writes_detail"] is None and r["map_digest"] == "D1"
     tim = (tmp_path / "o" / "timing_on.jsonl").read_text()
     assert tim.count('"loc"') == 1 and '"ctl"' not in tim

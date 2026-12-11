@@ -1,0 +1,59 @@
+{
+ "test_doubles": [
+  "verify=always-pass (conftest 测试用一律核过)",
+  "motion bounds=test-calibrated",
+  "safety margin=test",
+  "REQUIRE_SRC_PROOF=False",
+  "fault latch missing=clean",
+  "disk=half",
+  "candidate confirm_s=0"
+ ],
+ "odom_mode": "d1max_read",
+ "rec_sleep_s": 0.0,
+ "stats": {
+  "offered": 10,
+  "dropped_full": 0,
+  "dropped_map": 0,
+  "timeout": 0,
+  "error": 0,
+  "written": 12,
+  "superseded": 0,
+  "revoked": 0,
+  "skipped_busy": 0,
+  "revoked_gen": 0,
+  "dropped_gen": 0,
+  "escalated": 0,
+  "busy_cancel": 0,
+  "attempt_expired": 0,
+  "identity_changed_at_accept": 0,
+  "identity_unverifiable": 0,
+  "consistency": 2,
+  "historical_kept": 0,
+  "dropped_terminal": 0
+ },
+ "shadow_rows": {
+  "n": 12,
+  "by_stage_purpose_class": {
+   "commit_wait/recovery_global/current_run/-": 6,
+   "reloc/recovery_global/current_run/-": 2,
+   "verify/disambiguation/current_run/-": 2,
+   "verify/consistency/current_run/-": 2
+  },
+  "consistency_agree": {
+   "n/a": 2
+  },
+  "has_session_at_done": true
+ },
+ "identity_events": [
+  "session_revoked:重新设位置,当前定位会话作废:等新位置核过",
+  "session_commit:None->1",
+  "session_revoked:重新设位置,当前定位会话作废:等新位置核过",
+  "session_commit:None->2",
+  "session_revoked:定位器说丢了过(短暂失锁(RES r4-check)),定位会话作废:要重新核",
+  "session_commit:None->3",
+  "session_revoked:定位器断开过(重启或掉线),定位会话作废:要重新核"
+ ],
+ "phase1_verify_stage_queries_seen": 4,
+ "phase3_local_queries_seen": 0,
+ "phase3_session_restored": true
+}

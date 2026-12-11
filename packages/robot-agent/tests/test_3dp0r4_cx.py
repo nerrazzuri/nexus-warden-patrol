@@ -412,7 +412,8 @@ async def test_C4_首次提交也推进代次_提交前发出的只进历史诊�
     await asyncio.sleep(0.8)
     await sh.close()
     r = row(tmp_path, "q1")
-    assert r["discard"] == "revoked_gen" and r["evidence_class"] == "historical_diagnostic"
+    # N1:输入已冻结的在算查询,提交后算完 → historical_commit(历史诊断)
+    assert r["discard"] == "historical_commit" and r["evidence_class"] == "historical_diagnostic"
     assert r["session_at_done"] == 7 and r["query"]["loc_session"] is None
 
 
@@ -529,14 +530,18 @@ def test_F_导出_有监控才给writes_代理循环不冒充执行端(tmp_path)
     spec.loader.exec_module(m)
     row_ = {"query": {"qid": "q1"}, "shadow": {"decision": "accept", "pose": [1, 2, 3]},
             "cost": {"t_in": 1.0, "t_done": 2.0}, "discard": "", "evidence_class": "current_run"}
-    assert m.shadow_row(row_)["writes"] is None                     # 没监控:UNKNOWN
-    prod = [{"kind": "monitor", "t": 0.0}, {"kind": "write", "t": 1.5, "target": "anchor.x",
-                                            "from_shadow": True},
-            {"kind": "write", "t": 1.6, "target": "arbiter.switch", "from_shadow": False}]
-    assert m.shadow_row(row_, prod)["writes"] == [{"t": 1.5, "target": "anchor.x"}]
-    assert m.shadow_row(row_, prod[:1])["writes"] == []             # 测过:真的没有
+    r0 = m.shadow_row(row_)                                         # 没日志:UNKNOWN
+    assert r0["writes_detail"] is None and r0["writes"] == ["UNKNOWN:log_missing"]
+    prod = [{"kind": "monitor", "t": 0.0, "monitored": ["anchor.x"]},
+            {"kind": "write", "t": 1.5, "target": "anchor.x", "from_shadow": True},
+            {"kind": "write", "t": 1.6, "target": "arbiter.switch", "from_shadow": False},
+            {"kind": "sample", "t": 3.0}]
+    assert m.shadow_row(row_, prod)["writes_detail"] == [{"t": 1.5, "target": "anchor.x"}]
+    assert m.shadow_row(row_, prod)["writes"] == ["anchor.x"]
+    assert m.shadow_row(row_, prod[:1] + prod[3:])["writes"] == []   # 测过:真的没有
     h = dict(row_, discard="revoked_gen", evidence_class="historical_diagnostic")
-    assert m.outcome(h) == "historical" and m.outcome(dict(row_, discard="x")) == "void"
+    assert m.outcome8(h) == "historical_diagnostic"
+    assert m.outcome8(dict(row_, discard="x")) == "void"
     cyc = tmp_path / "c.jsonl"
     cyc.write_text(json.dumps({"loop": "agent_ctl", "t": 1.0, "period_ms": 50.0}) + "\n")
     assert m.main(["--shadow", str(tmp_path), "--cycle-on", str(cyc),

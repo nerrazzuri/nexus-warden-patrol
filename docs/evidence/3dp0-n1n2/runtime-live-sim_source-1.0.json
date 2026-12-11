@@ -1,0 +1,61 @@
+{
+ "test_doubles": [
+  "verify=always-pass (conftest 测试用一律核过)",
+  "motion bounds=test-calibrated",
+  "safety margin=test",
+  "REQUIRE_SRC_PROOF=False",
+  "fault latch missing=clean",
+  "disk=half",
+  "candidate confirm_s=0"
+ ],
+ "odom_mode": "sim_source",
+ "rec_sleep_s": 1.0,
+ "stats": {
+  "offered": 10,
+  "dropped_full": 0,
+  "dropped_map": 0,
+  "timeout": 0,
+  "error": 0,
+  "written": 9,
+  "superseded": 0,
+  "revoked": 1,
+  "skipped_busy": 0,
+  "revoked_gen": 0,
+  "dropped_gen": 8,
+  "escalated": 0,
+  "busy_cancel": 0,
+  "attempt_expired": 0,
+  "identity_changed_at_accept": 0,
+  "identity_unverifiable": 0,
+  "consistency": 0,
+  "historical_kept": 9,
+  "dropped_terminal": 8
+ },
+ "shadow_rows": {
+  "n": 10,
+  "by_stage_purpose_class": {
+   "commit_wait/recovery_global/void/dropped_gen:session_revoked:重新设位置,当前定位会话作废:等新位置核过": 2,
+   "reloc/recovery_global/void/dropped_gen:session_revoked:重新设位置,当前定位会话作废:等新位置核过": 1,
+   "verify/disambiguation/void/dropped_gen:session_revoked:重新设位置,当前定位会话作废:等新位置核过": 1,
+   "reloc/recovery_global/void/dropped_gen:session_revoked:定位器说丢了过(短暂失锁(RES r4-check)),定位会话": 1,
+   "commit_wait/recovery_global/void/dropped_gen:session_revoked:定位器说丢了过(短暂失锁(RES r4-check)),定位会话": 2,
+   "verify/disambiguation/void/dropped_gen:session_revoked:定位器说丢了过(短暂失锁(RES r4-check)),定位会话": 1,
+   "commit_wait/recovery_global/historical_diagnostic/revoked_gen:session_revoked:重新设位置,当前定位会话作废:等新位置核过": 1,
+   "commit_wait/recovery_local/void/closed": 1
+  },
+  "consistency_agree": {},
+  "has_session_at_done": true
+ },
+ "identity_events": [
+  "session_revoked:重新设位置,当前定位会话作废:等新位置核过",
+  "session_commit:None->1",
+  "session_revoked:重新设位置,当前定位会话作废:等新位置核过",
+  "session_commit:None->2",
+  "session_revoked:定位器说丢了过(短暂失锁(RES r4-check)),定位会话作废:要重新核",
+  "session_commit:None->3",
+  "session_revoked:定位器断开过(重启或掉线),定位会话作废:要重新核"
+ ],
+ "phase1_verify_stage_queries_seen": 0,
+ "phase3_local_queries_seen": 1,
+ "phase3_session_restored": true
+}

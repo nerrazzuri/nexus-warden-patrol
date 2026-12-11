@@ -852,10 +852,15 @@ class Shadow3D:
         # 身份事件流放子目录 events/(影子目录里的 *.jsonl 仍只有影子记录,原有读法不受影响)
         self._events = _Log(Path(log_dir) / "events", stem="identity_events")
         self._att_dl: dict[str, int] = {}               # 第 4 轮 C1:尝试号 → 绝对截止
+        #: N1:会话提交时输入已冻结、留下来算完归档成历史诊断的查询号(不进当前定位 / 许可)
+        self._hist: set[str] = set()
+        #: N1:终止记录(被清掉的队列条目等)的写盘任务;close 时等它们写完
+        self._pending: set[asyncio.Task] = set()
         self._last_raw: ShadowResult | None = None
         self.stats.update(revoked_gen=0, dropped_gen=0, escalated=0, busy_cancel=0,
                           attempt_expired=0, identity_changed_at_accept=0,
-                          identity_unverifiable=0, consistency=0)
+                          identity_unverifiable=0, consistency=0, historical_kept=0,
+                          dropped_terminal=0)
 
     def on_identity_change(self, reason: str, *, kill: bool = True) -> int:
         """换图 / 撤图 / 会话作废或换会话 / 后端代次变:代次 +1,撤销在算的,清空队列。不抛。
@@ -869,10 +874,26 @@ class Shadow3D:
                                 "mono_ns": time.monotonic_ns(), "wall_ms": int(time.time() * 1000),
                                 "inflight": self._inflight.qid if self._inflight else None,
                                 "queued": len(self._q)})
-            self.stats["dropped_gen"] += len(self._q)
-            self._q.clear()
-            if self._inflight is not None and not self._revoked and kill:
-                self._revoke(f"revoked_gen:{reason}"[:60])
+            # N1:队列里的每一条都要有终止记录。会话提交(kill=False)且输入已冻结的留下来,
+            # 在原截止内算完、归档成历史诊断;其余逐条写 void(``dropped_gen:<原因>``),不静默丢。
+            keep: deque[ShadowQuery] = deque()
+            for q in self._q:
+                if not kill and _input_frozen(q):
+                    self._hist.add(q.qid)
+                    self.stats["historical_kept"] += 1
+                    keep.append(q)
+                else:
+                    self._hist.discard(q.qid)
+                    self.stats["dropped_gen"] += 1
+                    self._terminal(q, f"dropped_gen:{reason}"[:60])
+            self._q = keep
+            if self._inflight is not None and not self._revoked:
+                if kill:
+                    self._revoke(f"revoked_gen:{reason}"[:60])
+                elif _input_frozen(self._inflight):
+                    self._hist.add(self._inflight.qid)
+            while len(self._hist) > 256:
+                self._hist.pop()
         except Exception:
             log.exception("影子身份变更出错(不影响生产)")
         return self.identity_gen
@@ -883,6 +904,18 @@ class Shadow3D:
         kill = getattr(self.provider, "kill", None)
         if kill is not None:
             kill()
+
+    def _terminal(self, q: ShadowQuery, discard: str) -> None:
+        """N1:没算就结束的查询写一行终止记录(同步上下文里调;写盘在后台,close 时等完)。"""
+        self.stats["dropped_terminal"] += 1
+        try:
+            t = asyncio.get_running_loop().create_task(
+                self._write(q, None, "", {"wall_s": 0.0, "cpu_s": 0.0}, discard))
+        except RuntimeError:                           # 没有事件循环(不该发生):同步落盘
+            self._write_sync(q, None, "", {"wall_s": 0.0, "cpu_s": 0.0}, discard)
+            return
+        self._pending.add(t)
+        t.add_done_callback(self._pending.discard)
 
     @staticmethod
     def _key(q: ShadowQuery) -> tuple[Any, ...]:
@@ -902,9 +935,7 @@ class Shadow3D:
             if q.gen != self.identity_gen:
                 # 快照之后身份已经变了(换图 / 会话作废 …):这条永久作废,不排队
                 self.stats["revoked_gen"] += 1
-                asyncio.get_running_loop().create_task(
-                    self._write(q, None, "", {"wall_s": 0.0, "cpu_s": 0.0},
-                                "revoked_before_offer"))
+                self._terminal(q, "revoked_before_offer")
                 return
             self._latest = (*self._key(q), q.loc_session)
             cur = self._inflight
@@ -916,11 +947,16 @@ class Shadow3D:
             if q.map_ref != self._map_ref:
                 # 换图:旧图的待算项作废(不拿新图去算旧查询)
                 self.stats["dropped_map"] += len(self._q)
+                for old in self._q:
+                    self._hist.discard(old.qid)
+                    self._terminal(old, "dropped_map")
                 self._q.clear()
                 self._map_ref = q.map_ref
             if len(self._q) >= self._qmax:
-                self._q.popleft()
+                old = self._q.popleft()
+                self._hist.discard(old.qid)
                 self.stats["dropped_full"] += 1
+                self._terminal(old, "dropped_full")
             self._q.append(q)
             if self._task is None or self._task.done():
                 self._task = asyncio.get_running_loop().create_task(self._run())
@@ -973,7 +1009,7 @@ class Shadow3D:
                 self.stats["skipped_busy"] += 1
                 await self._write(q, None, "", {"wall_s": 0.0, "cpu_s": 0.0}, "task_active")
                 continue
-            if q.gen != self.identity_gen:
+            if q.gen != self.identity_gen and q.qid not in self._hist:
                 self.stats["revoked_gen"] += 1
                 await self._write(q, None, "", {"wall_s": 0.0, "cpu_s": 0.0}, "revoked_gen")
                 continue
@@ -981,6 +1017,14 @@ class Shadow3D:
             watch = asyncio.get_running_loop().create_task(self._watch(q))
             try:
                 await self._one(q)
+            except asyncio.CancelledError:
+                # N1:关闭时还在算的那条也要有终止记录(同步落盘,取消期间不再 await)
+                cur = self._inflight or q
+                try:
+                    self._write_sync(cur, None, "", {"wall_s": 0.0, "cpu_s": 0.0}, "closed")
+                except Exception:
+                    log.exception("影子终止记录写不了(不影响生产)")
+                raise
             finally:
                 watch.cancel()
                 self._inflight, self._revoked = None, ""
@@ -1029,14 +1073,19 @@ class Shadow3D:
                       offer_mono_ns=time.monotonic_ns())
             await self._one_q(q2)
             live = not self._revoked and q.gen == self.identity_gen
-        if q.consistency_deg is not None and q.level == "global" and live:
+        hist = q.qid in self._hist and not self._revoked
+        if q.consistency_deg is not None and q.level == "global" and (live or hist):
             # 第 4 轮 B2:全局消歧之后,对生产候选做一致性检查(只描述,不给接受;同一个尝试截止)
             self.stats["consistency"] += 1
             q3 = _rep(q, qid=f"{q.qid}/consistency", level="consistency", window=None,
                       window_trust_json="", check_pose_deg=q.consistency_deg,
                       purpose="consistency", consistency_deg=None,
                       offer_mono_ns=time.monotonic_ns())
+            if hist:
+                self._hist.add(q3.qid)
             await self._one_q(q3)
+        self._hist.discard(q.qid)
+        self._hist.discard(f"{q.qid}/consistency")
 
     def _tree(self) -> dict[str, Any]:
         pid = getattr(self.provider, "pid", None)
@@ -1092,6 +1141,9 @@ class Shadow3D:
                 ident_now = "UNKNOWN"
         if self._revoked:
             discard = self._revoked                    # 撤销的:不管回了什么都不进对照
+        elif q.qid in self._hist and q.gen != self.identity_gen:
+            # N1:会话提交前冻结了输入的查询,提交后照原截止算完 —— 只归档,不当当前证据
+            discard = "historical_commit"
         elif q.gen != self.identity_gen:
             discard = "revoked_gen"                    # 算的时候身份变过(哪怕又变回来)
             self.stats["revoked_gen"] += 1
@@ -1121,6 +1173,17 @@ class Shadow3D:
                 self._manifests[q.map_dir] = await asyncio.to_thread(map_manifest, q.map_dir)
             except Exception:  # noqa: BLE001
                 self._manifests[q.map_dir] = {"dir": q.map_dir, "error": "算不了"}
+        await asyncio.to_thread(self.log.write, self._row(q, res, err, cost, discard))
+        self.stats["written"] += 1
+
+    def _write_sync(self, q: ShadowQuery, res: ShadowResult | None, err: str,
+                    cost: dict[str, float], discard: str) -> None:
+        self._manifests.setdefault(q.map_dir, {"dir": q.map_dir, "error": "没算(同步终止记录)"})
+        self.log.write(self._row(q, res, err, cost, discard))
+        self.stats["written"] += 1
+
+    def _row(self, q: ShadowQuery, res: ShadowResult | None, err: str,
+             cost: dict[str, float], discard: str) -> dict[str, Any]:
         sess_done = None
         if self.session_probe is not None:
             try:
@@ -1133,13 +1196,18 @@ class Shadow3D:
                "agree": "n/a" if discard else _agree(q, res),
                # 第 4 轮 C5:当前运行有效 / 同一尝试的历史诊断(身份变过、迟到)/ 作废
                "evidence_class": _evidence_class(discard),
-               "gen_at_done": self.identity_gen, "session_at_done": sess_done}
-        await asyncio.to_thread(self.log.write, row)
-        self.stats["written"] += 1
+               "gen_at_done": self.identity_gen, "session_at_done": sess_done,
+               # N1:历史诊断不进当前定位、不进运动许可(影子本来就没有回写接口;这里写明)
+               "current_use": "none" if discard else "shadow_only"}
+        return row
 
     async def close(self) -> None:
         self._closed = True
+        for q in self._q:                              # N1:关的时候还在排队的也写终止记录
+            self._terminal(q, "closed")
         self._q.clear()
+        if self._pending:
+            await asyncio.gather(*list(self._pending), return_exceptions=True)
         c = getattr(self.provider, "close", None)
         if c is not None:
             try:
@@ -1155,7 +1223,14 @@ class Shadow3D:
 
 
 _HISTORICAL = ("revoked_gen", "revoked_map", "revoked_session", "revoked_before_offer",
-               "superseded", "identity_changed_at_accept", "late_attempt", "late")
+               "superseded", "identity_changed_at_accept", "late_attempt", "late",
+               "historical_commit")
+
+
+def _input_frozen(q: ShadowQuery) -> bool:
+    """N1:这条查询的输入在快照时已经定死 —— 有对齐好的采集时刻(worker 只取这个时刻**及以前**的
+    帧和里程,取不到就作废,不会拿之后的数据补)和 D81 地图身份。没对齐 / 没身份的 → 不算冻结。"""
+    return q.capture_sensor_ns is not None and q.map_identity is not None
 
 
 def _evidence_class(discard: str) -> str:

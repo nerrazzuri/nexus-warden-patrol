@@ -16,7 +16,20 @@
   (``exec``);代理自己的循环(``agent_loc`` / ``agent_ctl``)不冒充,没有就不写并在摘要里记
   ``BLOCKED``。
 
-没有真机日志时这个工具只在合成记录上测过。
+N2(RES 9d28e82b):
+
+- 台账(``ledger.jsonl``)保留**每一条**查询,八类结论分开:``accept`` / ``reject`` / ``ambiguous`` /
+  ``no_result`` / ``timeout`` / ``void`` / ``consistency`` / ``historical_diagnostic``;分母 = 台账行数。
+- 交给冻结 v3b 的 ``shadow.jsonl`` **只放适用行**:当前运行(``current_run``)的消歧 / 恢复查询,结论
+  是 accept / reject / ambiguous / no_result / timeout 之一。v3b 协议只有四个值,映射见
+  :data:`V3B_MAP`(``no_result`` → ``error`` 即 v3b 的 OK_NO_RESULT,**不再**记成 ``reject``)。
+- 一致性检查、历史诊断、作废各写一个文件,不进 v3b。适用但缺 epoch / 整数 seq(身份层)或缺
+  点数 / 扇区 / 帧数(完整性层)的行,冻结裁判判不了,写 ``v3b_unjudgeable.jsonl`` 并带原因,不编不补。
+- 写回监控三态(``writes_status``):``measured`` / ``coverage_gap``(有生产记录但监控没覆盖这条查询的
+  区间)/ ``log_missing``(没给生产记录);后两种 ``writes_detail`` 为 ``null``(UNKNOWN),
+  v3b 的 ``writes`` 放 ``UNKNOWN:<原因>`` 占位,冻结裁判据此判不干扰不成立,不冒充「没写」。
+
+没有真机日志时这个工具只在合成记录上测过。冻结裁判一行没改。
 """
 from __future__ import annotations
 
@@ -29,32 +42,115 @@ from typing import Any
 LOOP_MAP = {"loc_backend": "loc", "exec": "ctl"}
 
 
-def outcome(row: dict[str, Any]) -> str:
+OUTCOMES = ("accept", "reject", "ambiguous", "no_result", "timeout", "void", "consistency",
+            "historical_diagnostic")
+#: 本工具的结论 → 冻结 v3b 的 ``outcome``(只对适用行)。ambiguous 是影子明确不接受(有对手),
+#: 按 v3b 的 reject;no_result(证据不足 / 出错)按 v3b 的 error → OK_NO_RESULT。
+V3B_MAP = {"accept": "accept_shadow", "reject": "reject", "ambiguous": "reject",
+           "no_result": "error", "timeout": "timeout"}
+#: 当前定位的接受 / 拒绝判读只看这些用途(旧记录没有 purpose 也算)
+V3B_PURPOSES = ("", "disambiguation", "recovery_local", "recovery_global")
+_CHECK_LEVELS = ("known", "tracking", "consistency")
+_TIMEOUTS = ("timeout", "late", "late_attempt", "attempt_expired")
+
+
+def outcome8(row: dict[str, Any]) -> str:
+    """八类结论(顺序有意义:历史诊断、超时、作废优先于结果本身)。"""
     sh = row.get("shadow") or {}
+    q = row.get("query") or {}
     disc = row.get("discard") or ""
     cls = row.get("evidence_class") or ("current_run" if not disc else "void")
-    if disc in ("timeout", "late", "late_attempt", "attempt_expired") or \
-            sh.get("void") in ("timeout", "late"):
-        return "timeout"
     if cls == "historical_diagnostic":
-        return "historical"
-    if disc:
+        return "historical_diagnostic"
+    if disc in _TIMEOUTS or sh.get("void") in ("timeout", "late"):
+        return "timeout"
+    if disc or cls == "void":
         return "void"
+    if q.get("purpose") in ("consistency", "tracking_check") or q.get("level") in _CHECK_LEVELS:
+        return "consistency"
     if row.get("shadow_error") or not sh:
-        return "error"
-    if sh.get("decision") == "accept" and sh.get("pose") is not None:
-        return "accept_shadow"
-    return "reject"
+        return "no_result"
+    d = sh.get("decision")
+    if d == "accept":
+        return "accept" if sh.get("pose") is not None else "no_result"
+    if d in ("reject", "ambiguous"):
+        return d
+    return "no_result"
+
+
+def outcome(row: dict[str, Any]) -> str:
+    """兼容旧名:v3b 的 outcome(不适用的行回本工具自己的类名)。"""
+    o = outcome8(row)
+    return V3B_MAP.get(o, o)
+
+
+def v3b_applicable(row: dict[str, Any]) -> bool:
+    q = row.get("query") or {}
+    return outcome8(row) in V3B_MAP and (q.get("purpose") or "") in V3B_PURPOSES
+
+
+def v3b_unjudgeable(row: dict[str, Any]) -> str:
+    """适用行里 v3b 身份层判不了的原因(空 = 能判)。冻结协议要 epoch + 整数 seq;没有就**不编**,
+    单独列出(计入台账分母)。"""
+    q = row.get("query") or {}
+    if not isinstance(q.get("src_seq"), int) or isinstance(q.get("src_seq"), bool):
+        return "seq_missing"
+    if not q.get("src_epoch"):
+        return "epoch_missing"
+    return ""
+
+
+def _int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def v3b_row_unjudgeable(o: dict[str, Any]) -> str:
+    """导出后的行:v3b 完整性层要整数 n_pts / sectors / frames / frames_expected。没有(没算出
+    证据、超时)→ 判不了,不填 0 冒充。"""
+    if not all(_int(o.get(k)) for k in ("n_pts", "sectors", "frames", "frames_expected")):
+        return "completeness_fields_missing"
+    return ""
+
+
+def _coverage(prod: list[dict[str, Any]] | None) -> tuple[float, float] | None:
+    """监控覆盖的区间:第一条有被监控入口的 ``monitor`` 行 ~ 最后一行(截断了就到截断行)。"""
+    if prod is None:
+        return None
+    mons = [r["t"] for r in prod if r.get("kind") == "monitor" and r.get("monitored")
+            and isinstance(r.get("t"), (int, float))]
+    if not mons:
+        return None
+    ts = [r["t"] for r in prod if isinstance(r.get("t"), (int, float))]
+    trunc = [r.get("t") for r in prod if r.get("kind") == "truncated"]
+    end = min([t for t in trunc if isinstance(t, (int, float))] or [max(ts)])
+    return min(mons), end
+
+
+def writes_status(prod: list[dict[str, Any]] | None, t0: Any, t1: Any) -> str:
+    """``measured`` / ``coverage_gap`` / ``log_missing``(后两种 = UNKNOWN)。"""
+    if prod is None:
+        return "log_missing"
+    cov = _coverage(prod)
+    if cov is None or t0 is None or t1 is None or not (cov[0] <= t0 and t1 <= cov[1]):
+        return "coverage_gap"
+    return "measured"
 
 
 def _writes(prod: list[dict[str, Any]] | None, t0: Any, t1: Any) -> list[dict[str, Any]] | None:
-    """监控到的、来自影子的生产写(在 [t0, t1] 里)。没开监控 → None(UNKNOWN)。"""
-    if prod is None or not any(r.get("kind") == "monitor" for r in prod):
+    """监控到的、来自影子的生产写(在 [t0, t1] 里)。没覆盖 / 没日志 → None(UNKNOWN)。"""
+    if writes_status(prod, t0, t1) != "measured":
         return None
-    if t0 is None or t1 is None:
-        return None
-    return [{"t": r["t"], "target": r.get("target")} for r in prod
+    return [{"t": r["t"], "target": r.get("target")} for r in prod or ()
             if r.get("kind") == "write" and r.get("from_shadow") and t0 <= r.get("t", -1) <= t1]
+
+
+def _v3b_writes(prod: list[dict[str, Any]] | None, t0: Any, t1: Any) -> list[str]:
+    """v3b 协议的 ``writes``(话题 / 入口名的列表)。监控不到时**不写空列表**:放一个
+    ``UNKNOWN:<原因>`` 占位,冻结裁判把它当不允许的写 → 不干扰结论判不成立(fail closed)。"""
+    st = writes_status(prod, t0, t1)
+    if st != "measured":
+        return [f"UNKNOWN:{st}"]
+    return sorted({str(w["target"]) for w in _writes(prod, t0, t1) or ()})
 
 
 def shadow_row(row: dict[str, Any], prod: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -73,8 +169,10 @@ def shadow_row(row: dict[str, Any], prod: list[dict[str, Any]] | None = None) ->
             "sectors": cov.get("sectors8"), "frames": integ.get("n_frames"),
             "frames_expected": integ.get("expected_frames"),
             "best": None if pose is None else {"x": pose[0], "y": pose[1], "yaw": pose[2]},
-            "writes": _writes(prod, cost.get("t_in"), cost.get("t_done")),
-            "writes_measured": _writes(prod, 0, 0) is not None,
+            "writes": _v3b_writes(prod, cost.get("t_in"), cost.get("t_done")),
+            "writes_detail": _writes(prod, cost.get("t_in"), cost.get("t_done")),
+            "writes_status": writes_status(prod, cost.get("t_in"), cost.get("t_done")),
+            "outcome8": outcome8(row), "level": q.get("level"),
             "gen": q.get("gen"), "discard": row.get("discard") or "",
             "evidence_class": row.get("evidence_class"), "purpose": q.get("purpose"),
             "session_at_done": row.get("session_at_done"), "gen_at_done": row.get("gen_at_done")}
@@ -98,15 +196,45 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     prod = _jsonl(a.prod)
     summary: dict[str, Any] = {"out": str(a.out)}
-    n = 0
-    with open(a.out / "shadow.jsonl", "w", encoding="utf-8") as fo:
-        for f in sorted(a.shadow.glob("shadow3d.*.jsonl"), reverse=True):
-            for line in f.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    fo.write(json.dumps(shadow_row(json.loads(line), prod),
-                                        ensure_ascii=False) + "\n")
-                    n += 1
-    summary["shadow_rows"] = n
+    rows = []
+    for f in sorted(a.shadow.glob("shadow3d.*.jsonl"), reverse=True):
+        rows += [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()]
+    side = {"consistency": "consistency.jsonl", "historical_diagnostic": "historical.jsonl",
+            "void": "void.jsonl", "unjudgeable": "v3b_unjudgeable.jsonl"}
+    fhs = {k: open(a.out / v, "w", encoding="utf-8") for k, v in side.items()}
+    counts = dict.fromkeys(OUTCOMES, 0)
+    ws = {"measured": 0, "coverage_gap": 0, "log_missing": 0}
+    n_v3b = 0
+    unj: dict[str, int] = {}
+    try:
+        with open(a.out / "ledger.jsonl", "w", encoding="utf-8") as fl, \
+                open(a.out / "shadow.jsonl", "w", encoding="utf-8") as fv:
+            for r in rows:
+                o = shadow_row(r, prod)
+                line = json.dumps(o, ensure_ascii=False) + "\n"
+                fl.write(line)
+                counts[o["outcome8"]] += 1
+                ws[o["writes_status"]] += 1
+                if v3b_applicable(r):
+                    why = v3b_unjudgeable(r) or v3b_row_unjudgeable(o)
+                    if why:
+                        unj[why] = unj.get(why, 0) + 1
+                        fhs["unjudgeable"].write(json.dumps(dict(o, v3b_excluded=why),
+                                                            ensure_ascii=False) + "\n")
+                        continue
+                    fv.write(line)
+                    n_v3b += 1
+                elif o["outcome8"] in fhs:
+                    fhs[o["outcome8"]].write(line)
+    finally:
+        for fh in fhs.values():
+            fh.close()
+    summary["shadow_rows"] = len(rows)
+    summary["ledger"] = {"denominator": len(rows), "by_outcome": counts,
+                         "v3b_rows": n_v3b, "not_v3b": len(rows) - n_v3b,
+                         "v3b_applicable_but_unjudgeable": unj,
+                         "writes_status": ws, "v3b_map": V3B_MAP,
+                         "v3b_purposes": list(V3B_PURPOSES)}
     ev = sorted((a.shadow / "events").glob("identity_events.*.jsonl"), reverse=True)
     with open(a.out / "identity_events.jsonl", "w", encoding="utf-8") as fo:
         for f in ev:
