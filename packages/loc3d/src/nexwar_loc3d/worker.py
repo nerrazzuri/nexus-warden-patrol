@@ -1,4 +1,4 @@
-"""三维核验 worker 进程:stdin 一行请求 → stdout 一行结果(``loc3d/2``)。诊断只写 stderr。
+"""三维核验 worker 进程:stdin 一行请求 → stdout 一行结果(``loc3d/3``)。诊断只写 stderr。
 
 一次只算一个(按行顺序)。取消 / 硬超时由调用方(代理 ``Loc3DProvider``)杀进程组;资源上限
 (nice、地址空间、线程数)也由调用方在启动时设。worker 自己:
@@ -47,6 +47,9 @@ def serve(lines: Any, engine: Any, sources: dict[str, Any]) -> int:
         except ProtocolError as e:
             _emit(void_reply(rid, e.void, e.reason))
             continue
+        if req.op == "warm":
+            _emit(engine.handle(req, None))
+            continue
         if req.capture_source == "bag":
             assert req.bag is not None
             src = bags.get(req.bag)
@@ -57,7 +60,8 @@ def serve(lines: Any, engine: Any, sources: dict[str, Any]) -> int:
         else:
             src = sources.get("live")
             if src is None:
-                _emit(void_reply(req.req_id, "no_source", "这个 worker 没开在线来源(--live)"))
+                _emit(void_reply(req.req_id, "no_source", "这个 worker 没开在线来源(--live)",
+                                 req))
                 continue
         _emit(engine.handle(req, src))
     engine.close()
@@ -66,7 +70,10 @@ def serve(lines: Any, engine: Any, sources: dict[str, Any]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="三维核验 worker(Shadow / 离线;不签发许可)")
-    ap.add_argument("--bbs-cli", default=os.environ.get("NEXWAR_LOC3D_BBS_CLI"))
+    ap.add_argument("--bbs-cli", default=os.environ.get("NEXWAR_LOC3D_BBS_CLI"),
+                    help="冻结的 bbs_cli(只给复现模式)")
+    ap.add_argument("--bbs-cli2", default=os.environ.get("NEXWAR_LOC3D_BBS_CLI2"),
+                    help="工程模式的 bbs_cli2(每个查询自带范围 / 超时)")
     ap.add_argument("--cache", default=os.environ.get("NEXWAR_LOC3D_CACHE",
                                                       "/var/tmp/nexwar-loc3d"))
     ap.add_argument("--threads", type=int, default=4)
@@ -76,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     from nexwar_loc3d.engine import U3Engine, code_identity
     eng = U3Engine(bbs_cli=a.bbs_cli, cache=Path(a.cache), threads=a.threads,
-                   code=code_identity())
+                   code=code_identity(), bbs_cli2=a.bbs_cli2)
     sources: dict[str, Any] = {}
     if a.live:
         from nexwar_loc3d.ros_feed import start_feed

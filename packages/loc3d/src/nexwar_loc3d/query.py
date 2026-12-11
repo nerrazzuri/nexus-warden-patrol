@@ -29,6 +29,10 @@ class Frame:
     pts: np.ndarray
     recv_ns: int | None = None
     seq: int | None = None
+    #: 点云内容摘要(来源算;同内容新时间戳 = 疑似驱动冻结 / 旧扫描重打时间戳)
+    content: str | None = None
+    #: 原生采集身份(驱动给;没有 = None):``sensor_seq``、``hw_stamp_ns``、``driver_boot``
+    native: dict[str, Any] | None = None
 
 
 @dataclass

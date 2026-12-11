@@ -32,18 +32,46 @@ def mount_of(map_dir: str | Path) -> Any:
     return Mount.from_frames(Frames.load(Path(map_dir) / "frames.json"))
 
 
+def content_digest(pts: np.ndarray) -> str:
+    """点云内容摘要(只用来发现「同内容、新时间戳」;**不是**冻结的证明)。"""
+    import hashlib
+    a = np.ascontiguousarray(np.asarray(pts, dtype=np.float32))
+    return hashlib.blake2b(a.tobytes(), digest_size=16).hexdigest()
+
+
+def native_facts(frames: list[Frame]) -> dict[str, Any]:
+    """原生采集身份(驱动给的传感器序号 / 硬件时间 / 驱动启动号)的事实;
+    没有就记 ``available: False``。"""
+    nat = [f.native for f in frames]
+    if not frames or any(n is None for n in nat):
+        return {"available": False, "n_with": sum(n is not None for n in nat)}
+    seqs = [n.get("sensor_seq") for n in nat]
+    hws = [n.get("hw_stamp_ns") for n in nat]
+    boots = {n.get("driver_boot") for n in nat}
+    restamp = sum(1 for a, b, fa, fb in zip(hws, hws[1:], frames, frames[1:], strict=False)
+                  if a is not None and a == b and fb.stamp_ns != fa.stamp_ns)
+    seq_back = sum(1 for a, b in zip(seqs, seqs[1:], strict=False)
+                   if a is not None and b is not None and b <= a)
+    return {"available": True, "restamped": restamp, "sensor_seq_not_increasing": seq_back,
+            "driver_boots": len(boots), "fields_missing": sum(
+                1 for n in nat if n.get("sensor_seq") is None or n.get("hw_stamp_ns") is None)}
+
+
 def frame_integrity(frames: list[Frame], t0: int, t1: int, *, period_s: float = NOMINAL_PERIOD_S
                     ) -> dict[str, Any]:
-    """窗口里帧的时间事实:帧数、期望帧数、最大间隔(含两头)、序号跳号。"""
+    """窗口里帧的时间事实:帧数、期望帧数、最大间隔(含两头)、序号跳号、同内容重发、原生身份。"""
     ts = [f.stamp_ns for f in frames]
     gaps = [(b - a) / 1e9 for a, b in zip([t0, *ts], [*ts, t1], strict=True)] if ts else \
         [(t1 - t0) / 1e9]
     seqs = [f.seq for f in frames if f.seq is not None]
     seq_gaps = sum(max(0, b - a - 1) for a, b in zip(seqs, seqs[1:], strict=False))
+    cs = [f.content for f in frames]
+    repeats = sum(1 for a, b in zip(cs, cs[1:], strict=False) if a is not None and a == b)
     return {"n_frames": len(frames),
             "expected_frames": int(round((t1 - t0) / 1e9 / period_s)),
             "max_gap_s": round(max(gaps), 4), "seq_gaps": int(seq_gaps),
-            "period_s": period_s}
+            "period_s": period_s, "content_repeats": int(repeats),
+            "content_hashed": sum(c is not None for c in cs), "native": native_facts(frames)}
 
 
 # ------------------------------------------------------------------ 录包
@@ -121,7 +149,8 @@ class BagSource:
                 last_hdr = hn
                 pl = np.asarray(cloud_xyz(m), dtype=float)
                 pl = pl[np.isfinite(pl).all(1)]
-                frames.append(Frame(stamp_ns=int(t), pts=mount.to_base(pl), recv_ns=int(t)))
+                frames.append(Frame(stamp_ns=int(t), pts=mount.to_base(pl), recv_ns=int(t),
+                                    content=content_digest(pl)))
         integ.update(frame_integrity(frames, t0, t_ns))
         integ.update(neg_stamps=hdr_neg, resends=dup, reordered=0, clock="bag")
         cap = Capture(source=f"bag:{Path(self.bag).name}", t_end_ns=t_ns, local_s=local_s,
@@ -149,7 +178,12 @@ class RingSource:
         self._bad: deque[tuple[int, str]] = deque(maxlen=256)
 
     def push_scan(self, stamp_ns: int, pts_lidar: np.ndarray, *, recv_ns: int | None = None,
-                  seq: int | None = None) -> bool:
+                  seq: int | None = None, native: dict[str, Any] | None = None) -> bool:
+        """``recv_ns`` = 本机**单调钟**收到时刻(缓冲滞后用);``native`` = 驱动给的原生身份(可无)。"""
+        import time as _t
+        if recv_ns is None:
+            recv_ns = _t.monotonic_ns()
+        dig = content_digest(pts_lidar) if len(pts_lidar) else None
         with self._lk:
             if stamp_ns < 0:
                 self.stats["neg_stamps"] += 1
@@ -166,7 +200,7 @@ class RingSource:
                 return False
             p = np.asarray(pts_lidar, dtype=float)
             p = p[np.isfinite(p).all(1)] if len(p) else p.reshape(0, 3)
-            self._frames.append(Frame(stamp_ns, p, recv_ns, seq))
+            self._frames.append(Frame(stamp_ns, p, recv_ns, seq, dig, native))
             self.stats["frames"] += 1
             while self._frames and (len(self._frames) > self.max_frames
                                     or stamp_ns - self._frames[0].stamp_ns > self.keep_ns):
@@ -212,14 +246,19 @@ class RingSource:
             od = [o for o in self._odom if t0 <= o.stamp_ns <= t_ns]
             bad = [k for ts, k in self._bad if t0 <= ts <= t_ns]
             ring = dict(self.stats)
+            newest_recv = self._frames[-1].recv_ns
         # 缓冲里存雷达系点;安装外参按这次请求的地图(frames.json)转到机体系
         mount = mount_of(map_dir)
         frames = [Frame(f.stamp_ns, mount.to_base(f.pts) if len(f.pts) else f.pts, f.recv_ns,
-                        f.seq) for f in frames]
+                        f.seq, f.content, f.native) for f in frames]
         integ = frame_integrity(frames, t0, t_ns, period_s=self.period_s)
         integ.update(t_kind=t_kind, t_req_ns=t_ns, neg_stamps=bad.count("neg"), ring=ring,
                      resends=bad.count("resend"), reordered=bad.count("reorder"),
                      clock="robot_header", newest_ns=newest,
                      lag_s=round((newest - t_ns) / 1e9, 4))
+        import time as _t
+        if newest_recv is not None:
+            # 缓冲里最新一帧是本机多久以前收到的(驱动停了 / 断流时会一直涨)
+            integ["recv_age_s"] = round((_t.monotonic_ns() - newest_recv) / 1e9, 4)
         return Capture(source="live", t_end_ns=t_ns, local_s=local_s, frames=frames, odom=od,
                        integrity=integ), "", ""

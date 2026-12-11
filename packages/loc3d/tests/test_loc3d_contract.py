@@ -17,19 +17,46 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 
 def _req(**kw):
-    d = {"schema": SCHEMA, "req_id": "r1", "map_dir": "/m", "map_digest": "d",
+    d = {"schema": SCHEMA, "mode": "engineered", "req_id": "r1",
+         "map": {"dir": "/m", "identity": {"map_id": "m", "version": "v1",
+                                            "digest_alg": "tree_sha256/v1", "digest": "d"}},
+         "clock": {"boot_id": "b", "deadline_mono_ns": 10**12},
+         "ident": {"gen": 1, "loc_session": 3, "backend_epoch": "e"},
          "capture": {"source": "bag", "bag": "/b", "t_ns": 5, "t_kind": "odom_header"}}
     d.update(kw)
     return json.dumps(d)
 
 
+def _repro(**kw):
+    d = json.loads(_req())
+    d.pop("clock")
+    d["ident"].pop("gen")
+    d.update(mode="research_repro", map={"dir": "/m", "digest_d63": "d"}, deadline_s=45.0)
+    d.update(kw)
+    return json.dumps(d)
+
+
+_WIN = {"x": 1, "y": 2, "yaw_deg": 30, "radius_m": 3, "yaw_half_deg": 20}
+
+
 # ------------------------------------------------------------------ 协议
 def test_协议_合法请求解析():
-    r = parse_request(_req(level="local", prior=[1, 2, 30], forms=["L"]))
+    r = parse_request(_req(level="local", window={**_WIN, "trust": {"verified": True}},
+                           forms=["L"]))
     assert r.level == "local" and r.prior == (1.0, 2.0, 30.0) and r.forms == ("L",)
+    assert r.window.yaw_half_deg == 20.0 and r.window.verified is True
+    assert r.deadline_mono_ns == 10**12 and r.boot_id == "b" and r.ident["gen"] == 1
+    assert r.map_identity.digest == "d" and r.max_lag_s is None
+    rr = parse_request(_repro())
+    assert rr.mode == "research_repro" and rr.map_digest == "d" and rr.deadline_s == 45.0
+    w = parse_request(json.dumps({k: v for k, v in json.loads(_req(op="warm")).items()
+                                  if k != "capture"}))
+    assert w.op == "warm"
+    c = parse_request(_req(op="check", level="tracking", pose=[1, 2, 3]))
+    assert c.pose == (1.0, 2.0, 3.0)
 
 
-@pytest.mark.parametrize("schema", [None, "u3-shadow/1", "loc3d/1", "loc3d/3"])
+@pytest.mark.parametrize("schema", [None, "u3-shadow/1", "loc3d/1", "loc3d/2"])
 def test_协议_不认的版本不算(schema):
     d = json.loads(_req())
     if schema is None:
@@ -41,15 +68,37 @@ def test_协议_不认的版本不算(schema):
     assert e.value.void == "unsupported_schema"
 
 
+def test_协议_工程模式没有D81身份_旧图要先迁移():
+    d = json.loads(_req())
+    d["map"] = {"dir": "/m", "digest_d63": "d"}
+    with pytest.raises(ProtocolError) as e:
+        parse_request(json.dumps(d))
+    assert e.value.void == "legacy_map_no_manifest"
+
+
 @pytest.mark.parametrize("bad", [
     {"capture": {"source": "bag", "bag": "/b", "t_ns": -1}},          # 负时间戳
     {"capture": {"source": "bag", "t_ns": 5}},                         # 录包没给包
     {"capture": {"source": "live", "t_ns": 5, "t_kind": "bag"}},       # 在线只认机器人钟
     {"capture": {"source": "bag", "bag": "/b", "t_ns": 1.5}},          # 不是整数纳秒
-    {"level": "local"},                                                # 局部没先验
+    {"level": "local"},                                                # 局部没窗口
     {"level": "teleport"},
     {"forms": ["S", "S"]}, {"forms": []}, {"forms": ["X"]},
-    {"local_s": 0.5}, {"local_s": float("nan")}, {"deadline_s": True},
+    {"local_s": 0.5}, {"local_s": float("nan")},
+    {"deadline_s": 3.0},                                               # 工程模式不收相对截止
+    {"clock": {"boot_id": "b"}}, {"clock": {"deadline_mono_ns": 5}},   # 绝对截止 + 启动号都要
+    {"clock": {"boot_id": "b", "deadline_mono_ns": 1.5}},
+    {"ident": {"loc_session": 3}},                                     # 没有身份代次
+    {"ident": {"gen": 1, "who": "x"}},                                 # 不认识的身份字段
+    {"mode": "fast"}, {"op": "jump"},
+    {"level": "local", "window": {**_WIN, "radius_m": 80}},            # 窗口太大
+    {"level": "local", "window": {**_WIN, "yaw_half_deg": 0.1}},
+    {"level": "local", "window": {**_WIN, "trust": "yes"}},
+    {"window": _WIN},                                                  # 不是局部却带窗口
+    {"level": "tracking"},                                             # known / tracking 只能 check
+    {"op": "check", "level": "tracking"},                              # check 没给位姿
+    {"op": "check", "level": "global", "pose": [1, 2, 3]},
+    {"max_lag_s": -1.0}, {"prod2d_hint": [[1, 2]]},
 ])
 def test_协议_不合法请求作废(bad):
     with pytest.raises(ProtocolError) as e:
@@ -57,14 +106,32 @@ def test_协议_不合法请求作废(bad):
     assert e.value.void == "bad_request"
 
 
+@pytest.mark.parametrize("bad", [
+    {"deadline_s": True}, {"deadline_s": 0.0},
+    {"level": "local", "window": _WIN},                                # 复现模式只有全图
+    {"map": {"dir": "/m"}},
+])
+def test_协议_复现模式_不合法请求作废(bad):
+    with pytest.raises(ProtocolError) as e:
+        parse_request(_repro(**bad))
+    assert e.value.void == "bad_request"
+
+
 def test_协议_结果核对_旧版本_迟到_带decision都不用():
     ok = void_reply("r1", "timeout", "x")
-    assert "decision" not in ok                                       # 旧客户端读不出「接受」
+    assert "decision" not in ok and ok["forms"] == {}                 # 作废不带任何位姿
     assert check_reply(ok, "r1") == (True, "")
-    assert check_reply({**ok, "schema": "u3-shadow/1"}, "r1")[1] == "unsupported_schema"
+    assert check_reply({**ok, "schema": "loc3d/2"}, "r1")[1] == "unsupported_schema"
     assert check_reply(ok, "r2")[1] == "stale_reply"
     assert check_reply({**ok, "decision": "accept"}, "r1")[1] == "bad_reply"
     assert check_reply([], "r1")[1] == "bad_reply"
+
+
+def test_协议_作废结果回显请求身份():
+    r = parse_request(_req())
+    v = void_reply("r1", "timeout", "x", r)
+    assert v["ident"]["gen"] == 1 and v["map"]["identity"]["digest"] == "d"
+    assert v["clock"]["deadline_mono_ns"] == 10**12 and v["forms"] == {}
 
 
 # ------------------------------------------------------------------ 证据
@@ -162,7 +229,7 @@ def mapdir(tmp_path):
 def _fill(ring, n=30, t0=1_000_000_000, period=100_000_000):
     for i in range(n):
         t = t0 + i * period
-        ring.push_scan(t, np.ones((10, 3)), seq=i)
+        ring.push_scan(t, np.full((10, 3), float(i)), seq=i)
         ring.push_odom(t, 0.0, 0.0, 0.0)
 
 
@@ -184,7 +251,7 @@ def test_缓冲_重发_负时间戳_乱序_丢掉并记在窗口里(mapdir):
     assert not ring.push_scan(last - 50_000_000, np.ones((5, 3)))    # 乱序
     for i in range(15, 25):
         t = 1_000_000_000 + i * 100_000_000
-        ring.push_scan(t, np.ones((10, 3)), seq=i)
+        ring.push_scan(t, np.full((10, 3), float(i)), seq=i)
         ring.push_odom(t, 0.0, 0.0, 0.0)
     cap, _, _ = ring.capture(1_000_000_000 + 20 * 100_000_000, "odom_header", 1.0, mapdir)
     assert cap.integrity["resends"] == 1 and cap.integrity["neg_stamps"] == 1
@@ -197,7 +264,7 @@ def test_缓冲_丢帧_序号跳号和时间断档(mapdir):
     ring = RingSource()
     for i in list(range(0, 12)) + list(range(17, 30)):
         t = 1_000_000_000 + i * 100_000_000
-        ring.push_scan(t, np.ones((10, 3)), seq=i)
+        ring.push_scan(t, np.full((10, 3), float(i)), seq=i)
     for i in range(30):
         ring.push_odom(1_000_000_000 + i * 100_000_000, 0.0, 0.0, 0.0)
     cap, _, _ = ring.capture(3_000_000_000, "odom_header", 1.0, mapdir)   # 窗口 2.0–3.0 s
@@ -217,3 +284,17 @@ def test_缓冲_迟到_对不上_钟不一致(mapdir):
     assert void == "unaligned"                                       # 没有这个报文头的里程
     assert RingSource().capture(5, "odom_header", 1.0, mapdir)[1] == "no_scan"
     assert ring.capture(newest, "bag", 1.0, mapdir)[1] == "bad_request"
+
+
+def test_工程模式_搜索充分性_分母是该跑的源_超时不剔除():
+    from nexwar_loc3d.candidates import SourceRun
+    ok = SourceRun("T3", ran=True, complete=True, status="OK")
+    to = SourceRun("T5", ran=True, complete=False, status="TIMEOUT")
+    sk = SourceRun("T1", status="SKIPPED")
+    g = EV.search_eng({"T1": ok, "T3": ok, "T5": to}, "global", ("T1", "T3", "T5"), None, {})
+    assert g["status"] == "TIMEOUT" and g["denominator"] == 3
+    assert g["complete_sources"] == ["T1", "T3"]
+    loc = EV.search_eng({"T1": sk, "T3": ok, "T5": ok}, "local", ("T3", "T5"), None, {})
+    assert loc["status"] == "VALID" and loc["per_source"]["T1"]["applicable"] is False
+    nr = EV.search_eng({"T3": ok}, "local", ("T3", "T5"), None, {})
+    assert nr["status"] == "INCOMPLETE"                     # 没跑的源不从分母拿掉

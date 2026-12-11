@@ -29,7 +29,7 @@ def start_feed(ring: Any, *, lidar_topic: str, odom_topic: str) -> threading.Thr
         h = msg.header.stamp
         pts = np.asarray(cloud_xyz(msg), dtype=float)
         ring.push_scan(h.sec * 10**9 + h.nanosec, pts,
-                       recv_ns=node.get_clock().now().nanoseconds, seq=None)
+                       seq=None)                 # recv_ns:本机单调钟(缓冲默认)
 
     def on_odom(msg: Any) -> None:
         h = msg.header.stamp

@@ -1,10 +1,11 @@
 """3D-D02 / D05:合成地图上的端到端(构造真值)。要 scipy + small_gicp;没装就跳过。
 
-T5(3D-BBS)要编好的 ``bbs_cli``:环境变量 ``NEXWAR_LOC3D_BBS_CLI`` 指向它才测,不然 T5 记 NOT_RUN。
+T5(3D-BBS):复现模式要冻结的 ``bbs_cli``(``NEXWAR_LOC3D_BBS_CLI``);工程模式要 ``bbs_cli2``
+(``NEXWAR_LOC3D_BBS_CLI2``,没设就找 ``runs/bbs/bbs_cli2``)。都没有 → T5 记 NOT_RUN。
+第 3 轮起请求是 ``loc3d/3``(见 ``loc3dreq``),默认工程模式。
 """
 from __future__ import annotations
 
-import json
 import math
 import os
 import sys
@@ -18,13 +19,15 @@ pytest.importorskip("small_gicp")
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import loc3dreq
 import synth
 from nexwar_loc3d.engine import U3Engine
-from nexwar_loc3d.mapmodel import manifest_digest
-from nexwar_loc3d.protocol import SCHEMA, parse_request
+from nexwar_loc3d.protocol import SCHEMA
 from nexwar_loc3d.query import Capture, Frame, OdomSample
 
 BBS = os.environ.get("NEXWAR_LOC3D_BBS_CLI")
+_B2 = Path(__file__).resolve().parents[3] / "runs" / "bbs" / "bbs_cli2"
+BBS2 = os.environ.get("NEXWAR_LOC3D_BBS_CLI2") or (str(_B2) if _B2.exists() else None)
 TRUTH = (12.0, 9.0, math.radians(35.0))
 
 
@@ -55,20 +58,19 @@ def maps(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def engine(maps):
-    e = U3Engine(bbs_cli=BBS, cache=maps["root"] / "cache", threads=2)
+    e = U3Engine(bbs_cli=BBS, cache=maps["root"] / "cache", threads=2, bbs_cli2=BBS2)
     yield e
     e.close()
 
 
-def _req(map_dir, **kw):
-    d = {"schema": SCHEMA, "req_id": kw.pop("req_id", "r1"), "map_dir": str(map_dir),
-         "map_digest": kw.pop("digest", None) or manifest_digest(map_dir),
-         "capture": {"source": "bag", "bag": "/synthetic", "t_ns": 10_000_000_000,
-                     "t_kind": "bag"},
-         "loc_session": 1, "backend_epoch": "e1", "src_seq": 5, "attempt_id": "a1",
-         "deadline_s": 120.0}
-    d.update(kw)
-    return parse_request(json.dumps(d))
+_req = loc3dreq.req
+
+
+def run(engine, map_dir, src, **kw):
+    """预热(不算在请求截止里)→ 发请求。"""
+    if kw.get("mode", "engineered") == "engineered":
+        loc3dreq.warm(engine, map_dir, kw.get("digest"))
+    return engine.handle(_req(map_dir, **kw), src)
 
 
 def _err(ev, truth=TRUTH):
@@ -79,7 +81,7 @@ def _err(ev, truth=TRUTH):
 
 def test_对的图_找到构造真值_分项证据齐(engine, maps):
     room, P = maps["room"]
-    out = engine.handle(_req(room), FakeSource(P, TRUTH))
+    out = run(engine, room, FakeSource(P, TRUTH))
     assert out["schema"] == SCHEMA and out["status"] == "done" and "decision" not in out
     assert out["identity"]["status"] == "VALID"
     for form in ("S", "L"):
@@ -91,14 +93,17 @@ def test_对的图_找到构造真值_分项证据齐(engine, maps):
         assert ev["pose_correctness"]["status"] == "UNKNOWN"     # 永远不冒充
         assert ev["research_gate"]["research_only"] is True
         assert ev["research_gate"]["decision"] == "accept"
-        assert ev["seed"]["authoritative"] is False
-        assert "superlio_converge" in ev["seed"]["requires"]
         per = ev["search"]["per_source"]
         assert per["T1"]["status"] in ("OK", "EMPTY") and per["T3"]["complete"]
         assert per["T3"]["range"]["yaw_bins_done"] == 72
-        if BBS is None:
+        if BBS2 is None:
             assert per["T5"]["status"] == "NOT_RUN"
             assert ev["search"]["status"] == "INCOMPLETE"          # 少一个源 = 不完整
+            assert ev["seed"] is None                               # 没搜完不给种子
+        else:
+            assert ev["search"]["status"] == "VALID", per["T5"]
+            assert ev["seed"]["authoritative"] is False
+            assert "superlio_converge" in ev["seed"]["requires"]
         cons = ev["candidate_consistency"]
         assert cons["same_sensor"] is True and cons["n_agree"] >= 1
         assert ev["direction_degeneracy"]["status"] == "VALID"
@@ -109,7 +114,7 @@ def test_对的图_找到构造真值_分项证据齐(engine, maps):
 def test_错图_不被研究门接受(engine, maps):
     room, P = maps["room"]
     cor, _ = maps["corridor"]
-    out = engine.handle(_req(cor), FakeSource(P, TRUTH))
+    out = run(engine, cor, FakeSource(P, TRUTH))
     for form in ("S", "L"):
         gate = out["forms"][form]["research_gate"]
         assert gate["decision"] != "accept", (form, out["forms"][form]["position"])
@@ -117,15 +122,19 @@ def test_错图_不被研究门接受(engine, maps):
 
 def test_换图_摘要不对_不算(engine, maps):
     room, P = maps["room"]
-    out = engine.handle(_req(room, digest="0" * 64), FakeSource(P, TRUTH))
+    out = run(engine, room, FakeSource(P, TRUTH), digest="0" * 64)
+    assert out["status"] == "void" and out["void"] == "map_mismatch" and not out["forms"]
+    assert engine._bundle is None                                   # 旧模型丢掉
+    # 复现模式:D63 清单摘要对不上
+    out = run(engine, room, FakeSource(P, TRUTH), mode="research_repro", digest="0" * 64)
     assert out["status"] == "void" and out["void"] == "map_mismatch" and not out["forms"]
     assert out["identity"]["status"] == "INVALID"
-    assert engine._m is None                                        # 旧模型丢掉
+    assert engine._m is None
 
 
 def test_在动_L不拼_S照算(engine, maps):
     room, P = maps["room"]
-    out = engine.handle(_req(room), FakeSource(P, TRUTH, moving=True))
+    out = run(engine, room, FakeSource(P, TRUTH, moving=True))
     L, S = out["forms"]["L"], out["forms"]["S"]
     assert L["input_integrity"]["status"] == "INVALID"
     assert L["search"]["status"] == "NOT_RUN" and L["seed"] is None
@@ -134,16 +143,17 @@ def test_在动_L不拼_S照算(engine, maps):
 
 def test_截止_超时作废不冒充(engine, maps):
     room, P = maps["room"]
-    out = engine.handle(_req(room, deadline_s=0.1), FakeSource(P, TRUTH))
+    out = run(engine, room, FakeSource(P, TRUTH), deadline_s=0.1)
     assert out["status"] == "void" and out["void"] == "timeout"
+    assert out["forms"] == {} and out["partial_diag"]["not_evidence"] is True
 
 
 def test_走廊_沿向退化量得出来(engine, maps):
     room, P = maps["room"]
     cor, Pc = maps["corridor"]
     t = (30.0, 2.0, 0.0)
-    oc = engine.handle(_req(cor, forms=["L"]), FakeSource(Pc, t))["forms"]["L"]
-    orr = engine.handle(_req(room, forms=["L"]), FakeSource(P, TRUTH))["forms"]["L"]
+    oc = run(engine, cor, FakeSource(Pc, t), forms=["L"])["forms"]["L"]
+    orr = run(engine, room, FakeSource(P, TRUTH), forms=["L"])["forms"]["L"]
     dc, dr = oc["direction_degeneracy"], orr["direction_degeneracy"]
     assert dc["hmin"] < 0.2 * dr["hmin"], (dc, dr)
     # 最弱方向沿走廊(x 轴,0° 或 180°)
@@ -151,17 +161,42 @@ def test_走廊_沿向退化量得出来(engine, maps):
     assert dc["threshold"] is None                                 # 只报告,不判
 
 
-def test_局部重定位_只筛候选_先验作种子(engine, maps):
+def test_局部重定位_窗口内搜_出窗就丢_先验精配只作诊断(engine, maps):
+    """第 3 轮替换第 1 轮的「只筛候选、先验作种子」(那是缺陷 R2-1a / R2-2a 的行为)。"""
     room, P = maps["room"]
-    near = engine.handle(_req(room, level="local", prior=[12.5, 9.3, 30.0], local_radius_m=3.0,
-                              forms=["L"]), FakeSource(P, TRUTH))["forms"]["L"]
-    assert near["search"]["level"] == "local"
-    assert near["search"]["local"]["radius_m"] == 3.0
-    assert "PRIOR" in near["search"]["per_source"]
-    assert _err(near)[0] < 0.3
-    far = engine.handle(_req(room, level="local", prior=[3.0, 15.0, 0.0], local_radius_m=2.0,
-                             forms=["L"]), FakeSource(P, TRUTH))["forms"]["L"]
-    kept = far["search"]["local"]["kept"]
-    assert all(after <= before for before, after in kept.values())
-    # 先验错了:局部只能在先验附近给解,不会跳到真值(是否接受由研究门 / 调用方升级全局决定)
-    assert math.hypot(far["position"]["x"] - 3.0, far["position"]["y"] - 15.0) < 3.5
+    trust = {"verified": True, "source": "test"}
+    near = run(engine, room, FakeSource(P, TRUTH), level="local", prior=[12.5, 9.3, 30.0],
+               local_radius_m=3.0, yaw_half_deg=30.0, trust=trust, forms=["L"])
+    ev = near["forms"]["L"]
+    per = ev["search"]["per_source"]
+    assert ev["search"]["scope"] == "window" and ev["search"]["applicable"] == ["T3", "T5"]
+    assert per["T1"]["status"] == "SKIPPED"                        # 不重复全图二维
+    assert per["T3"]["range"]["kind"] == "local_elev"
+    assert "PRIOR" not in per and ev["prior_seeded"]["used_in_pool"] is False
+    assert _err(ev)[0] < 0.3
+    assert near["escalate"]["to"] is None and near["escalate"]["why"] == "found_in_window"
+    far = run(engine, room, FakeSource(P, TRUTH), level="local", prior=[3.0, 15.0, 0.0],
+              local_radius_m=2.0, yaw_half_deg=30.0, trust=trust, forms=["L"])
+    fev = far["forms"]["L"]
+    if fev["position"]["status"] != "NOT_RUN":                     # 有解:一定在窗口里
+        assert math.hypot(fev["position"]["x"] - 3.0, fev["position"]["y"] - 15.0) <= 2.0
+    assert far["escalate"]["to"] == "global" and fev["seed"] is None
+
+
+def test_复现模式_冻结路径照旧_不收局部(engine, maps):
+    room, P = maps["room"]
+    out = run(engine, room, FakeSource(P, TRUTH), mode="research_repro", forms=["S"])
+    S = out["forms"]["S"]
+    assert out["mode"] == "research_repro" and _err(S)[0] < 0.3
+    assert S["search"]["per_source"]["T3"]["range"]["kind"] == "whole_map_elev"
+    with pytest.raises(Exception, match="局部"):
+        _req(room, mode="research_repro", level="local", prior=[1, 2, 3])
+
+
+def test_轻量核验_不搜候选(engine, maps):
+    room, P = maps["room"]
+    out = run(engine, room, FakeSource(P, TRUTH), op="check", level="tracking",
+              pose=[12.1, 9.05, 34.0], forms=["S"])
+    S = out["forms"]["S"]
+    assert S["light_check"]["shift_m"] < 0.3 and S["seed"] is None
+    assert S["search"]["status"] == "NOT_APPLICABLE" and "per_source" not in S

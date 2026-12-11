@@ -89,6 +89,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from nexwar_agent.cycle_log import tick as _cycle_tick
 from nexwar_agent.localization import (
     DRIFT_XY_PER_M,
     DRIFT_YAW_PER_M,
@@ -847,6 +848,7 @@ class BridgeLocalizer:
 
     def update(self, odom: tuple[float, float, float], odom_ok: bool = True) -> None:
         """每拍一帧里程:配位姿、推算用。断了、一拍跳了都换一段(推算、交叉校验、修正量都不跨段)。"""
+        _cycle_tick("loc")                 # 第 3 轮 C6:定位周期(默认关)
         if not odom_ok:
             if self._odom is not None:
                 self._epoch += 1

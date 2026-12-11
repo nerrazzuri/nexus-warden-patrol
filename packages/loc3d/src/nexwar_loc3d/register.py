@@ -130,3 +130,58 @@ def per_source_rows(m: MapModel, Q: np.ndarray, runs: dict[str, SourceRun]
         v["cands"] = [[round(c, 2) for c in T_xyyaw(T)] for T in r.cands[:12]]
         rows[k] = v
     return rows
+
+
+# ---------------------------------------------------------------- 工程模式(第 3 轮)
+def in_window(x: float, y: float, yaw_deg: float, window: Any) -> bool:
+    """精配后的位姿是否还在窗口里(位置圆 + 朝向区间,**两样都要**)。"""
+    return (math.hypot(x - window.x, y - window.y) <= window.radius_m
+            and abs(wrap_deg(yaw_deg - window.yaw_deg)) <= window.yaw_half_deg)
+
+
+def per_source_rows_eng(m: MapModel, Q: np.ndarray, runs: dict[str, SourceRun], budget: Any,
+                        window: Any = None) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """每源精配(每个候选前查截止);局部时精配结果**出了窗口就丢**(记数,不进合并)。
+
+    → (行, 窗口核对统计)。行的格式同 :func:`per_source_rows`(``sols`` 只含窗口内的解)。"""
+    rows: dict[str, dict[str, Any]] = {}
+    stats: dict[str, Any] = {}
+    for k, r in runs.items():
+        if not r.cands:
+            continue
+        sols, out = [], 0
+        for T0 in r.cands:
+            budget.check(f"精配/{k}")
+            T, inl, _r = m.refine(Q, T0)
+            x, y, yw = T_xyyaw(T)
+            if window is not None and not in_window(x, y, yw, window):
+                out += 1
+                continue
+            sols.append((inl, T))
+        stats[k] = {"refined": len(r.cands), "out_of_window": out, "kept": len(sols)}
+        if not sols:
+            continue
+        sols.sort(key=lambda s: -s[0])
+        b = sols[0]
+        alt = [s for s in sols[1:]
+               if pose_err(s[1], b[1])[0] > 2.0 or pose_err(s[1], b[1])[1] > 20.0]
+        rows[k] = {"inlier": round(b[0], 3),
+                   "amb": round(alt[0][0] / b[0], 3) if alt and b[0] > 0 else None,
+                   "best": [round(v, 3) for v in T_xyyaw(b[1])], "n": len(sols),
+                   "sols": [[round(s[0], 3), *[round(v, 2) for v in T_xyyaw(s[1])]]
+                            for s in sols[:12]],
+                   "cands": [[round(c, 2) for c in T_xyyaw(T)] for T in r.cands[:12]]}
+    return rows, stats
+
+
+def prior_seeded(m: MapModel, Q: np.ndarray, window: Any, budget: Any) -> dict[str, Any]:
+    """从窗口中心(预测的可信先验)直接精配:**只作诊断**,标来源与依赖,不进合并、不出种子、
+    不能拿来证明自己(P3D-B4)。"""
+    budget.check("先验精配")
+    T, inl, _r = m.refine(Q, m.T_of(window.x, window.y, window.yaw_deg))
+    x, y, yw = T_xyyaw(T)
+    return {"best": [round(x, 3), round(y, 3), round(yw, 2)], "inlier": round(inl, 3),
+            "in_window": in_window(x, y, yw, window), "source": "prior_seeded",
+            "depends_on": "window_center(predicted trusted prior)", "used_in_pool": False,
+            "evidence": False,
+            "note": "从先验出发的精配:和先验不独立,不进合并、不作位置证据、不出种子"}

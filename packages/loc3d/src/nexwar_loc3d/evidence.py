@@ -53,7 +53,8 @@ def identity(req: Any, actual_digest: str | None, cap: Any, worker: dict[str, An
 
 
 def integrity(cap: Any, form: str, motion_ok: bool, motion_why: str, motion: dict[str, Any],
-              max_gap_s: float = MAX_FRAME_GAP_S) -> dict[str, Any]:
+              max_gap_s: float = MAX_FRAME_GAP_S, *, check_content: bool = True
+              ) -> dict[str, Any]:
     """输入完整:帧数、断档、跳号、负时间戳、重发、乱序;L 形式另要求站定证明。"""
     if cap is None:
         return item("NOT_RUN", "没有采集")
@@ -71,6 +72,9 @@ def integrity(cap: Any, form: str, motion_ok: bool, motion_why: str, motion: dic
         probs.append(f"乱序 {g['reordered']} 帧")
     if g.get("seq_gaps"):
         probs.append(f"序号跳 {g['seq_gaps']}")
+    if check_content and g.get("content_repeats"):
+        # 同内容、新时间戳:可能是驱动冻结 / 旧扫描重打时间戳,也可能不是 —— 不能确认是独立采集
+        probs.append(f"同内容重复 {g['content_repeats']} 帧(不能确认是独立采集)")
     if form == "L":
         if (g.get("max_gap_s") or 0) > max_gap_s:
             probs.append(f"帧间断档 {g['max_gap_s']} s > {max_gap_s} s")
@@ -172,3 +176,70 @@ def candidate_consistency(cons: dict[str, Any] | None) -> dict[str, Any]:
 
 def finite(x: Any) -> float | None:
     return float(x) if isinstance(x, (int, float)) and math.isfinite(x) else None
+
+
+# ---------------------------------------------------------------- 第 3 轮:分开记的三项
+def capture_physical(cap: Any) -> dict[str, Any]:
+    """物理采集可信性(和完整性、新鲜度分开):要**原生采集身份**才能判;没有 → UNKNOWN。
+
+    内容相同**单独**不当冻结证明(静止场景、量化都可能);它只让完整性不是 VALID。"""
+    if cap is None:
+        return item("NOT_RUN", "没有采集")
+    g = cap.integrity
+    nat = g.get("native") or {"available": False}
+    v = {"native": nat, "content_repeats": g.get("content_repeats", 0)}
+    if not nat.get("available"):
+        return item("UNKNOWN", "驱动没给原生采集身份(传感器序号 / 硬件时间 / 驱动启动号):"
+                               "判不了是不是真的新采集", **v)
+    if nat.get("restamped") or nat.get("sensor_seq_not_increasing"):
+        return item("INVALID", "原生身份显示旧扫描被重新打了时间戳 / 传感器序号没前进", **v)
+    if nat.get("driver_boots", 1) > 1 or nat.get("fields_missing"):
+        return item("INCOMPLETE", "窗口里驱动重启过 / 原生身份字段不全", **v)
+    return item("VALID", **v)
+
+
+def freshness_eng(req: Any, cap: Any, budget: Any) -> dict[str, Any]:
+    """工程模式新鲜度:截止剩余 + 在线缓冲滞后。滞后门槛没有 CAL 数据 → 只记、判 UNKNOWN。"""
+    v: dict[str, Any] = {"deadline_left_s": round(budget.left_s(), 3),
+                         "elapsed_s": round(budget.elapsed_s(), 3), "max_lag_s": req.max_lag_s}
+    if cap is None:
+        return item("NOT_RUN", "没有采集", **v)
+    for k in ("lag_s", "recv_age_s"):
+        if k in cap.integrity:
+            v[k] = cap.integrity[k]
+    if budget.expired():
+        return item("STALE", "已过截止", **v)
+    if req.capture_source == "bag":
+        return item("NOT_APPLICABLE", "录包回放:没有在线新鲜度", **v)
+    if req.max_lag_s is None:
+        return item("UNKNOWN", "在线滞后只记录:生产年龄门槛等 CAL 数据", **v)
+    lag = max(float(v.get("lag_s") or 0.0), float(v.get("recv_age_s") or 0.0))
+    if lag > req.max_lag_s:
+        return item("STALE", f"缓冲滞后 {lag:.2f} s > {req.max_lag_s} s", **v)
+    return item("VALID", **v)
+
+
+def search_eng(runs: dict[str, Any], level: str, applicable: tuple[str, ...],
+               window: Any, window_stats: dict[str, Any]) -> dict[str, Any]:
+    """工程模式搜索充分性:**分母 = 这一级别该跑的源**(全局 T1 / T3 / T5;局部 T3 / T5),
+    没跑 / 超时 / 出错都算没搜完,不从分母里拿掉。局部只说「窗口里搜完没有」。"""
+    per = {}
+    for k, r in runs.items():
+        per[k] = {"status": r.status, "complete": r.complete, "reason": r.reason,
+                  "n_cands": len(r.cands), "t_s": round(r.t_s, 3), "range": r.search_range,
+                  "proxy": r.proxy, "native": r.native, "applicable": k in applicable,
+                  "window_check": window_stats.get(k)}
+    complete = [k for k in applicable if k in runs and runs[k].complete]
+    v = {"level": level, "per_source": per, "applicable": list(applicable),
+         "complete_sources": complete, "denominator": len(applicable),
+         "window": None if window is None else {
+             "x": window.x, "y": window.y, "yaw_deg": window.yaw_deg,
+             "radius_m": window.radius_m, "yaw_half_deg": window.yaw_half_deg},
+         "scope": "window" if window is not None else "whole_map"}
+    if not any(k in runs and runs[k].ran for k in applicable):
+        return item("NOT_RUN", "该跑的源一个都没跑", **v)
+    if any(k in runs and runs[k].status == "TIMEOUT" for k in applicable):
+        return item("TIMEOUT", "有源超时没搜完", **v)
+    if len(complete) < len(applicable):
+        return item("INCOMPLETE", "有源没跑 / 出错", **v)
+    return item("VALID", **v)

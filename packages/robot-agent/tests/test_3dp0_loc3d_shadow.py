@@ -1,5 +1,6 @@
-"""3D-P0 D04 / D05 / D06:代理这一侧 —— 四级生命周期、``loc3d/2`` 客户端(版本核对、新旧协议互不
-误读)、换图 / 换会话撤销正在算的那条、有任务时不问三维。影子开关生产判定一样见 D63 测试。"""
+"""3D-P0 D04 / D05 / D06:代理这一侧 —— 四级生命周期、``loc3d`` 客户端(第 3 轮起
+``loc3d/3``;版本核对、新旧协议互不误读)、换图 / 换会话撤销正在算的那条、
+有任务时不问三维。影子开关生产判定一样见 D63 测试。"""
 from __future__ import annotations
 
 import asyncio
@@ -47,20 +48,31 @@ FAKE = r'''
 import json, sys, time
 for line in sys.stdin:
     r = json.loads(line)
-    how = r.get("query_id", "")
+    how = r.get("ident", {}).get("query_id", "")
+    echo = {"ident": r.get("ident"), "map": r.get("map"), "clock": r.get("clock"),
+            "mode": r.get("mode"), "op": r.get("op")}
+    if r.get("op") == "warm":
+        out = {"schema": "loc3d/3", "req_id": r.get("req_id"), "status": "warm", "warm": "ready",
+               "forms": {}, **echo}
+        sys.stdout.write(json.dumps(out) + "\n"); sys.stdout.flush()
+        continue
     if "sleep" in how:
         time.sleep(30)
     form = {"research_gate": {"decision": "accept", "research_only": True},
             "position": {"status": "VALID", "x": 1.0, "y": 2.0},
             "heading": {"status": "VALID", "yaw_deg": 90.0},
+            "search": {"status": "VALID"}, "freshness": {"status": "NOT_APPLICABLE"},
+            "seed": {"x": 1.0, "y": 2.0, "yaw_deg": 90.0, "authoritative": False},
             "direction_degeneracy": {"status": "VALID", "hmin": 1.0}}
-    out = {"schema": "loc3d/2", "req_id": r.get("req_id"), "status": "done", "void": "",
-           "forms": {"L": form}, "identity": {"status": "VALID"}, "echo": r}
+    out = {"schema": "loc3d/3", "req_id": r.get("req_id"), "status": "done", "void": "",
+           "forms": {"L": form}, "identity": {"status": "VALID"}, **echo}
     if "oldschema" in how:
         out = {"req_id": r.get("req_id"), "decision": "accept", "pose": [1, 2, 90]}
     if "void" in how:
-        out = {"schema": "loc3d/2", "req_id": r.get("req_id"), "status": "void",
-               "void": "moving", "reason": "在动", "forms": {}}
+        out = {"schema": "loc3d/3", "req_id": r.get("req_id"), "status": "void",
+               "void": "moving", "reason": "在动", "forms": {}, **echo}
+    if "badecho" in how:
+        out["ident"] = dict(out["ident"], gen=999)
     sys.stdout.write(json.dumps(out) + "\n"); sys.stdout.flush()
 '''
 
@@ -74,7 +86,10 @@ def _prov(tmp_path, cls=Loc3DProvider, **kw):
 def _aq(qid="q1", **kw):
     d = dict(qid=qid, bag_id="bag", capture_sensor_ns=1_700_000_000_000_000_000,
              map_digest="d" * 64, map_dir="/maps/m", attempt_id="A1", stage="reloc",
-             level="local", prior_deg=(1.0, 2.0, 90.0), local_radius_m=3.0)
+             level="local", prior_deg=(1.0, 2.0, 90.0), local_radius_m=3.0,
+             map_identity=("m", "1", "tree_sha256/v1", "e" * 64),
+             window=(1.0, 2.0, 90.0, 3.0, 20.0),
+             window_trust_json=json.dumps({"verified": True, "source": "trusted_verify"}))
     d.update(kw)
     return dataclasses.replace(_q(), **d)
 
@@ -91,10 +106,30 @@ async def test_客户端_请求带版本和生命周期_证据原样收(tmp_path
     assert r.evidence["forms"]["L"]["research_gate"]["research_only"] is True
     req = p.request(_aq(), "x#1")
     assert req["schema"] == LOC3D_SCHEMA and req["level"] == "local"
-    assert req["prior"] == [1.0, 2.0, 90.0] and req["local_radius_m"] == 3.0
-    assert req["backend_epoch"] == "e-1" and req["loc_session"] == 3 and req["src_seq"] == 7
-    g = p.request(_aq(level="local", prior_deg=None), "x#2")
-    assert g["level"] == "global" and "prior" not in g        # 没先验不装局部
+    assert req["mode"] == "engineered" and req["clock"]["boot_id"]
+    w = req["window"]
+    assert (w["x"], w["y"], w["yaw_deg"], w["radius_m"], w["yaw_half_deg"]) == \
+        (1.0, 2.0, 90.0, 3.0, 20.0) and w["trust"]["verified"] is True
+    idn = req["ident"]
+    assert idn["backend_epoch"] == "e-1" and idn["loc_session"] == 3 and idn["src_seq"] == 7
+    assert req["map"]["identity"]["digest"] == "e" * 64
+    r2 = await _prov(tmp_path).evaluate(_aq(window=None))
+    assert r2.void == "bad_query"                              # 局部没窗口:不装局部
+
+
+async def test_客户端_身份回显对不上_不当证据(tmp_path):
+    p = _prov(tmp_path)
+    try:
+        r = await p.evaluate(_aq("q-badecho"))
+    finally:
+        await p.close()
+    assert r.void == "identity_mismatch" and r.pose is None and p.stats["ident_mismatch"] == 1
+
+
+async def test_客户端_旧图没有D81身份_不算(tmp_path):
+    p = _prov(tmp_path)
+    r = await p.evaluate(_aq(map_identity=None))
+    assert r.void == "legacy_map_no_manifest" and p.stats["started"] == 0
 
 
 async def test_客户端_旧协议结果_作废不当证据(tmp_path):
@@ -146,6 +181,8 @@ async def test_客户端_已知跟踪不问_没对齐不送(tmp_path):
     assert r.void == "unaligned"
     r = await p.evaluate(_aq(bag_id=None, capture_source="live"))   # 在线来源不要录包号
     assert r.void == ""
+    r = await p.evaluate(_aq(level="tracking", check_pose_deg=(1.0, 2.0, 90.0)))
+    assert r.void == "" and r.decision == "no_result" and r.evidence["op"] == "check"
     await p.close()
     assert p.stats["not_needed"] == 2 and p.stats["started"] == 1
 
