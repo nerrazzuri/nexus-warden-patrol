@@ -80,6 +80,12 @@ class ShadowQuery:
     capture_sensor_ns: int | None = None
     align_err_s: float | None = None
     map_digest: str | None = None
+    #: 3D-P0 D05:四级生命周期(``known`` / ``tracking`` / ``local`` / ``global``)、局部先验
+    #: (x, y, 航向度)和半径;采集来源(``bag`` 录包 / ``live`` 在线)
+    level: str = "global"
+    prior_deg: tuple[float, float, float] | None = None
+    local_radius_m: float | None = None
+    capture_source: str = "bag"
 
 
 @dataclass(frozen=True)
@@ -109,6 +115,8 @@ class ShadowResult:
     #: ``timeout`` / ``superseded`` …;空 = 没作废)和提供者原样回的结果(研究 schema)
     void: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+    #: 3D-P0 D03:``loc3d/2`` 的分项证据(按形式 S / L 分开);没有就是空
+    evidence: dict[str, Any] = field(default_factory=dict)
 
 
 class ShadowProvider(Protocol):
@@ -335,11 +343,125 @@ class U3Provider:
         self.kill()
 
 
+#: 3D-P0:三维核验 worker 的协议版本(与 ``nexwar_loc3d.protocol.SCHEMA`` 同一个;有测试核对)
+LOC3D_SCHEMA = "loc3d/2"
+
+
+class Loc3DProvider(U3Provider):
+    """3D-P0 工程化 worker(``nexwar_loc3d.worker``,``loc3d/2``)。
+    进程管理(一个在算 + 一个最新待处理、
+    软截止 + 硬超时、取消 = 杀进程组、nice、地址空间、线程数)沿用 :class:`U3Provider`。
+
+    不同的地方:请求带生命周期级别和局部先验;结果按版本核对 —— ``schema`` 不对、请求号不对、
+    顶层出现 ``decision``(新协议不该有)一律作废,不进对照;分项证据原样放进 ``evidence``。
+    ``decision`` 只取研究门(L 优先,没有就 S)给 :func:`_agree` 记分歧用,**不是**生产可信度。"""
+
+    name = "loc3d"
+
+    def __init__(self, cmd: list[str], *, forms: tuple[str, ...] = ("S", "L"),
+                 **kw: Any) -> None:
+        super().__init__(cmd, **kw)
+        self.forms = tuple(forms)
+        self.stats.update(bad_schema=0, not_needed=0)
+
+    def request(self, q: ShadowQuery, rid: str) -> dict[str, Any]:
+        cap: dict[str, Any] = {"source": q.capture_source, "t_ns": int(q.capture_sensor_ns or 0),
+                               "t_kind": "odom_header"}
+        if q.capture_source == "bag":
+            cap["bag"] = q.bag_id
+        req: dict[str, Any] = {
+            "schema": LOC3D_SCHEMA, "req_id": rid, "attempt_id": q.attempt_id,
+            "query_id": q.qid, "stage": q.stage, "map_dir": q.map_dir,
+            "map_digest": q.map_digest, "map_ref": list(q.map_ref) if q.map_ref else None,
+            "loc_session": q.loc_session, "backend_epoch": q.src_epoch, "src_seq": q.src_seq,
+            "capture": cap, "local_s": self.local_s, "forms": list(self.forms),
+            "deadline_s": self.deadline_s, "level": q.level}
+        if q.level == "local" and q.prior_deg is not None:
+            req["prior"] = [float(v) for v in q.prior_deg]
+            if q.local_radius_m is not None:
+                req["local_radius_m"] = float(q.local_radius_m)
+        elif q.level == "local":
+            req["level"] = "global"                      # 没有先验就不能装局部
+        return req
+
+    async def evaluate(self, q: ShadowQuery) -> ShadowResult:
+        if q.level in ("known", "tracking"):
+            self.stats["not_needed"] += 1
+            return ShadowResult(provider=self.name, proxy=False, decision="no_result",
+                                void="not_needed", note=f"{q.level}:不问三维")
+        aligned = bool(q.capture_sensor_ns is not None and q.map_digest and q.map_dir
+                       and (q.capture_source == "live" or q.bag_id))
+        if not aligned:
+            self.stats["unaligned"] += 1
+            return ShadowResult(provider=self.name, proxy=False, decision="no_result",
+                                void="unaligned",
+                                note="没有采集时刻 / 来源 / 地图摘要:不能精确关联,不算")
+        self._n += 1
+        rid = f"{q.qid}#{self._n}"
+        try:
+            p = await self._ensure()
+            p.stdin.write((json.dumps(self.request(q, rid)) + "\n").encode())
+            await p.stdin.drain()
+            self.stats["sent"] += 1
+            while True:
+                line = await asyncio.wait_for(p.stdout.readline(), self.hard_timeout_s)
+                if not line:
+                    raise RuntimeError("三维 worker 退出了")
+                d = json.loads(line)
+                if isinstance(d, dict) and d.get("req_id") == rid:
+                    break
+                self.stats["stale_reply"] += 1            # 被取消那次的迟到结果:丢
+        except asyncio.TimeoutError:
+            self.kill()
+            return ShadowResult(provider=self.name, proxy=False, decision="no_result",
+                                void="timeout", note=f"硬超时 {self.hard_timeout_s:g} s,杀进程组")
+        except asyncio.CancelledError:
+            self.kill()
+            raise
+        except Exception as exc:  # noqa: BLE001 - 进程坏了:杀掉,下次重起
+            self.kill()
+            return ShadowResult(provider=self.name, proxy=False, decision="no_result",
+                                void="error", note=f"{type(exc).__name__}: {exc}"[:200])
+        return self.parse(d)
+
+    def parse(self, d: Any) -> ShadowResult:
+        if not isinstance(d, dict) or d.get("schema") != LOC3D_SCHEMA or "decision" in d:
+            self.stats["bad_schema"] += 1
+            sch = d.get("schema") if isinstance(d, dict) else "?"
+            return ShadowResult(provider=self.name, proxy=False, decision="no_result",
+                                void="unsupported_schema", note=f"结果协议不对({sch}):不当证据")
+        if d.get("status") != "done":
+            return ShadowResult(provider=self.name, proxy=False, decision="no_result",
+                                void=str(d.get("void") or "void"),
+                                note=str(d.get("reason", ""))[:300], raw=d)
+        forms = d.get("forms") or {}
+        main = forms.get("L") if (forms.get("L") or {}).get("research_gate") else forms.get("S")
+        main = main or {}
+        gate = main.get("research_gate") or {}
+        pos, hd = main.get("position") or {}, main.get("heading") or {}
+        pose = None
+        if pos.get("status") == "VALID" and hd.get("status") == "VALID":
+            import math as _m
+            pose = (float(pos["x"]), float(pos["y"]), _m.radians(float(hd["yaw_deg"])))
+        return ShadowResult(
+            provider=self.name, proxy=False,
+            decision=str(gate.get("decision") or "no_result"), pose=pose,
+            registration={"research_gate": gate},
+            degeneracy=dict(main.get("direction_degeneracy") or {}),
+            note="研究门结论只用来记分歧;分项证据见 evidence", raw={"worker": d.get("worker"),
+                                                                "timing": d.get("timing")},
+            evidence={"identity": d.get("identity"), "forms": forms, "level": d.get("level")})
+
+
 #: U3 计算进程的线程上限(见 :class:`U3Provider`)
 THREAD_ENV = {"OPENBLAS_NUM_THREADS": "2", "OMP_NUM_THREADS": "4", "MKL_NUM_THREADS": "2"}
 #: U3 计算进程:解释器(研究线的环境)和脚本
 ENV_U3_PY = "NEXWAR_SHADOW3D_U3_PY"
 ENV_U3_WORKER = "NEXWAR_SHADOW3D_U3_WORKER"
+#: 3D-P0 worker:解释器(要装 nexwar_loc3d + scipy + small_gicp)和附加参数
+#: (如 ``--bbs-cli ... --live``)
+ENV_LOC3D_PY = "NEXWAR_SHADOW3D_LOC3D_PY"
+ENV_LOC3D_ARGS = "NEXWAR_SHADOW3D_LOC3D_ARGS"
 
 
 def provider_from_env(env: dict[str, str] | None = None) -> ShadowProvider:
@@ -347,6 +469,13 @@ def provider_from_env(env: dict[str, str] | None = None) -> ShadowProvider:
     spec = env.get(ENV_PROVIDER, "stub")
     if spec.startswith("file:"):
         return FileProvider(spec[5:])
+    if spec == "loc3d":
+        import sys as _sys
+        py = env.get(ENV_LOC3D_PY, _sys.executable)
+        cmd = [py, "-m", "nexwar_loc3d.worker"]
+        if env.get(ENV_LOC3D_ARGS):
+            cmd += env[ENV_LOC3D_ARGS].split()
+        return Loc3DProvider(cmd)
     if spec == "u3":
         py = env.get(ENV_U3_PY, "/media/liang/E/navbench-wt/venv-p0/bin/python")
         w = env.get(ENV_U3_WORKER) or str(Path(__file__).resolve().parents[4] / "tools"
@@ -418,7 +547,13 @@ class Shadow3D:
         self._manifests: dict[str, dict[str, Any]] = {}
         #: 计数(诊断):收到、丢掉(满了 / 换图)、超时、出错、写了
         self.stats = {"offered": 0, "dropped_full": 0, "dropped_map": 0, "timeout": 0,
-                      "error": 0, "written": 0, "superseded": 0}
+                      "error": 0, "written": 0, "superseded": 0, "revoked": 0,
+                      "skipped_busy": 0}
+        #: 3D-P0 D06:正在算的那一条;换图 / 换会话时撤销(杀进程组),结果按撤销原因作废
+        self._inflight: ShadowQuery | None = None
+        self._revoked = ""
+        #: 3D-P0 D06:有任务在跑(或在换图 / 切版本)时不问三维(不跟运动 / 控制抢 CPU)
+        self.busy: Callable[[], bool] | None = None
 
     def offer(self, q: ShadowQuery) -> None:
         """不等、不抛:放进队列就回。"""
@@ -427,6 +562,15 @@ class Shadow3D:
                 return
             self.stats["offered"] += 1
             self._latest = (q.map_ref, q.loc_session)
+            cur = self._inflight
+            if cur is not None and not self._revoked \
+                    and (q.map_ref, q.loc_session) != (cur.map_ref, cur.loc_session):
+                # 换图 / 重启换会话:撤销正在算的那条(杀进程组,下次重起;旧结果不会进对照)
+                self._revoked = "revoked_map" if q.map_ref != cur.map_ref else "revoked_session"
+                self.stats["revoked"] += 1
+                kill = getattr(self.provider, "kill", None)
+                if kill is not None:
+                    kill()
             if q.map_ref != self._map_ref:
                 # 换图:旧图的待算项作废(不拿新图去算旧查询)
                 self.stats["dropped_map"] += len(self._q)
@@ -452,7 +596,20 @@ class Shadow3D:
                     return
                 continue
             q = self._q.popleft()
-            await self._one(q)
+            busy = False
+            try:
+                busy = bool(self.busy()) if self.busy is not None else False
+            except Exception:  # noqa: BLE001 - 探不了忙闲:当作忙(宁可不算)
+                busy = True
+            if busy:
+                self.stats["skipped_busy"] += 1
+                await self._write(q, None, "", {"wall_s": 0.0, "cpu_s": 0.0}, "task_active")
+                continue
+            self._inflight, self._revoked = q, ""
+            try:
+                await self._one(q)
+            finally:
+                self._inflight, self._revoked = None, ""
 
     async def _one(self, q: ShadowQuery) -> None:
         t0, c0 = self._clock(), time.process_time()
@@ -470,20 +627,26 @@ class Shadow3D:
             res, err = None, f"{type(exc).__name__}: {exc}"
         cost = {"wall_s": round(self._clock() - t0, 4),
                 "cpu_s": round(time.process_time() - c0, 4)}
+        if res is not None and not isinstance(res, ShadowResult):
+            self.stats["error"] += 1
+            res, err = None, f"提供者回的不是结果:{type(res).__name__}"
+        discard = ""
+        if self._revoked:
+            discard = self._revoked                    # 撤销的:不管回了什么都不进对照
+        elif res is not None and res.void:
+            discard = res.void
+        elif (q.map_ref, q.loc_session) != self._latest:
+            discard = "superseded"                     # 算的时候换了图 / 换了会话:迟到,不进对照
+            self.stats["superseded"] += 1
+        await self._write(q, res, err, cost, discard)
+
+    async def _write(self, q: ShadowQuery, res: ShadowResult | None, err: str,
+                     cost: dict[str, float], discard: str) -> None:
         if q.map_dir not in self._manifests:
             try:
                 self._manifests[q.map_dir] = await asyncio.to_thread(map_manifest, q.map_dir)
             except Exception:  # noqa: BLE001
                 self._manifests[q.map_dir] = {"dir": q.map_dir, "error": "算不了"}
-        if res is not None and not isinstance(res, ShadowResult):
-            self.stats["error"] += 1
-            res, err = None, f"提供者回的不是结果:{type(res).__name__}"
-        discard = ""
-        if res is not None and res.void:
-            discard = res.void
-        elif (q.map_ref, q.loc_session) != self._latest:
-            discard = "superseded"                     # 算的时候换了图 / 换了会话:迟到,不进对照
-            self.stats["superseded"] += 1
         row = {"query": asdict(q), "manifest": self._manifests[q.map_dir],
                "shadow": asdict(res) if res is not None else None, "shadow_error": err,
                "cost": cost, "discard": discard,

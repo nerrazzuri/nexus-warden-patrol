@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexwar_loc3d"
+version = "0.1.0.dev0"
+description = "三维核验 worker(3D-P0 专项,隔离、默认关、只做离线 / Shadow;不签发运动许可)"
+requires-python = ">=3.10"
+dependencies = ["nexwar_contract", "nexwar_localizer", "nexwar_robot_agent", "numpy>=1.21", "scipy>=1.8"]
+
+[project.optional-dependencies]
+# 三维精配(MIT)。不装时只能跑协议 / 证据 / 来源的测试
+gicp = ["small_gicp==1.0.1"]
+# 录包来源(离线回放机)
+bag = ["rosbags>=0.9"]
+
+[project.scripts]
+nexwar_loc3d_worker = "nexwar_loc3d.worker:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

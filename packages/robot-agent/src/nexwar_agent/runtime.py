@@ -434,6 +434,9 @@ class AgentRuntime:
         #: D54 三维影子(隔离原型;默认关):只旁听生产核对、写记录,不回写任何东西
         from nexwar_agent import shadow3d as _sh3
         self.shadow3d = _sh3.from_env(Path(store_dir) / "runs")
+        if self.shadow3d is not None:
+            # 3D-P0 D06:有任务 / 换图 / 切版本时不问三维(不跟运动、控制抢 CPU)
+            self.shadow3d.busy = lambda: bool(self._busy_reason())
         #: D63:候选世代 → 定位尝试号(找位置那一步起的号,重定位收下后接着用);候选等待原因的上一次
         self._sh_attempts: dict[int, str] = {}
         self._sh_find_n = 0
@@ -2042,8 +2045,17 @@ class AgentRuntime:
             seq = getattr(a, "_src_last", None)
             from nexwar_agent.shadow3d import ALIGN_MAX_S, map_digest
             bag = os.environ.get("NEXWAR_SHADOW3D_BAG") or None
+            # 3D-P0:在线来源(worker 自己订阅雷达 / 里程)只要机器人钟的报文头时间
+            live = os.environ.get("NEXWAR_SHADOW3D_SOURCE") == "live"
             mdir = str(getattr(a, "_dir", "") or "")
-            ok_align = bag is not None and hdr_ns is not None and err <= ALIGN_MAX_S
+            ok_align = (bag is not None or live) and hdr_ns is not None and err <= ALIGN_MAX_S
+            from nexwar_agent.loc3d_lifecycle import classify
+            # 影子钩子只在一次定位尝试里触发(找位置 / 重定位 / 等提交 / 最终核对):这时位置还没
+            # 定(哪怕这一步之后提交了,比的也是「这一次」的输入),所以按尝试算 —— 有候选走局部,
+            # 没有走全局。已知 / 连续跟踪时没有钩子,不问三维。
+            plan = classify(committed=False, tracking=False,
+                            candidate=(float(pose[0]), float(pose[1]), float(pose[2]))
+                            if pose is not None else None)
             q = ShadowQuery(
                 qid=f"{snap['attempt']}-{snap['stage']}-{self._now()}", wall_ms=int(self._now()),
                 mono_s=float(self._mono()), map_ref=tuple(mr) if mr is not None else None,
@@ -2064,7 +2076,9 @@ class AgentRuntime:
                 stage=snap["stage"], outcome=snap["outcome"], attempt_id=snap["attempt"],
                 bag_id=bag if ok_align else None,
                 capture_sensor_ns=hdr_ns if ok_align else None, align_err_s=err,
-                map_digest=map_digest(mdir) if mdir else None)
+                map_digest=map_digest(mdir) if mdir else None,
+                level=plan.level, prior_deg=plan.prior_deg, local_radius_m=plan.radius_m,
+                capture_source="live" if live and bag is None else "bag")
             sh.offer(q)
         except Exception:                                 # 影子不许带坏生产
             log.exception("影子快照出错(不影响生产)")
