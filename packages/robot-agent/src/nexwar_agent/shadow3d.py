@@ -340,7 +340,14 @@ class U3Provider:
             void=str(d.get("void", "")), raw=d)
 
     async def close(self) -> None:
+        p = self._proc
         self.kill()
+        if p is not None:
+            # 收尸:不留僵尸进程,也不让事件循环关掉以后才回收管道
+            try:
+                await asyncio.wait_for(p.wait(), 2.0)
+            except (asyncio.TimeoutError, ProcessLookupError):
+                pass
 
 
 #: 3D-P0:三维核验 worker 的协议版本(与 ``nexwar_loc3d.protocol.SCHEMA`` 同一个;有测试核对)

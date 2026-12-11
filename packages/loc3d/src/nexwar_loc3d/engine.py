@@ -114,7 +114,10 @@ class U3Engine:
                        reason="地图清单摘要跟请求里的不一样(换图 / 错图)")
             out["identity"] = EV.identity(req, dig, None, worker)
             return finish()
-        cap, void, why = source.capture(req.t_ns, req.t_kind, req.local_s, req.map_dir)
+        try:
+            cap, void, why = source.capture(req.t_ns, req.t_kind, req.local_s, req.map_dir)
+        except Exception as exc:  # noqa: BLE001 - 取不到采集(录包坏 / 不在):这一条作废,进程不死
+            cap, void, why = None, "capture_error", f"{type(exc).__name__}: {exc}"[:300]
         out["identity"] = EV.identity(req, dig, cap, worker)
         if cap is None:
             out.update(status="void", void=void, reason=why)
