@@ -323,8 +323,12 @@ def test_原生采集身份_重打时间戳判无效_齐全判有效(maps):
                            native=native_of(i))
             ring.push_odom(T0 + i * 100_000_000, 0.0, 0.0, 0.0)
         return ring.capture(T0 + 29 * 100_000_000, "odom_header", 1.0, str(room))[0]
-    good = ring_with(lambda i: {"sensor_seq": i, "hw_stamp_ns": i * 100, "driver_boot": "b"})
+    good = ring_with(lambda i: {"sensor_seq": i, "hw_stamp_ns": i * 100, "driver_boot": "b",
+                                "clock_verified": True})
     assert EV.capture_physical(good)["status"] == "VALID"
+    # SRC-02:驱动级身份齐了、雷达时钟没核实 → 物理采集仍 UNKNOWN
+    unver = ring_with(lambda i: {"sensor_seq": i, "hw_stamp_ns": i * 100, "driver_boot": "b"})
+    assert EV.capture_physical(unver)["status"] == "UNKNOWN"
     stuck = ring_with(lambda i: {"sensor_seq": min(i, 20), "hw_stamp_ns": min(i, 20) * 100,
                                  "driver_boot": "b"})
     assert EV.capture_physical(stuck)["status"] == "INVALID"

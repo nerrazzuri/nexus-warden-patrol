@@ -1,0 +1,78 @@
+{
+ "frames_in": {
+  "front": 1196,
+  "rear": 1192
+ },
+ "captures": 2388,
+ "per_sensor_seq": {
+  "front": 1196,
+  "rear": 1192
+ },
+ "tap_counts": {},
+ "tap_seq_check": {
+  "ok": 2386
+ },
+ "pairer": {
+  "paired": 2366,
+  "ident_missing": 22
+ },
+ "paired_with_ident": {
+  "front": 1185,
+  "rear": 1181
+ },
+ "paired_unknown": {
+  "front": 11,
+  "rear": 11
+ },
+ "consumers": {
+  "u3_window": 119,
+  "scan2d_projection": 120
+ },
+ "leaf_refs": {
+  "resolved": 1418,
+  "unresolved": 0,
+  "cross_sensor": 0,
+  "unknown_level": 12,
+  "by_level": {
+   "observed": 1418,
+   "unknown": 12
+  }
+ },
+ "levels_seen": [
+  "observed"
+ ],
+ "d72_shape_example": [
+  {
+   "stream": "lidar:front",
+   "seq": 1,
+   "t_first_ns": 1776400693099995136,
+   "t_last_ns": 1776400693099995136,
+   "reuse": false,
+   "producer": "tap",
+   "epoch": "bagtap",
+   "level": "observed"
+  },
+  {
+   "stream": "lidar:front",
+   "seq": 2,
+   "t_first_ns": 1776400693199990034,
+   "t_last_ns": 1776400693199990034,
+   "reuse": false,
+   "producer": "tap",
+   "epoch": "bagtap",
+   "level": "observed"
+  }
+ ],
+ "unknown_ref_example": {
+  "stream": "lidar:front",
+  "seq": 0,
+  "t_first_ns": 1,
+  "t_last_ns": 1,
+  "reuse": false,
+  "producer": "none",
+  "epoch": "none",
+  "level": "unknown"
+ },
+ "bag": "nav-20261203-145355",
+ "seconds": 120.0
+}

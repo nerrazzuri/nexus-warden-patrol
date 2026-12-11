@@ -187,14 +187,19 @@ def capture_physical(cap: Any) -> dict[str, Any]:
         return item("NOT_RUN", "没有采集")
     g = cap.integrity
     nat = g.get("native") or {"available": False}
-    v = {"native": nat, "content_repeats": g.get("content_repeats", 0)}
+    v = {"native": nat, "content_repeats": g.get("content_repeats", 0),
+         "observed": g.get("observed") or {"available": False}}
     if not nat.get("available"):
+        # SRC-02:旁听节点的 observed 级身份只说明「话题上帧在前进」,不是物理采集证明
         return item("UNKNOWN", "驱动没给原生采集身份(传感器序号 / 硬件时间 / 驱动启动号):"
                                "判不了是不是真的新采集", **v)
     if nat.get("restamped") or nat.get("sensor_seq_not_increasing"):
         return item("INVALID", "原生身份显示旧扫描被重新打了时间戳 / 传感器序号没前进", **v)
     if nat.get("driver_boots", 1) > 1 or nat.get("fields_missing"):
         return item("INCOMPLETE", "窗口里驱动重启过 / 原生身份字段不全", **v)
+    if not nat.get("clock_verified"):
+        # SRC-02:驱动级身份齐了,但雷达时钟的时间语义 / 偏移 / 漂移 / 同步误差界没核实
+        return item("UNKNOWN", "驱动级身份齐全,但雷达时钟没核实:物理采集时刻判不了", **v)
     return item("VALID", **v)
 
 

@@ -48,7 +48,7 @@ class FakeSource:
                  "seq_gaps": 0, "neg_stamps": 0, "resends": 0, "reordered": 0}
         if self.native:
             integ["native"] = {"available": True, "restamped": 0, "sensor_seq_not_increasing": 0,
-                               "driver_boots": 1, "fields_missing": 0}
+                               "driver_boots": 1, "fields_missing": 0, "clock_verified": True}
         return Capture("bag:synthetic", int(t_ns), local_s, fr, od, integ), "", ""
 
 

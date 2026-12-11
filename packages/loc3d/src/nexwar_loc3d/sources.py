@@ -39,6 +39,25 @@ def content_digest(pts: np.ndarray) -> str:
     return hashlib.blake2b(a.tobytes(), digest_size=16).hexdigest()
 
 
+def observed_facts(frames: list[Frame]) -> dict[str, Any]:
+    """SRC-02:旁听节点 ``observed`` 级身份的事实(只说明话题上帧在前进;不是物理采集证明)。"""
+    ob = [f.observed for f in frames]
+    out: dict[str, Any] = {"n_with": sum(o is not None for o in ob), "n": len(frames)}
+    if not frames or any(o is None for o in ob):
+        out["available"] = False
+        return out
+    keys = {(o.get("sensor_id"), o.get("producer"), o.get("epoch")) for o in ob}
+    seqs = [o.get("seq") for o in ob]
+    gaps = sum(max(0, b - a - 1) for a, b in zip(seqs, seqs[1:], strict=False)
+               if isinstance(a, int) and isinstance(b, int))
+    back = sum(1 for a, b in zip(seqs, seqs[1:], strict=False)
+               if isinstance(a, int) and isinstance(b, int) and b <= a)
+    lvl = "observed" if all(o.get("level") == "observed" for o in ob) else "unknown"
+    out.update(available=True, level=lvl, producers=len(keys), seq_gaps=gaps,
+               seq_not_increasing=back)
+    return out
+
+
 def native_facts(frames: list[Frame]) -> dict[str, Any]:
     """原生采集身份(驱动给的传感器序号 / 硬件时间 / 驱动启动号)的事实;
     没有就记 ``available: False``。"""
@@ -53,7 +72,9 @@ def native_facts(frames: list[Frame]) -> dict[str, Any]:
     seq_back = sum(1 for a, b in zip(seqs, seqs[1:], strict=False)
                    if a is not None and b is not None and b <= a)
     return {"available": True, "restamped": restamp, "sensor_seq_not_increasing": seq_back,
-            "driver_boots": len(boots), "fields_missing": sum(
+            "driver_boots": len(boots),
+            "clock_verified": all(n.get("clock_verified") is True for n in nat),
+            "fields_missing": sum(
                 1 for n in nat if n.get("sensor_seq") is None or n.get("hw_stamp_ns") is None)}
 
 
@@ -71,7 +92,8 @@ def frame_integrity(frames: list[Frame], t0: int, t1: int, *, period_s: float = 
             "expected_frames": int(round((t1 - t0) / 1e9 / period_s)),
             "max_gap_s": round(max(gaps), 4), "seq_gaps": int(seq_gaps),
             "period_s": period_s, "content_repeats": int(repeats),
-            "content_hashed": sum(c is not None for c in cs), "native": native_facts(frames)}
+            "content_hashed": sum(c is not None for c in cs), "native": native_facts(frames),
+            "observed": observed_facts(frames)}
 
 
 # ------------------------------------------------------------------ 录包
@@ -178,8 +200,10 @@ class RingSource:
         self._bad: deque[tuple[int, str]] = deque(maxlen=256)
 
     def push_scan(self, stamp_ns: int, pts_lidar: np.ndarray, *, recv_ns: int | None = None,
-                  seq: int | None = None, native: dict[str, Any] | None = None) -> bool:
-        """``recv_ns`` = 本机**单调钟**收到时刻(缓冲滞后用);``native`` = 驱动给的原生身份(可无)。"""
+                  seq: int | None = None, native: dict[str, Any] | None = None,
+                  observed: dict[str, Any] | None = None) -> bool:
+        """``recv_ns`` = 本机**单调钟**收到时刻(缓冲滞后用);``native`` = 驱动给的原生身份(可无);
+        ``observed`` = 旁听节点的采集身份引用(SRC-02,可无;身份晚到用 :meth:`attach_observed`)。"""
         import time as _t
         if recv_ns is None:
             recv_ns = _t.monotonic_ns()
@@ -200,13 +224,26 @@ class RingSource:
                 return False
             p = np.asarray(pts_lidar, dtype=float)
             p = p[np.isfinite(p).all(1)] if len(p) else p.reshape(0, 3)
-            self._frames.append(Frame(stamp_ns, p, recv_ns, seq, dig, native))
+            self._frames.append(Frame(stamp_ns, p, recv_ns, seq, dig, native, observed))
             self.stats["frames"] += 1
             while self._frames and (len(self._frames) > self.max_frames
                                     or stamp_ns - self._frames[0].stamp_ns > self.keep_ns):
                 self._frames.popleft()
                 self.stats["evicted"] += 1
             return True
+
+    def attach_observed(self, stamp_ns: int, observed: dict[str, Any]) -> bool:
+        """SRC-02:身份比点云晚到 —— 按报文头时间严格相等补到缓冲里那一帧上;找不到就不补。"""
+        with self._lk:
+            for f in reversed(self._frames):
+                if f.stamp_ns == stamp_ns:
+                    if f.observed is None:
+                        f.observed = dict(observed)
+                        return True
+                    return False
+                if f.stamp_ns < stamp_ns:
+                    return False
+        return False
 
     def push_odom(self, stamp_ns: int, x: float, y: float, yaw: float) -> bool:
         with self._lk:
@@ -250,7 +287,7 @@ class RingSource:
         # 缓冲里存雷达系点;安装外参按这次请求的地图(frames.json)转到机体系
         mount = mount_of(map_dir)
         frames = [Frame(f.stamp_ns, mount.to_base(f.pts) if len(f.pts) else f.pts, f.recv_ns,
-                        f.seq, f.content, f.native) for f in frames]
+                        f.seq, f.content, f.native, f.observed) for f in frames]
         integ = frame_integrity(frames, t0, t_ns, period_s=self.period_s)
         integ.update(t_kind=t_kind, t_req_ns=t_ns, neg_stamps=bad.count("neg"), ring=ring,
                      resends=bad.count("resend"), reordered=bad.count("reorder"),

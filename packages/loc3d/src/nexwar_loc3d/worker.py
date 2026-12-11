@@ -80,6 +80,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--live", action="store_true", help="订阅雷达 / 里程(机器人上;要 ROS)")
     ap.add_argument("--lidar-topic", default="/front_lidar")
     ap.add_argument("--odom-topic", default="/odom/mc_odom")
+    # SRC-02:旁听节点的采集身份话题(空 = 不接;接了也只是 observed 级,物理采集照旧 UNKNOWN)
+    ap.add_argument("--capture-topic", default="")
+    ap.add_argument("--sensor-id", default="front")
     a = ap.parse_args(argv)
     from nexwar_loc3d.engine import U3Engine, code_identity
     eng = U3Engine(bbs_cli=a.bbs_cli, cache=Path(a.cache), threads=a.threads,
@@ -89,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
         from nexwar_loc3d.ros_feed import start_feed
         from nexwar_loc3d.sources import RingSource
         ring = RingSource()
-        start_feed(ring, lidar_topic=a.lidar_topic, odom_topic=a.odom_topic)
+        start_feed(ring, lidar_topic=a.lidar_topic, odom_topic=a.odom_topic,
+                   capture_topic=a.capture_topic, sensor_id=a.sensor_id)
         sources["live"] = ring
     return serve(sys.stdin, eng, sources)
 

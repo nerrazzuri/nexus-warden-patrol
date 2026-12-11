@@ -31,8 +31,12 @@ class Frame:
     seq: int | None = None
     #: 点云内容摘要(来源算;同内容新时间戳 = 疑似驱动冻结 / 旧扫描重打时间戳)
     content: str | None = None
-    #: 原生采集身份(驱动给;没有 = None):``sensor_seq``、``hw_stamp_ns``、``driver_boot``
+    #: 原生采集身份(驱动给;没有 = None):``sensor_seq``、``hw_stamp_ns``、``driver_boot``;
+    #: SRC-02 起还要 ``clock_verified``(雷达时钟核实过)才算物理采集
     native: dict[str, Any] | None = None
+    #: SRC-02:旁听节点给的 ``observed`` 级采集身份引用(``sensor_evidence.InputRef`` 的字段);
+    #: **不是**原生身份,永远不进 ``native``,不能让物理采集变 VALID
+    observed: dict[str, Any] | None = None
 
 
 @dataclass
