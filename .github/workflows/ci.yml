@@ -53,7 +53,7 @@ jobs:
       matrix:
         include:
           - group: contract
-            paths: packages/contract/tests packages/adapter-sim/tests packages/adapter-d1max/tests packages/localizer/tests
+            paths: packages/contract/tests packages/adapter-sim/tests packages/adapter-d1max/tests packages/adapter-d1ultra/tests packages/localizer/tests
           - group: agent
             paths: packages/robot-agent/tests
           - group: site
@@ -68,7 +68,8 @@ jobs:
       - name: 装(跟开发机的 .venv 一样,可编辑安装)
         run: |
           python -m pip install -e ".[dev]" -e "packages/contract[mqtt]" -e packages/adapter-sim \
-            -e packages/adapter-d1max -e "packages/localizer[build]" -e packages/robot-agent \
+            -e packages/adapter-d1max -e packages/adapter-d1ultra \
+            -e "packages/localizer[build]" -e packages/robot-agent \
             -e packages/site-node
       - name: 测
         run: python -m pytest -p no:cacheprovider --tb=short --durations=15 ${{ matrix.paths }}
@@ -188,7 +189,8 @@ jobs:
       - name: 装
         run: |
           python -m pip install -e ".[dev]" -e "packages/contract[mqtt]" -e packages/adapter-sim \
-            -e packages/adapter-d1max -e "packages/localizer[build]" -e packages/robot-agent \
+            -e packages/adapter-d1max -e packages/adapter-d1ultra \
+            -e "packages/localizer[build]" -e packages/robot-agent \
             -e packages/site-node
       - name: 测(全量)
         # SF8(开发阶段 4):这一层装了 mosquitto,真 broker 测试找不到它就判失败,不许静悄悄跳过
