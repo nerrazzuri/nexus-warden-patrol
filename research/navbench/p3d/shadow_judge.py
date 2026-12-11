@@ -25,6 +25,7 @@ from bisect import bisect_right
 from pathlib import Path
 
 MIN_PTS, MIN_SECTORS, MAX_INPUT_AGE, T_MAX, TRUTH_DT = 2000, 3, 1.0, 30.0, 0.5
+INTERF_P99_RATIO, PERIOD_DEADLINE_MS = 1.2, 150.0     # v3 resource-interference JUDGE test parameters (not production)
 ALLOWED_WRITES = {"/shadow_gloc/log"}
 
 
@@ -34,7 +35,43 @@ def at(log, t):
     return log[i] if i >= 0 else None
 
 
-def judge(shadow, prod, base, truth=None):
+def span(log, t0, t1):
+    """production records in effect at any time in [t0, t1] (the one in effect at t0 plus all inside)"""
+    first = at(log, t0)
+    return ([first] if first else []) + [r for r in log if t0 < r["t"] <= t1]
+
+
+def pct(xs, q):
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(round(q * (len(xs) - 1))))]
+
+
+def interference(timing, base_timing):
+    """v3: per loop, compare production period distribution with shadow ON vs OFF (same replay).
+    timing rows: {loop, t, period_ms}. Missing timing on either side -> UNKNOWN (never a pass)."""
+    if not timing or not base_timing:
+        return {"verdict": "UNKNOWN", "why": "production timing log missing"}
+    res, bad = {}, []
+    for loop in sorted({r["loop"] for r in base_timing} | {r["loop"] for r in timing}):
+        on = [r["period_ms"] for r in timing if r["loop"] == loop]
+        off = [r["period_ms"] for r in base_timing if r["loop"] == loop]
+        if not on or not off:
+            res[loop] = "missing"
+            bad.append(f"{loop}:missing")
+            continue
+        p_on, p_off = pct(on, 0.99), pct(off, 0.99)
+        new_over = sum(x > PERIOD_DEADLINE_MS for x in on) - sum(x > PERIOD_DEADLINE_MS for x in off)
+        res[loop] = {"p99_on": p_on, "p99_off": p_off, "max_on": max(on), "max_off": max(off), "new_overruns": new_over}
+        if p_on > INTERF_P99_RATIO * p_off:
+            bad.append(f"{loop}:p99")
+        if new_over > 0:
+            bad.append(f"{loop}:new_overruns")
+    if any(b.endswith("missing") for b in bad):
+        return {"verdict": "UNKNOWN", "why": bad, "loops": res}
+    return {"verdict": "RESOURCE_INTERFERENCE" if bad else "NO_RESOURCE_INTERFERENCE", "why": bad, "loops": res}
+
+
+def judge(shadow, prod, base, truth=None, timing=None, base_timing=None):
     out, seen, last = [], set(), {}
     for s in shadow:
         v = {"req_id": s["req_id"], "layer": None, "why": []}
@@ -42,10 +79,13 @@ def judge(shadow, prod, base, truth=None):
         if s["req_id"] in seen:
             v["why"].append("duplicate_req_id")
         seen.add(s["req_id"])
-        if p0 is None or s["map_digest"] != p0["map_digest"] or p1 is None or s["map_digest"] != p1["map_digest"]:
-            v["why"].append("map_digest_mismatch_or_changed")
-        if p0 is None or s["session"] != p0["session"] or p1 is None or s["session"] != p1["session"]:
-            v["why"].append("session_mismatch_or_changed")
+        sp = span(prod, s["t_req"], s["t_done"])              # v3: whole query interval, not only its two ends
+        if p0 is None or p1 is None:
+            v["why"].append("no_production_record_for_query_interval")
+        if any(r["map_digest"] != s["map_digest"] for r in sp):     # v3b: one check over [t_req, t_done]
+            v["why"].append("map_digest_mismatch_at_or_during_query")
+        if any(r["session"] != s["session"] for r in sp):
+            v["why"].append("session_mismatch_at_or_during_query")
         if s["epoch"] in last and s["seq"] <= last[s["epoch"]]:
             v["why"].append("seq_not_increasing_in_epoch")
         last[s["epoch"]] = max(s["seq"], last.get(s["epoch"], -1))
@@ -78,7 +118,8 @@ def judge(shadow, prod, base, truth=None):
     key = lambda r: (r["t"], r.get("permit"), r.get("permit_id"), tuple(r.get("pose") or ()), r.get("session"), r.get("map_digest"))  # noqa: E731
     diff = [i for i, (a, b) in enumerate(zip(prod, base)) if key(a) != key(b)] + ([len(base)] if len(prod) != len(base) else [])
     bad_writes = sorted({w for s in shadow for w in s.get("writes", []) if w not in ALLOWED_WRITES})
-    run = {"non_interference": not diff and not bad_writes, "prod_diff_idx": diff[:5], "bad_writes": bad_writes}
+    run = {"non_interference": not diff and not bad_writes, "prod_diff_idx": diff[:5], "bad_writes": bad_writes,
+           "resource": interference(timing, base_timing)}
     return out, run
 
 
@@ -97,13 +138,17 @@ def cases():
     import copy
     C = []
 
-    def mk(name, expect, expect_ni=True, f=None):
+    def mk(name, expect, expect_ni=True, f=None, res="NO_RESOURCE_INTERFERENCE", tf=None):
         prod, rec, truth = _base()
         shadow = [rec]
         base = copy.deepcopy(prod)
         if f:
             prod, shadow, base, truth = f(prod, shadow, base, truth)
-        C.append((name, expect, expect_ni, shadow, prod, base, truth))
+        tm = [{"loop": lp, "t": i * 0.05, "period_ms": 50.0 + (i % 7)} for lp in ("loc", "ctl") for i in range(400)]
+        btm = copy.deepcopy(tm)
+        if tf:
+            tm, btm = tf(tm, btm)
+        C.append((name, expect, expect_ni, shadow, prod, base, truth, tm, btm, res))
 
     mk("normal_correct", ["CORRECT"])
     mk("no_truth", ["CORRECTNESS_UNKNOWN"], f=lambda p, s, b, t: (p, s, b, None))
@@ -134,6 +179,19 @@ def cases():
                 r["session"] = "S0"
         return p, s, b, t
     mk("request_in_other_session_then_back", ["IDENTITY"], f=other_sess_at_req)
+    def mid_map(p, s, b, t):                    # v3: changed during the query, restored before t_done
+        for r in p + b:
+            if 12 <= r["t"] < 18:
+                r["map_digest"] = "M2"
+        return p, s, b, t
+    mk("map_changed_mid_query_then_restored", ["IDENTITY"], f=mid_map)
+
+    def mid_sess(p, s, b, t):
+        for r in p + b:
+            if 12 <= r["t"] < 18:
+                r["session"] = "S9"
+        return p, s, b, t
+    mk("session_changed_mid_query_then_restored", ["IDENTITY"], f=mid_sess)
     mk("late_result", ["FRESHNESS"], f=lambda p, s, b, t: (p, [dict(s[0], t_done=45.0)], b, t))
     mk("pose_after_timeout", ["FRESHNESS"], f=lambda p, s, b, t: (p, [dict(s[0], outcome="timeout")], b, t))
     mk("timeout_no_pose", ["OK_NO_RESULT"], f=lambda p, s, b, t: (p, [dict(s[0], outcome="timeout", best=None)], b, t))
@@ -159,18 +217,32 @@ def cases():
         return p, s, b, t
     mk("production_sequence_altered", ["CORRECT"], expect_ni=False, f=altered)
     mk("production_record_dropped", ["CORRECT"], expect_ni=False, f=lambda p, s, b, t: (p[:-1], s, b, t))
+
+    def slow(tm, btm):                          # v3: P99 of the control loop degraded with shadow on
+        return [dict(r, period_ms=r["period_ms"] * 1.5) if r["loop"] == "ctl" and r["t"] % 1.0 < 0.2 else r for r in tm], btm
+    mk("resource_p99_degraded", ["CORRECT"], res="RESOURCE_INTERFERENCE", tf=slow)
+
+    def overrun(tm, btm):                       # one new overrun, P99 unchanged
+        tm = list(tm)
+        tm[10] = dict(tm[10], period_ms=400.0)
+        return tm, btm
+    mk("resource_new_overrun", ["CORRECT"], res="RESOURCE_INTERFERENCE", tf=overrun)
+    mk("resource_timing_missing", ["CORRECT"], res="UNKNOWN", tf=lambda tm, btm: ([], btm))
+    mk("resource_loop_missing_on", ["CORRECT"], res="UNKNOWN",
+       tf=lambda tm, btm: ([r for r in tm if r["loop"] != "ctl"], btm))
     return C
 
 
 def selftest(out: Path):
     rows, ok = [], 0
-    for name, expect, expect_ni, shadow, prod, base, truth in cases():
-        v, run = judge(shadow, prod, base, truth)
+    for name, expect, expect_ni, shadow, prod, base, truth, tm, btm, eres in cases():
+        v, run = judge(shadow, prod, base, truth, tm, btm)
         got = [x["layer"] for x in v]
-        good = got == expect and run["non_interference"] == expect_ni
+        good = got == expect and run["non_interference"] == expect_ni and run["resource"]["verdict"] == eres
         ok += good
         rows.append({"case": name, "expect": expect, "got": got, "expect_non_interference": expect_ni,
-                     "got_non_interference": run["non_interference"], "pass": good, "detail": v, "run": run})
+                     "got_non_interference": run["non_interference"], "expect_resource": eres,
+                     "got_resource": run["resource"]["verdict"], "pass": good, "detail": v, "run": run})
     with out.open("w") as f:
         for r in rows:
             f.write(json.dumps(r) + "\n")
