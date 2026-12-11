@@ -236,37 +236,59 @@ def test_cx_digest_binding_D81看到的改动三维影子也当不同的图(maps
     assert e.value.void == "map_mismatch"
 
 
-def test_cx_快照_不可变_stat只作提示_原目录改了不影响(maps, tmp_path):
+def test_cx_快照_不可变_每次加载全量核_原目录改了不影响(maps, tmp_path):
+    """第 4 轮 D3 改:stat 不再当复用依据(第 3 轮这条断言「stat 对上就复用」恰是 RES 认定的缺陷)。"""
     room, _ = maps["room"]
     d = tmp_path / "m"
     shutil.copytree(room, d)
     ident = loc3dreq.ident_of(d, d81_digest(d))
     s1 = snapshot(d, ident, tmp_path / "c")
-    assert s1.verified_full and s1.digest_d63 == manifest_digest(d)
+    assert s1.verified_full and not s1.reused and s1.digest_d63 == manifest_digest(d)
     assert not (s1.path / "superlio_map.pcd").stat().st_mode & 0o222      # 只读
     s2 = snapshot(d, ident, tmp_path / "c")
-    assert not s2.verified_full                                            # stat 对上:复用
+    assert s2.verified_full and s2.reused                                  # 复用也是全量核过的
     (d / "build.json").write_text("{}")                                    # 原目录改了
     assert d81_digest(s2.path) == ident.digest                              # 快照不变
-    p = s2.path / "floor.yaml"                                             # 快照被动过 → 重新全量核
+    p = s2.path / "floor.yaml"                                             # 快照被动过 → 全量核出来
     p.chmod(0o644)
     p.write_text(p.read_text() + "\n")
     with pytest.raises(MapIdentityError):
         snapshot(d, ident, tmp_path / "c")                                 # 原目录也变了:对不上
 
 
-def test_旧图离线迁移_不改原目录_没标定拒(maps, tmp_path):
+def _cal(tmp_path, cid="cal-1", model="d1max", **kw):
+    rec = {"calibration_id": cid, "robot_model": model, "robot_serial": "SN-TEST-ONLY",
+           "sensor": "lidar_top", "method": "target_board", "performed_at": "2026-12-01",
+           "data_sha256": "0" * 64, **kw}
+    p = tmp_path / f"{cid}-{model}.json"
+    p.write_text(json.dumps(rec))
+    return p
+
+
+def test_旧图离线迁移_不改原目录_要真实标定记录(maps, tmp_path):
+    """第 4 轮 D5:只填标定编号不算标定 —— 要标定记录文件(字段齐、不是占位 / 合成)。"""
     room, _ = maps["room"]
     d = tmp_path / "legacy"
     shutil.copytree(room, d)
     before = {p.name: p.read_bytes() for p in d.iterdir()}
-    with pytest.raises(ValueError):
-        migrate_legacy(d, tmp_path / "store", map_id="hall", version="v1", calibration_ids=[])
+    with pytest.raises(MapIdentityError):
+        migrate_legacy(d, tmp_path / "store", map_id="hall", version="v1", calibration_records=[])
+    with pytest.raises(MapIdentityError, match="占位"):
+        migrate_legacy(d, tmp_path / "store", map_id="hall", version="v1",
+                       calibration_records=[_cal(tmp_path, placeholder=True)])
+    bad = tmp_path / "ids-only.json"
+    bad.write_text(json.dumps({"calibration_id": "cal-1"}))
+    with pytest.raises(MapIdentityError, match="缺字段"):
+        migrate_legacy(d, tmp_path / "store", map_id="hall", version="v1",
+                       calibration_records=[bad])
     out = migrate_legacy(d, tmp_path / "store", map_id="hall", version="v1",
-                         calibration_ids=["cal-1"])
+                         calibration_records=[_cal(tmp_path)])
     assert {p.name: p.read_bytes() for p in d.iterdir()} == before          # 原目录一字未改
     m = json.loads(out.read_text())
     assert m["digest"] == d81_digest(d) and m["digest_alg"] == "tree_sha256/v1"
+    assert m["calibration_ids"] == ["cal-1"]
+    assert m["calibration_evidence"][0]["robot_model"] == "d1max"
+    assert len(m["calibration_evidence"][0]["record_sha256"]) == 64
     from nexwar_loc3d.mapident import load_manifest
     assert load_manifest(d, tmp_path / "store", ("hall", "v1"))["digest"] == m["digest"]
     assert load_manifest(d) is None                                          # 原目录里没有清单

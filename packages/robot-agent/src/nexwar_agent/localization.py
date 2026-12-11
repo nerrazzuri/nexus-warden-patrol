@@ -167,7 +167,8 @@ class OdomAnchor:
         self.reason = reason
         self._void(reason)
 
-    def update(self, odom: tuple[float, float, float], odom_ok: bool = True) -> None:
+    def update(self, odom: tuple[float, float, float], odom_ok: bool = True, *,
+               stamp_ns: int | None = None, frame_id: str | None = None) -> None:
         """每拍喂一次里程:累计走过的距离;一拍挪太多、转太多就当里程跳了。
 
         **里程不新鲜过就作废**(W00c6e 内审):运控、旁路重启必然有一段不新鲜,回来时里程可能归零了 ——

@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from nexwar_contract.errors import ContractError
@@ -65,18 +65,30 @@ class MapManifest:
     #: 建图用的那台(那几台)雷达的标定身份;定位时要跟当前雷达标定对得上
     calibration_ids: tuple[str, ...]
     schema: str = SCHEMA
+    #: 第 4 轮 D5:真实标定记录的摘要(见 :func:`nexwar_contract.map_identity.calibration_record`)
+    calibration_evidence: tuple[dict[str, Any], ...] = field(default=(), hash=False)
+    #: 第 4 轮 D6:预留层(只预留,不实现)
+    layers: dict[str, Any] = field(default_factory=dict, hash=False, compare=False)
 
     def to_wire(self) -> dict[str, Any]:
         d = asdict(self)
         d["calibration_ids"] = list(self.calibration_ids)
+        if self.calibration_evidence:
+            d["calibration_evidence"] = [dict(e) for e in self.calibration_evidence]
+        else:
+            d.pop("calibration_evidence")
+        if not self.layers:
+            d.pop("layers")
         return d
 
 
 def parse_map_manifest(d: Any) -> MapManifest:
     what = "地图清单"
     _schema(d, what)
+    # 第 4 轮:``layers``(预留层,只能是 reserved)、``calibration_evidence``(真实标定记录的摘要)
+    # 是可选字段;旧解析器见到会整条拒(= 当旧图,自动选择一律拒),安全方向
     _no_extra(d, {"schema", "map_id", "version", "sensor_kind", "backend", "digest_alg", "digest",
-                  "calibration_ids"}, what)
+                  "calibration_ids", "layers", "calibration_evidence"}, what)
     kind = _s(d, "sensor_kind", what)
     if kind not in KINDS:
         raise ContractError(f"{what}:sensor_kind 要是 {KINDS}:{kind!r}")
@@ -89,8 +101,14 @@ def parse_map_manifest(d: Any) -> MapManifest:
     cal = d.get("calibration_ids")
     if not isinstance(cal, list) or not cal or not all(isinstance(c, str) and c for c in cal):
         raise ContractError(f"{what}:calibration_ids 要是非空字符串列表(没标定的图不能用)")
+    from nexwar_contract.map_identity import check_calibration_evidence, check_layers
+    check_layers(d.get("layers"))
+    check_calibration_evidence(d.get("calibration_evidence"), tuple(cal))
+    ev = d.get("calibration_evidence")
     return MapManifest(_s(d, "map_id", what), _s(d, "version", what), kind, be, alg,
-                       _s(d, "digest", what), tuple(cal))
+                       _s(d, "digest", what), tuple(cal),
+                       calibration_evidence=tuple(dict(e) for e in ev) if ev else (),
+                       layers=dict(d.get("layers") or {}))
 
 
 def digests_comparable(a: MapManifest, b: MapManifest) -> bool:

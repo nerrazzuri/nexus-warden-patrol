@@ -22,7 +22,9 @@ from typing import Any
 
 SCHEMA = "loc3d/3"
 LEGACY_SCHEMAS = ("u3-shadow/1", "loc3d/2")
-LEVELS = ("known", "tracking", "local", "global")
+LEVELS = ("known", "tracking", "local", "global", "consistency")
+#: 第 4 轮 B2:只做轻量核验(``op = check``)的级别;``consistency`` = 对生产候选的一致性检查
+CHECK_LEVELS = ("known", "tracking", "consistency")
 FORMS = ("S", "L")
 SOURCES = ("bag", "live")
 MODES = ("engineered", "research_repro")
@@ -269,14 +271,16 @@ def parse_request(line: str | bytes) -> Request:
     elif w is not None:
         raise ProtocolError("bad_request", "只有 level = local 才带 window")
     if op == "check":
-        if mode != "engineered" or level not in ("known", "tracking"):
-            raise ProtocolError("bad_request", "轻量核验(check)只给工程模式的 known / tracking")
+        if mode != "engineered" or level not in CHECK_LEVELS:
+            raise ProtocolError("bad_request",
+                                "轻量核验(check)只给工程模式的 known / tracking / consistency")
         p = d.get("pose")
         if not isinstance(p, list) or len(p) != 3 or not all(_fin(v) for v in p):
             raise ProtocolError("bad_request", "check 要 pose [x, y, 航向度]")
         r.pose = (float(p[0]), float(p[1]), float(p[2]))
-    elif level in ("known", "tracking"):
-        raise ProtocolError("bad_request", "known / tracking 不做候选搜索(只能 op = check)")
+    elif level in CHECK_LEVELS:
+        raise ProtocolError("bad_request",
+                            "known / tracking / consistency 不做候选搜索(只能 op = check)")
     hint = d.get("prod2d_hint")
     if hint is not None:
         if not isinstance(hint, list) or not all(isinstance(h, list) and len(h) == 3

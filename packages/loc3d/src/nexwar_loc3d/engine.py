@@ -19,6 +19,17 @@
 输出的 ``seed`` 只是「可以给 Super-LIO 当初值」的候选,``authoritative: False``;
 worker 不覆盖权威位姿,
 也不签发许可。
+
+第 4 轮(B4–B6、E):
+- **工程结论和研究门分开**:每个形式多一项 ``engineering``(``role``、``usable``、``blockers``);研究门
+  ``research_gate`` 原样保留,只是研究口径。``seed`` 只在 ``engineering.usable`` 时给。
+- **L 是主输入,S 只当候选 / 诊断**:S 的 ``engineering.usable`` 永远是假、不给种子;L 不可用时
+  不拿 S 顶上。
+- 不给可自动使用的种子:身份证据不完整、物理采集 / 新鲜度 UNKNOWN、搜索没搜完、有歧义(全局要
+  歧义项有效且不过线;局部只在核过的窗口里判)、要升级全局。
+- **局部配置 ``local_eng/v2``**:T3 有界搜索 + 精配。T5 在严格窗口搜索充分性没证明之前**不跑、不进
+  局部完整性分母**(RES 9513ffdd:窗口模式实际搜超集、只回一个解,21 次局部里 0 次在窗内留下候选);
+  旧配置 ``local_eng/v1``(T3 + T5)的结果保留在 RES 报告里,新配置单独登记(``search.config``)。
 """
 from __future__ import annotations
 
@@ -51,6 +62,13 @@ from nexwar_loc3d.register import (
 #: 局部「没找到 → 升级全局」的影子参数(**没在 CAL 上标定**,只决定影子下一步问什么;不是生产阈值)
 ESC_MIN_INLIER = 0.7
 ESC_MAX_AMB = 0.9
+#: 第 4 轮 E:局部配置登记(旧配置结果不改,新配置单独登记;分母写明)
+LOCAL_CONFIG = "local_eng/v2"
+LOCAL_CONFIG_PREV = {"config": "local_eng/v1", "applicable": ["T3", "T5"],
+                     "finding": "RES 9513ffdd R-V2-05: T5 window mode searched a superset and "
+                                "returned 1 pose; 0/21 local runs kept an in-window T5 candidate"}
+#: 第 4 轮 B5:工程结论的影子参数(**未标定**;跟研究门数值相同但分开记,不是生产阈值)
+ENG_PARAMS = {"min_inlier": 0.7, "max_amb": 0.9, "calibrated": False}
 ESCALATE_POLICY = {"min_inlier": ESC_MIN_INLIER, "max_amb": ESC_MAX_AMB, "calibrated": False,
                    "note": "影子参数(照研究冻结工作点取值,未在 CAL 上标定);只决定是否另起全局查询"}
 
@@ -320,12 +338,18 @@ class U3Engine:
         budget = Budget(req.deadline_mono_ns)
         if req.op != "warm" and budget.expired():
             return void_reply(req.req_id, "timeout", "排队时就过了截止", req, worker=worker)
-        st = self.warm(req.map_identity, req.map_dir)
         if req.op == "warm":
+            st = self.warm(req.map_identity, req.map_dir)
             return {"schema": SCHEMA, "req_id": req.req_id, "status": "warm", "void": "",
                     "warm": st, "forms": {}, "worker": worker, **echo(req)}
-        if st != "ready":
-            v, why = self.warm_status(req.map_identity)
+        # 第 4 轮(RES warm_switch_and_same_name):查询**不切图** —— 只认当前槽位。切图只走 warm;
+        # 一条旧身份的迟到查询不许把已经预热好的当前图挤掉(单槽位)
+        v, why = self.warm_status(req.map_identity)
+        if v != "ready":
+            with self._lk:
+                cur = self._want != (req.map_identity.digest_alg, req.map_identity.digest)
+            if cur and v == "warming":
+                why = "不是当前预热的图(查询不切图;切图只走 warm)"
             return void_reply(req.req_id, "map_not_ready" if v == "warming" else v, why, req,
                               worker=worker)
         with self._lk:
@@ -373,6 +397,9 @@ class U3Engine:
         out["resources"] = _usage(ru0, ruc0)
         out["escalate"] = _escalate_all(out["forms"]) if (
             out["status"] == "done" and req.level == "local" and req.op == "query") else None
+        if out["status"] == "done" and req.op == "query":
+            for form, ev in out["forms"].items():
+                _engineering(ev, form, out.get("identity"), req)
         return out
 
     def _base_eng(self, req: Request, cap: Any, form: str, budget: Budget,
@@ -429,14 +456,18 @@ class U3Engine:
             budget.check(f"{form}/T1")
             runs["T1"] = B.t1.run(B.m, q.wall)
         else:
-            applicable = ("T3", "T5")
+            applicable = ("T3",)                   # 第 4 轮 E:local_eng/v2 = T3 有界 + 精配
             runs["T1"] = SourceRun("T1", status="SKIPPED", search_range={
                 "kind": "not_repeated", "prod2d_hint": req.prod2d_hint},
                 reason="局部:不重复生产二维全图搜索(生产这一步已有的二维结果只记)")
         budget.check(f"{form}/T3")
         runs["T3"] = B.t3.run_eng(B.m, q.Q, budget, win)
         budget.check(f"{form}/T5")
-        if B.t5 is None:
+        if win is not None:
+            runs["T5"] = SourceRun("T5", status="SKIPPED", search_range={
+                "kind": "window_sufficiency_unproven", "config": LOCAL_CONFIG},
+                reason="局部:T5 严格窗口搜索的充分性没证明,不跑、不计入局部完整性")
+        elif B.t5 is None:
             runs["T5"] = SourceRun("T5", status="NOT_RUN", reason="没配 bbs_cli2(工程模式)")
         else:
             runs["T5"] = B.t5.run(B.m, q.Q, budget, win, cap_ms=req.bbs_tmo_ms)
@@ -445,6 +476,9 @@ class U3Engine:
         rows, wstats = per_source_rows_eng(B.m, q.Q, runs, budget, win)
         pl = pool(rows, applicable)
         ev["search"] = EV.search_eng(runs, req.level, applicable, win, wstats)
+        if win is not None:
+            ev["search"]["config"] = LOCAL_CONFIG
+            ev["search"]["config_prev"] = LOCAL_CONFIG_PREV
         ev["per_source"] = _per(rows)
         if win is not None:
             ev["prior_seeded"] = prior_seeded(B.m, q.Q, win, budget)
@@ -478,6 +512,54 @@ class U3Engine:
         elif not ok:
             ev["seed_withheld"] = "位置没记有效 / 要升级全局:不给种子"
         return ev
+
+
+# ==================================================================== 第 4 轮:工程结论
+def _engineering(ev: dict[str, Any], form: str, ident: dict[str, Any] | None, req: Request
+                 ) -> None:
+    """工程结论(跟研究门分开):能不能当「可自动使用的种子」。不能就把种子拿掉、写明卡在哪。"""
+    blk: list[str] = []
+    if form != "L":
+        blk.append("S_candidate_diagnostic_only")
+    if (ident or {}).get("status") != "VALID":
+        blk.append(f"identity_{str((ident or {}).get('status')).lower()}")
+    want = {"input_integrity": ("VALID",), "capture_physical": ("VALID",),
+            "freshness": ("VALID", "NOT_APPLICABLE"), "search": ("VALID",),
+            "position": ("VALID",), "heading": ("VALID",)}
+    for k, ok in want.items():
+        st = (ev.get(k) or {}).get("status")
+        if st not in ok:
+            blk.append(f"{k}_{str(st).lower()}")
+    win = req.window if req.level == "local" else None
+    amb = ev.get("global_ambiguity") or {}
+    ar = amb.get("amb_ratio")
+    if win is None:
+        if amb.get("status") != "VALID":
+            blk.append(f"ambiguity_{str(amb.get('status')).lower()}")
+        elif ar is not None and float(ar) > ENG_PARAMS["max_amb"]:
+            blk.append("ambiguous")
+    elif ar is not None and float(ar) > ENG_PARAMS["max_amb"]:
+        blk.append("ambiguous_in_window")
+    elif win is not None and not win.verified:
+        blk.append("window_not_verified")
+    inl = (ev.get("position") or {}).get("inlier")
+    if isinstance(inl, (int, float)) and float(inl) < ENG_PARAMS["min_inlier"]:
+        blk.append("fit_low")
+    if (ev.get("escalate") or {}).get("to"):
+        blk.append("escalate_global")
+    ev["engineering"] = {
+        "role": "primary" if form == "L" else "candidate_diagnostic", "usable": not blk,
+        "blockers": blk, "params": ENG_PARAMS,
+        "ambiguity_scope": "window" if win is not None else "whole_map",
+        # 第 4 轮 B3:局部结果的唯一性只在窗口里成立 —— 前提是窗口(历史锚点 + 里程)本身对;
+        # 锚点若来自生产的误接受,窗口里照样「找得到」那个错位置。这一条交给使用方,不冒充全图唯一
+        "uniqueness": "window_only" if win is not None else "whole_map",
+        "note": "工程结论(影子参数未标定);research_gate 只是研究口径,不决定种子"}
+    if blk and ev.get("seed") is not None:
+        ev["seed"] = None
+        ev["seed_withheld"] = "; ".join(blk)
+    elif blk and not ev.get("seed_withheld"):
+        ev["seed_withheld"] = "; ".join(blk)
 
 
 # ==================================================================== 小工具

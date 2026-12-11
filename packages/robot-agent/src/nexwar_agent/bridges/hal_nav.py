@@ -408,7 +408,13 @@ class HalNavBackend(NavBackend):
         #: 头尾方向(W11a、W09i):狗头为前、或者狗尾为前且后雷达标过、配了避障,才自己走。
         self.head = getattr(health, "head", "unknown")
         self._odom_seen(odom)
-        self.anchor.update((odom.x, odom.y, odom.yaw), self.odom_ok)
+        # 第 4 轮 A5:里程报文**自己的**时间戳 / 坐标系只喂影子的连续性契约(不改生产推算);HAL 读的
+        # 时刻(``stamp_kind == "read"``)不算 —— 判不了冻结,影子按 UNKNOWN
+        st = getattr(odom, "stamp_ms", None)
+        src = getattr(odom, "stamp_kind", "read") == "source" and isinstance(st, int) and st > 0
+        self.anchor.update((odom.x, odom.y, odom.yaw), self.odom_ok,
+                           stamp_ns=int(st) * 1_000_000 if src else None,
+                           frame_id=getattr(odom, "frame_id", None) or None)
         loc = LocStatus.CONTINUOUS_LOC if self.anchor.ok(self.odom_ok) else LocStatus.LOC_LOST
         if loc is not self._loc:
             prev, self._loc = self._loc, loc

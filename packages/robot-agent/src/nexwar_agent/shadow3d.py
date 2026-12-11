@@ -21,6 +21,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import time
 from collections import deque
@@ -101,6 +102,14 @@ class ShadowQuery:
     hint_deg: tuple[float, float, float] | None = None
     #: 整次定位尝试的绝对截止(单调钟纳秒);局部 → 全局升级用同一个,不延长
     attempt_deadline_ns: int | None = None
+    #: 第 4 轮 B2:这次查询干什么(``recovery_local`` / ``recovery_global`` / ``disambiguation`` /
+    #: ``consistency`` / ``tracking_check``);全局消歧之后对生产候选做一致性检查的位姿(x, y, 航向度)
+    purpose: str = ""
+    consistency_deg: tuple[float, float, float] | None = None
+    #: 第 4 轮 G:地图标定对本机机型适不适用(``VALID`` / ``UNKNOWN`` / ``INVALID``;空 = 没判)
+    calibration: str = ""
+    #: 第 4 轮 C2:交给影子的时刻(单调钟 ns;排队时间从这里算进截止)
+    offer_mono_ns: int | None = None
 
 
 @dataclass(frozen=True)
@@ -172,7 +181,7 @@ def map_digest(map_dir: str) -> str:
 
 
 #: D63 的阶段
-STAGES = ("find", "reloc", "commit_wait", "verify")
+STAGES = ("find", "reloc", "commit_wait", "verify", "track")
 
 
 class StubProvider:
@@ -374,6 +383,21 @@ class U3Provider:
 LOC3D_SCHEMA = "loc3d/3"
 #: 每次查询的预算(秒;单次查询截止 = min(整次尝试截止, 现在 + 这个))
 QUERY_BUDGET_S = 45.0
+#: 第 4 轮 C1:整次定位尝试的总预算(秒;影子参数,未标定)—— 尝试建立时定下绝对截止,排队、采集、
+#: 局部、升级全局、核验、收结果全部算在里面
+ATTEMPT_BUDGET_S = 90.0
+ENV_ATTEMPT_S = "NEXWAR_SHADOW3D_ATTEMPT_S"
+#: 第 4 轮 G:本机机型(``d1max`` / ``d1ultra``);不给 = 判不了标定适不适用
+ENV_ROBOT_MODEL = "NEXWAR_ROBOT_MODEL"
+
+
+def attempt_budget_s(env: dict[str, str] | None = None) -> float:
+    env = os.environ if env is None else env
+    try:
+        v = float(env.get(ENV_ATTEMPT_S) or ATTEMPT_BUDGET_S)
+    except ValueError:
+        v = ATTEMPT_BUDGET_S
+    return v if math.isfinite(v) and v > 0 else ATTEMPT_BUDGET_S
 #: 到截止还没回:再等这么久只为**清理**(杀进程、读掉迟到行),结果照样作废
 CLEANUP_GRACE_S = 1.0
 _BOOT: str | None = None
@@ -452,7 +476,10 @@ class Loc3DProvider(U3Provider):
         return p.pid if p is not None and p.returncode is None else None
 
     def deadline_for(self, q: ShadowQuery) -> int:
-        d = self._mono_ns() + int(self.query_budget_s * 1e9)
+        """单次截止 = min(整次尝试截止, **交给影子那一刻** + 单次预算)。
+        第 4 轮 C2:排队时间算进去。"""
+        base = q.offer_mono_ns if q.offer_mono_ns is not None else self._mono_ns()
+        d = int(base) + int(self.query_budget_s * 1e9)
         if q.attempt_deadline_ns is not None:
             d = min(d, int(q.attempt_deadline_ns))
         return d
@@ -489,7 +516,7 @@ class Loc3DProvider(U3Provider):
                                               else self.deadline_for(q))},
             "capture": cap, "local_s": self.local_s, "forms": list(self.forms),
             "level": q.level}
-        if q.level in ("known", "tracking"):
+        if q.level in ("known", "tracking", "consistency"):
             req["op"] = "check"
             req["pose"] = [float(v) for v in (q.check_pose_deg or (0.0, 0.0, 0.0))]
         elif q.level == "local":
@@ -524,7 +551,7 @@ class Loc3DProvider(U3Provider):
         super().kill()
 
     async def evaluate(self, q: ShadowQuery) -> ShadowResult:
-        if q.level in ("known", "tracking") and q.check_pose_deg is None:
+        if q.level in ("known", "tracking", "consistency") and q.check_pose_deg is None:
             self.stats["not_needed"] += 1
             return self._noresult("not_needed", f"{q.level}:没有当前位姿,不核")
         if q.level == "local" and q.window is None:
@@ -569,10 +596,10 @@ class Loc3DProvider(U3Provider):
         except Exception as exc:  # noqa: BLE001 - 进程坏了:杀掉,下次重起
             self.kill()
             return self._noresult("error", f"{type(exc).__name__}: {exc}")
-        return self.parse(d, req=req, received_ns=self._mono_ns())
+        return self.parse(d, req=req, received_ns=self._mono_ns(), calibration=q.calibration)
 
     def parse(self, d: Any, *, req: dict[str, Any] | None = None,
-              received_ns: int | None = None) -> ShadowResult:
+              received_ns: int | None = None, calibration: str = "") -> ShadowResult:
         if not isinstance(d, dict) or d.get("schema") != LOC3D_SCHEMA or "decision" in d:
             self.stats["bad_schema"] += 1
             sch = d.get("schema") if isinstance(d, dict) else "?"
@@ -602,31 +629,52 @@ class Loc3DProvider(U3Provider):
             return ShadowResult(provider=self.name, proxy=False, decision="no_result",
                                 void="", note="轻量核验:只有描述,没有接受 / 拒绝",
                                 raw=raw, evidence=evidence)
-        main = forms.get("L") if (forms.get("L") or {}).get("research_gate") else forms.get("S")
-        main = main or {}
+        # 第 4 轮 B4:**只有 L 是主输入**;L 不可用就是没有结论 —— S 只当候选 / 诊断,不顶上
+        main = forms.get("L") or {}
         gate = main.get("research_gate") or {}
         pos, hd = main.get("position") or {}, main.get("heading") or {}
-        problems = []
-        if (main.get("freshness") or {}).get("status") == "STALE":
-            problems.append("stale")
-        srch = (main.get("search") or {}).get("status")
-        if srch != "VALID":
-            problems.append(f"search_{str(srch).lower()}")
+        problems: list[str] = []
+        if not main or not gate:
+            problems.append("L_unavailable")
+        # 第 4 轮 B5 / B6:工程结论(worker 给的)跟研究门分开;客户端再逐项核一遍(纵深防御)
+        eng = main.get("engineering") or {}
+        if not eng.get("usable"):
+            problems += [f"eng:{b}" for b in (eng.get("blockers") or ["missing"])]
+        if (d.get("identity") or {}).get("status") != "VALID":
+            problems.append(f"identity_{str((d.get('identity') or {}).get('status')).lower()}")
+        st = {k: (main.get(k) or {}).get("status") for k in
+              ("freshness", "capture_physical", "input_integrity", "search")}
+        if st["freshness"] not in ("VALID", "NOT_APPLICABLE"):
+            problems.append(f"freshness_{str(st['freshness']).lower()}")
+        for k in ("capture_physical", "input_integrity", "search"):
+            if st[k] != "VALID":
+                problems.append(f"{k}_{str(st[k]).lower()}")
         if pos.get("status") != "VALID" or hd.get("status") != "VALID":
             problems.append("pose_not_valid")
         if not main.get("seed"):
             problems.append("no_seed")
+        cal = calibration
+        if cal and cal != "VALID":
+            problems.append(f"calibration_{cal.split(':')[0].lower()}")
         pose = None
         if not problems:
             import math as _m
             pose = (float(pos["x"]), float(pos["y"]), _m.radians(float(hd["yaw_deg"])))
-        incomplete = any(p.startswith("search_") or p == "stale" for p in problems)
+        incomplete = any(p.startswith("search_") or p.startswith("freshness_stale")
+                         for p in problems)
+        s_form = forms.get("S") or {}
         return ShadowResult(
             provider=self.name, proxy=False,
-            decision="no_result" if incomplete else str(gate.get("decision") or "no_result"),
-            pose=pose, registration={"research_gate": gate, "withheld": problems},
+            decision=str(gate.get("decision") or "no_result") if not problems else "no_result",
+            pose=pose, registration={"research_gate": gate, "withheld": problems,
+                                     "engineering": eng,
+                                     "S_diagnostic": {
+                                         "research_gate": (s_form.get("research_gate") or {}
+                                                           ).get("decision"),
+                                         "role": "candidate_diagnostic"}},
             degeneracy=dict(main.get("direction_degeneracy") or {}),
             note=("没搜完 / 过期:不算「没找到」;" if incomplete else "")
+            + ("证据不足:研究门结论不当可用结论;" if problems else "")
             + "研究门结论只用来记分歧;分项证据见 evidence",
             raw=raw, evidence=evidence, escalate=esc)
 
@@ -680,12 +728,13 @@ def provider_from_env(env: dict[str, str] | None = None) -> ShadowProvider:
 class _Log:
     """有界的 JSONL:满了换文件,最多留 :data:`LOG_KEEP` 个。写不进只记日志。"""
 
-    def __init__(self, d: Path) -> None:
+    def __init__(self, d: Path, stem: str = "shadow3d") -> None:
         self.dir = d
         self.n = 0
+        self.stem = stem
 
     def _path(self, i: int) -> Path:
-        return self.dir / f"shadow3d.{i}.jsonl"
+        return self.dir / f"{self.stem}.{i}.jsonl"
 
     def write(self, row: dict[str, Any]) -> None:
         try:
@@ -731,21 +780,35 @@ def map_identity(map_dir: str, map_ref: tuple[str, str] | None = None,
     """D81 地图身份(map_id, version, digest_alg, digest):读清单(地图目录里的,或旁路清单库里
     按 ``map_ref`` 找的),经 D81 解析校验。**不在这里重算摘要** —— 内容和身份对不对由 worker 在
     不可变快照上全量核。没有清单 → None(旧图,工程模式不算)。"""
-    from nexwar_contract.backend_manifest import parse_map_manifest
+    m = _manifest(map_dir, map_ref, env)
+    return None if m is None else (m.map_id, m.version, m.digest_alg, m.digest)
+
+
+def _manifest(map_dir: str, map_ref: tuple[str, str] | None, env: dict[str, str] | None
+              ) -> Any:
+    """第 4 轮 D1 / D2:规则只在 :mod:`nexwar_contract.map_identity`;每次重读(不缓存)。"""
+    from nexwar_contract.map_identity import read_manifest
     env = os.environ if env is None else env
-    cands = [Path(map_dir) / "map_manifest.json"] if map_dir else []
-    store = env.get(ENV_MANIFEST_STORE)
-    if store and map_ref is not None:
-        cands.append(Path(store) / str(map_ref[0]) / f"{map_ref[1]}.json")
-    for c in cands:
-        try:
-            if c.is_file():
-                m = parse_map_manifest(json.loads(c.read_text(encoding="utf-8")))
-                return (m.map_id, m.version, m.digest_alg, m.digest)
-        except Exception:  # noqa: BLE001 - 清单坏了 = 没有可用身份
-            log.warning("地图清单读不了:%s", c)
-            return None
-    return None
+    try:
+        return read_manifest(map_dir or None, store=env.get(ENV_MANIFEST_STORE),
+                             map_ref=map_ref)
+    except Exception:  # noqa: BLE001 - 清单坏了 = 没有可用身份
+        log.warning("地图清单读不了:%s / %s", map_dir, map_ref)
+        return None
+
+
+def map_calibration(map_dir: str, map_ref: tuple[str, str] | None = None,
+                    env: dict[str, str] | None = None) -> str:
+    """第 4 轮 G:这张图的标定能不能用在本机机型 →
+    ``VALID`` / ``UNKNOWN:原因`` / ``INVALID:原因``。"""
+    from nexwar_contract.map_identity import calibration_applies
+    env = os.environ if env is None else env
+    m = _manifest(map_dir, map_ref, env)
+    if m is None:
+        return "UNKNOWN:没有地图清单"
+    st, why = calibration_applies([dict(e) for e in m.calibration_evidence] or None,
+                                  env.get(ENV_ROBOT_MODEL))
+    return st if st == "VALID" else f"{st}:{why}"[:160]
 
 
 class Shadow3D:
@@ -783,16 +846,32 @@ class Shadow3D:
         self.identity_gen = 0
         self.identity_log: deque[tuple[int, str, float]] = deque(maxlen=50)
         self.probe: Callable[[], tuple[Any, ...]] | None = None
-        self.stats.update(revoked_gen=0, dropped_gen=0, escalated=0, busy_cancel=0)
+        #: 第 4 轮 C5:收结果那一刻的定位会话(运行时给);写进记录,区分「当前有效」和「历史诊断」
+        self.session_probe: Callable[[], Any] | None = None
+        #: 第 4 轮 F:身份变化事件流(落盘,不只是内存里的环形队列)
+        # 身份事件流放子目录 events/(影子目录里的 *.jsonl 仍只有影子记录,原有读法不受影响)
+        self._events = _Log(Path(log_dir) / "events", stem="identity_events")
+        self._att_dl: dict[str, int] = {}               # 第 4 轮 C1:尝试号 → 绝对截止
+        self._last_raw: ShadowResult | None = None
+        self.stats.update(revoked_gen=0, dropped_gen=0, escalated=0, busy_cancel=0,
+                          attempt_expired=0, identity_changed_at_accept=0,
+                          identity_unverifiable=0, consistency=0)
 
-    def on_identity_change(self, reason: str) -> int:
-        """换图 / 撤图 / 会话作废或换会话 / 后端代次变:代次 +1,撤销在算的,清空队列。不抛。"""
+    def on_identity_change(self, reason: str, *, kill: bool = True) -> int:
+        """换图 / 撤图 / 会话作废或换会话 / 后端代次变:代次 +1,撤销在算的,清空队列。不抛。
+
+        第 4 轮 C4 / C5:``kill=False``(会话提交):代次照样 +1,但在算的那条**算完**再归档成历史诊断
+        (同一次尝试提交前的结果可以存档,不当新会话的有效证据)。"""
         try:
             self.identity_gen += 1
             self.identity_log.append((self.identity_gen, str(reason)[:80], self._clock()))
+            self._events.write({"gen": self.identity_gen, "reason": str(reason)[:120],
+                                "mono_ns": time.monotonic_ns(), "wall_ms": int(time.time() * 1000),
+                                "inflight": self._inflight.qid if self._inflight else None,
+                                "queued": len(self._q)})
             self.stats["dropped_gen"] += len(self._q)
             self._q.clear()
-            if self._inflight is not None and not self._revoked:
+            if self._inflight is not None and not self._revoked and kill:
                 self._revoke(f"revoked_gen:{reason}"[:60])
         except Exception:
             log.exception("影子身份变更出错(不影响生产)")
@@ -815,6 +894,11 @@ class Shadow3D:
             if self._closed:
                 return
             self.stats["offered"] += 1
+            # 第 4 轮 C1 / C2:交给影子这一刻记下;没有整次尝试截止的(如跟踪核验)此刻定下 ——
+            # 排队时间算进截止,出队时不再重新计时
+            from dataclasses import replace as _rep
+            now_ns = time.monotonic_ns()
+            q = _rep(q, offer_mono_ns=now_ns, attempt_deadline_ns=self._attempt_deadline(q, now_ns))
             if q.gen != self.identity_gen:
                 # 快照之后身份已经变了(换图 / 会话作废 …):这条永久作废,不排队
                 self.stats["revoked_gen"] += 1
@@ -843,6 +927,32 @@ class Shadow3D:
             self._wake.set()
         except Exception:
             log.exception("影子 offer 出错(不影响生产)")
+
+    def _attempt_deadline(self, q: ShadowQuery, now_ns: int) -> int:
+        """第 4 轮 C1:一次尝试(``attempt_id``)**一个**绝对截止,第一次交来时定下,之后各阶段共用
+        (运行时给了就用运行时的;后来的阶段带来的更晚的截止不认)。运行时没给 → 此刻定:总预算 =
+        min(整次尝试预算, 提供者的单次预算)。"""
+        key = q.attempt_id or q.qid
+        got = self._att_dl.get(key)
+        if got is None:
+            if q.attempt_deadline_ns is not None:
+                got = int(q.attempt_deadline_ns)
+            else:
+                got = now_ns + int(attempt_budget_s() * 1e9)
+                df = getattr(self.provider, "deadline_for", None)
+                if callable(df):
+                    from dataclasses import replace as _rep
+                    try:
+                        got = min(got, int(df(_rep(q, offer_mono_ns=now_ns,
+                                                   attempt_deadline_ns=None))))
+                    except Exception:  # noqa: BLE001 - 算不了就用整次尝试预算
+                        pass
+            self._att_dl[key] = got
+            while len(self._att_dl) > 64:
+                self._att_dl.pop(next(iter(self._att_dl)))
+        elif q.attempt_deadline_ns is not None:
+            got = min(got, int(q.attempt_deadline_ns))
+        return got
 
     async def _run(self) -> None:
         while not self._closed:
@@ -902,18 +1012,31 @@ class Shadow3D:
             return
 
     async def _one(self, q: ShadowQuery) -> None:
-        if q.attempt_deadline_ns is None and hasattr(self.provider, "deadline_for"):
-            # 整次尝试的截止在第一次查询时定下;局部 → 全局升级沿用它(不延长)
-            from dataclasses import replace as _rep
-            q = _rep(q, attempt_deadline_ns=self.provider.deadline_for(q))
-        res = await self._one_q(q)
-        if res is not None and res.escalate == "global" and q.level == "local" \
-                and not self._revoked and q.gen == self.identity_gen:
-            from dataclasses import replace as _rep
+        from dataclasses import replace as _rep
+        if q.attempt_deadline_ns is None:
+            # 不经 offer 直接进来的(测试):此刻定下;正常路径在 offer 时已经定了
+            now_ns = time.monotonic_ns()
+            q = _rep(q, offer_mono_ns=q.offer_mono_ns or now_ns,
+                     attempt_deadline_ns=self._attempt_deadline(q, now_ns))
+        await self._one_q(q)
+        raw = self._last_raw
+        live = not self._revoked and q.gen == self.identity_gen
+        # 升级看 worker 的结论(局部没找到)和身份有没有变;这一条证据算不算有效另记(不足照样记不足)
+        if raw is not None and raw.escalate == "global" and q.level == "local" and live:
             self.stats["escalated"] += 1
             q2 = _rep(q, qid=f"{q.qid}/global", level="global", window=None,
-                      window_trust_json="")
+                      window_trust_json="", purpose="recovery_global",
+                      offer_mono_ns=time.monotonic_ns())
             await self._one_q(q2)
+            live = not self._revoked and q.gen == self.identity_gen
+        if q.consistency_deg is not None and q.level == "global" and live:
+            # 第 4 轮 B2:全局消歧之后,对生产候选做一致性检查(只描述,不给接受;同一个尝试截止)
+            self.stats["consistency"] += 1
+            q3 = _rep(q, qid=f"{q.qid}/consistency", level="consistency", window=None,
+                      window_trust_json="", check_pose_deg=q.consistency_deg,
+                      purpose="consistency", consistency_deg=None,
+                      offer_mono_ns=time.monotonic_ns())
+            await self._one_q(q3)
 
     def _tree(self) -> dict[str, Any]:
         pid = getattr(self.provider, "pid", None)
@@ -923,6 +1046,12 @@ class Shadow3D:
             return {}
 
     async def _one_q(self, q: ShadowQuery) -> ShadowResult | None:
+        self._last_raw = None                          # 每条查询重新算(提前返回的不残留上一条)
+        if q.attempt_deadline_ns is not None and time.monotonic_ns() >= q.attempt_deadline_ns:
+            # 第 4 轮 C2:整次尝试的截止已经过了(含排队):不另起查询
+            self.stats["attempt_expired"] += 1
+            await self._write(q, None, "", {"wall_s": 0.0, "cpu_s": 0.0}, "attempt_expired")
+            return None
         t0, c0 = self._clock(), time.process_time()
         tr0 = self._tree()
         try:
@@ -953,17 +1082,36 @@ class Shadow3D:
             self.stats["error"] += 1
             res, err = None, f"提供者回的不是结果:{type(res).__name__}"
         discard = ""
+        # 第 4 轮 C7 / C8:收结果这一刻**同步**再核一次身份(探针只是辅助,不替代事件;这里补上
+        # 「探针间隔里没走钩子的变化」)。没有可靠的身份信号 → 证据不足,不假定连续。
+        ident_now = "UNKNOWN"
+        if self.probe is not None:
+            try:
+                ident_now = "VALID" if tuple(self.probe()) == self._key(q) else "CHANGED"
+            except Exception:  # noqa: BLE001
+                ident_now = "UNKNOWN"
         if self._revoked:
             discard = self._revoked                    # 撤销的:不管回了什么都不进对照
         elif q.gen != self.identity_gen:
             discard = "revoked_gen"                    # 算的时候身份变过(哪怕又变回来)
             self.stats["revoked_gen"] += 1
+        elif ident_now == "CHANGED":
+            discard = "identity_changed_at_accept"
+            self.stats["identity_changed_at_accept"] += 1
+            self.on_identity_change("probe_at_accept")
+        elif q.attempt_deadline_ns is not None and time.monotonic_ns() > q.attempt_deadline_ns:
+            discard = "late_attempt"                   # 收到时整次尝试的截止已过
         elif res is not None and res.void:
             discard = res.void
         elif (*self._key(q), q.loc_session) != self._latest:
             discard = "superseded"                     # 算的时候换了图 / 换了会话:迟到,不进对照
             self.stats["superseded"] += 1
+        elif ident_now != "VALID":
+            discard = "identity_unverifiable"
+            self.stats["identity_unverifiable"] += 1
+        cost["identity_at_accept"] = ident_now
         await self._write(q, res, err, cost, discard)
+        self._last_raw = res if discard in ("", "identity_unverifiable") else None
         return None if discard else res
 
     async def _write(self, q: ShadowQuery, res: ShadowResult | None, err: str,
@@ -973,10 +1121,19 @@ class Shadow3D:
                 self._manifests[q.map_dir] = await asyncio.to_thread(map_manifest, q.map_dir)
             except Exception:  # noqa: BLE001
                 self._manifests[q.map_dir] = {"dir": q.map_dir, "error": "算不了"}
+        sess_done = None
+        if self.session_probe is not None:
+            try:
+                sess_done = self.session_probe()
+            except Exception:  # noqa: BLE001
+                sess_done = "?"
         row = {"query": asdict(q), "manifest": self._manifests[q.map_dir],
                "shadow": asdict(res) if res is not None else None, "shadow_error": err,
                "cost": cost, "discard": discard,
-               "agree": "n/a" if discard else _agree(q, res)}
+               "agree": "n/a" if discard else _agree(q, res),
+               # 第 4 轮 C5:当前运行有效 / 同一尝试的历史诊断(身份变过、迟到)/ 作废
+               "evidence_class": _evidence_class(discard),
+               "gen_at_done": self.identity_gen, "session_at_done": sess_done}
         await asyncio.to_thread(self.log.write, row)
         self.stats["written"] += 1
 
@@ -995,6 +1152,20 @@ class Shadow3D:
                 await self._task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
+
+
+_HISTORICAL = ("revoked_gen", "revoked_map", "revoked_session", "revoked_before_offer",
+               "superseded", "identity_changed_at_accept", "late_attempt", "late")
+
+
+def _evidence_class(discard: str) -> str:
+    """第 4 轮 C5:``current_run``(当前运行有效证据)/ ``historical_diagnostic``
+    (身份变过、迟到:只存档,不作为新会话的有效证据)/ ``void``(没算 / 作废 / 证据不足)。"""
+    if not discard:
+        return "current_run"
+    if discard in _HISTORICAL or discard.startswith("revoked_gen:"):
+        return "historical_diagnostic"
+    return "void"
 
 
 def _agree(q: ShadowQuery, r: ShadowResult | None) -> str:

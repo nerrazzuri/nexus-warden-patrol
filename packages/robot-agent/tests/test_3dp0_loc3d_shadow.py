@@ -63,7 +63,10 @@ for line in sys.stdin:
             "heading": {"status": "VALID", "yaw_deg": 90.0},
             "search": {"status": "VALID"}, "freshness": {"status": "NOT_APPLICABLE"},
             "seed": {"x": 1.0, "y": 2.0, "yaw_deg": 90.0, "authoritative": False},
-            "direction_degeneracy": {"status": "VALID", "hmin": 1.0}}
+            "direction_degeneracy": {"status": "VALID", "hmin": 1.0},
+            # 第 4 轮:工程结论 + 分项证据齐(这个替身 = 「证据都有效」的 worker)
+            "input_integrity": {"status": "VALID"}, "capture_physical": {"status": "VALID"},
+            "engineering": {"role": "primary", "usable": True, "blockers": []}}
     out = {"schema": "loc3d/3", "req_id": r.get("req_id"), "status": "done", "void": "",
            "forms": {"L": form}, "identity": {"status": "VALID"}, **echo}
     if "oldschema" in how:
@@ -221,6 +224,7 @@ class _慢可杀:
 async def test_换图换会话_撤销正在算的那条(tmp_path, change, want):
     p = _慢可杀()
     s = Shadow3D(p, tmp_path)
+    s.probe = lambda: s._latest[:3]                        # 第 4 轮 C8:运行时的身份探针(跟着 offer)
     s.offer(_q(1))
     await asyncio.sleep(0.05)                               # 第 1 条在算
     q2 = dataclasses.replace(_q(2), qid="q2")

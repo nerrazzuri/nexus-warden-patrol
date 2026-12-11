@@ -158,6 +158,8 @@ FOUND = "found"
 LAG_WINDOW_S = 10.0
 #: 配里程:离那一刻最近的里程样本差过这么多就配不上(秒)。
 PAIR_TOL_S = 0.25
+#: 第 4 轮 A5:里程时间戳这么久不走 = 冻结(影子用;不是生产阈值)
+ODOM_FROZEN_S = 1.0
 #: 代理留多久的里程(秒):配得上的最晚到 + 定位器自己推算的,超过 DR_MAX_S 本来也不能用了。
 ODOM_KEEP_S = DR_MAX_S + 1.0
 #: 时间戳往回跳超过这么多(秒):当定位器的钟被拨过(对时),从头算;往回不到这么多的当重发、乱序丢掉。
@@ -383,6 +385,8 @@ class _Odo:
     epoch: int                                       # 里程段(断过、跳过就换一段)
     path: float                                      # 到这一刻里程累计走过的路(不算跳的那一下)
     turned: float = 0.0                              # 到这一刻里程累计转过的角度(弧度,不分左右)
+    #: 第 4 轮 A5:影子用的里程连续段(段号断 / 冻结 / 时间戳倒退 / 身份变都换段;不影响生产)
+    seg: int = 0
 
 
 @dataclass(frozen=True)
@@ -401,6 +405,8 @@ class _Fix:
     #: 机器给的位置是哪类证据(评审 P5-I4:``rtk`` 独立传感器、``search`` 跟 3D 同一个雷达);
     #: 空 = 不是证据(要独立核对)
     kind: str = ""
+    #: 第 4 轮 A6:配上的那一刻影子用的里程连续段(-1 = 没配上)
+    seg: int = -1
 
     @property
     def T(self) -> tuple[float, float, float] | None:
@@ -522,6 +528,23 @@ class BridgeLocalizer:
         self._epoch = 0
         self._path = 0.0
         self._turned = 0.0
+        #: 第 4 轮 A5:**影子用的**里程连续性契约(不改生产的 ``_epoch`` 语义):身份(frame_id)、
+        #: 时间戳有没有在走(冻结检测)、有效性。段号 ``_odom_seg`` 在生产断段之外,遇到冻结 /
+        #: 时间戳倒退 / 身份变也换段;判不了(没有时间戳)→ 健康 UNKNOWN,影子不做里程预测。
+        self._odom_seg = 0
+        self._odom_stamp: int | None = None
+        self._odom_stamp_at: float | None = None
+        self._odom_id: str | None = None
+        self._odom_frozen = False
+        self._odom_epoch_seen = 0
+        self._odom_seg_invalid = False
+        #: 第 4 轮 C3:定位器源端会话(后端代次)换了 → ``on_src_epoch(旧, 新)``(运行时接影子作废)
+        self.on_src_epoch: Callable[[str | None, str], None] | None = None
+        #: 第 4 轮 A2:最近一次会话作废的**种类**(``lost`` / ``initializing`` / ``disconnect`` /
+        #: ``map_switch`` / ``reset_pose`` / ``moved`` / ``fatal``),给影子决定历史锚点留不留
+        self.void_kind = ""
+        #: 第 4 轮 A6:候选等独立核对时那一帧(带配上的里程);核对通过后影子按它记可信锚点
+        self.verify_fix: _Fix | None = None
         #: 严重异常锁存(见模块说明):非空 = 锁着(给人看的原因)。``_candidate`` = 锁着时收下的那次
         #: 重定位(请求号),它稳下来才取代;``_hist`` 见下。
         self.kin = kinematics
@@ -595,7 +618,7 @@ class BridgeLocalizer:
         self._send_prior()
 
     def on_disconnect(self) -> None:
-        self._void("定位器断开过(重启或掉线),定位会话作废:要重新核")
+        self._void("定位器断开过(重启或掉线),定位会话作废:要重新核", "disconnect")
         self._connected = False
         self._prior_ok = None
         self._prior_rejected = False
@@ -606,7 +629,8 @@ class BridgeLocalizer:
         self._state, self._state_reason = s.state, s.reason
         if s.state in ("initializing", "lost"):
             what = "在初始化" if s.state == "initializing" else "说丢了"
-            self._void(f"定位器{what}过({s.reason or '未说原因'}),定位会话作废:要重新核")
+            self._void(f"定位器{what}过({s.reason or '未说原因'}),定位会话作废:要重新核",
+                       s.state)
         if s.fatal:
             self.on_fatal(f"定位器报:{s.fatal}")
 
@@ -645,10 +669,16 @@ class BridgeLocalizer:
             log.warning("丢掉已换掉的源端会话 %s 的迟到帧(雷达帧 %d)", p.src_epoch, p.src_seq)
             return True
         if p.src_epoch != self._src_epoch:
+            old = self._src_epoch
             if self._src_epoch is not None:
                 self._src_retired.append(self._src_epoch)
                 log.warning("定位源端会话换了:%s → %s", self._src_epoch, p.src_epoch)
             self._src_epoch, self._src_last = p.src_epoch, 0
+            if self.on_src_epoch is not None:
+                try:
+                    self.on_src_epoch(old, p.src_epoch)
+                except Exception:                    # 影子那头坏了不许带坏生产
+                    log.exception("后端代次变化通知出错(不影响生产)")
         if p.src_seq <= self._src_last:
             self.src_dup_dropped += 1
             return True
@@ -682,6 +712,7 @@ class BridgeLocalizer:
         if self._src_drop(p):
             return
         self._stamp = stamp
+        _cycle_tick("loc_backend", stamp)            # 第 4 轮 F:定位后端周期(后端报文头时间)
         self._wrong_map = False
         self._icp = p.icp_quality                        # 工单 11:原始 ICP 质量照实往上报
         if commit:
@@ -816,7 +847,7 @@ class BridgeLocalizer:
             self._verified, self.verify_want, self.verify_note = None, None, ""
             self._fatal, self._candidate = "", None      # 换图:旧的那一轮作废
             self._fatal_restart = False
-            self._void("换了图,定位会话作废")
+            self._void("换了图,定位会话作废", "map_switch")
             fk, self._fatal_kept = self._fatal_kept, None
             if fk is not None and map_ref is not None and fk[0] == map_ref:
                 self._fatal = f"代理重启前{fk[1]}"
@@ -846,13 +877,18 @@ class BridgeLocalizer:
         self._reset_fix()
         self._send_prior()
 
-    def update(self, odom: tuple[float, float, float], odom_ok: bool = True) -> None:
-        """每拍一帧里程:配位姿、推算用。断了、一拍跳了都换一段(推算、交叉校验、修正量都不跨段)。"""
-        _cycle_tick("loc")                 # 第 3 轮 C6:定位周期(默认关)
+    def update(self, odom: tuple[float, float, float], odom_ok: bool = True, *,
+               stamp_ns: int | None = None, frame_id: str | None = None) -> None:
+        """每拍一帧里程:配位姿、推算用。断了、一拍跳了都换一段(推算、交叉校验、修正量都不跨段)。
+
+        第 4 轮 A5:``stamp_ns`` / ``frame_id`` 是里程报文自己的时间戳和坐标系(运控给的);只喂影子用的
+        连续性契约(:meth:`odom_health`),不改生产推算。"""
+        _cycle_tick("agent_loc")           # 代理自己的定位环(不是定位后端的周期)
         if not odom_ok:
             if self._odom is not None:
                 self._epoch += 1
             self._odom = None
+            self._odom_contract(False, stamp_ns, frame_id)
             return
         last, self._odom = self._odom, odom
         if last is not None:
@@ -862,9 +898,10 @@ class BridgeLocalizer:
             else:
                 self._path += d
                 self._turned += abs(_wrap(odom[2] - last[2]))
+        self._odom_contract(True, stamp_ns, frame_id)
         now = self._now()
         self._odos.append(_Odo(at=now, pose=odom, epoch=self._epoch, path=self._path,
-                               turned=self._turned))
+                               turned=self._turned, seg=self._odom_seg))
         while self._odos and now - self._odos[0].at > ODOM_KEEP_S:
             self._odos.popleft()
         a = self._anchor
@@ -873,6 +910,55 @@ class BridgeLocalizer:
             # 不然这个位置永远核不了(对账 S1)
             self._anchor = replace(a, odom=odom, epoch=self._epoch, path=self._path)
             self._save_keep()
+
+    # ------------------------------------------------ 第 4 轮 A5:影子用的里程连续性契约
+    def _odom_contract(self, ok: bool, stamp_ns: int | None, frame_id: str | None) -> None:
+        """在生产 ``update`` 改完 ``_epoch`` / ``_odom`` 之后调:只改影子用的连续段,不碰生产。"""
+        now = self._now()
+        brk = ""
+        if self._epoch != self._odom_epoch_seen:
+            brk, self._odom_epoch_seen = "生产里程断段", self._epoch
+        if not ok:
+            brk = brk or "里程无效"
+        if frame_id is not None and self._odom_id is not None and frame_id != self._odom_id:
+            brk = "里程坐标系(身份)变了"
+        if frame_id is not None:
+            self._odom_id = frame_id
+        if stamp_ns is None:
+            self._odom_stamp = self._odom_stamp_at = None
+        elif self._odom_stamp is not None and stamp_ns < self._odom_stamp:
+            brk = "里程时间戳倒退"
+            self._odom_stamp, self._odom_stamp_at = stamp_ns, now
+        elif self._odom_stamp is None or stamp_ns > self._odom_stamp:
+            if self._odom_frozen:
+                brk = brk or "里程从冻结恢复"
+            self._odom_stamp, self._odom_stamp_at, self._odom_frozen = stamp_ns, now, False
+        elif self._odom_stamp_at is not None and now - self._odom_stamp_at > ODOM_FROZEN_S \
+                and not self._odom_frozen:
+            self._odom_frozen = True
+            brk = "里程冻结(时间戳不走)"
+        if brk and not (brk == "里程无效" and self._odom_seg_invalid):
+            self._odom_seg += 1
+            log.debug("影子里程连续段换段(%s):%d", brk, self._odom_seg)
+        self._odom_seg_invalid = not ok
+
+    def odom_health(self) -> dict[str, Any]:
+        """影子用的里程连续性:``status`` VALID / UNKNOWN / INVALID + 身份、新鲜、有效、冻结、段号。
+        判不了(没有时间戳 / 没有身份)→ UNKNOWN —— 不假定连续。"""
+        now = self._now()
+        age = None if self._odom_stamp_at is None else round(now - self._odom_stamp_at, 3)
+        v = {"seg": self._odom_seg, "identity": self._odom_id, "stamp_age_s": age,
+             "valid": self._odom is not None, "frozen": self._odom_frozen}
+        if self._odom is None:
+            return {"status": "INVALID", "why": "里程无效 / 没有", **v}
+        if self._odom_frozen or (age is not None and age > ODOM_FROZEN_S):
+            return {"status": "INVALID", "why": "里程冻结 / 不新鲜(时间戳不走)", **v}
+        if age is None:
+            return {"status": "UNKNOWN", "why": "里程没有报文时间戳:判不了新鲜 / 冻结", **v}
+        if not self._odom_id:
+            return {"status": "UNKNOWN", "why": "里程没有身份(frame_id):判不了是不是同一路里程",
+                    **v}
+        return {"status": "VALID", "why": "", **v}
 
     def _dr(self) -> float:
         """最近一帧真匹配上之后里程走过的路(定位器自己推算的 + 代理推算的)。"""
@@ -1146,7 +1232,7 @@ class BridgeLocalizer:
         before = (self._anchor, self._anchor_m, self._anchor_what, self._anchor_hold,
                   self._anchor_yaw)
         # T16:要重新设位置 = 当前位置不可信了 —— 发不发得出去都先作废当前会话(先撤销,再开候选)
-        self._void("重新设位置,当前定位会话作废:等新位置核过")
+        self._void("重新设位置,当前定位会话作废:等新位置核过", "reset_pose")
 
         def make(req: int) -> Relocalize:
             mine.append(req)
@@ -1303,15 +1389,16 @@ class BridgeLocalizer:
         t_pair = now - late
         age = p.meas_age_ms / 1000
         s = self._odo_at(t_pair, PAIR_TOL_S)
+        seg = -1
         if s is None:
             odom, epoch, path, dr0, turned = None, self._epoch, self._path, 0.0, self._turned
         else:
-            odom, epoch, path, turned = s.pose, s.epoch, s.path, s.turned
+            odom, epoch, path, turned, seg = s.pose, s.epoch, s.path, s.turned, s.seg
             m = self._odo_at(t_pair - age, None) if age > 0 else s
             dr0 = max(0.0, path - m.path) if m is not None else 0.0
         return _Fix(pose=(p.x, p.y, p.yaw), sigma_xy=p.sigma_xy, sigma_yaw=p.sigma_yaw,
                     source=p.source, at=now, born=t_pair - age, odom=odom, epoch=epoch,
-                    path=path, dr0=dr0, turned=turned)
+                    path=path, dr0=dr0, turned=turned, seg=seg)
 
     def _trusted(self, f: _Fix) -> bool:
         # RTK 说它不对的时候不算「可信」:不然最后可信的位置一路跟着错的走,丢定位后的自动重定位
@@ -1518,6 +1605,7 @@ class BridgeLocalizer:
         if r.absolute and not self._evidence(new):
             if self._need_verify:
                 self.verify_want = (self.pose_gen, new.pose)
+                self.verify_fix = new                # 第 4 轮 A6:被核那一帧(带配上的里程)
                 note = f":{self.verify_note}" if self.verify_note else ""
                 who = "人给的位置" if self._settle_human or self._anchor_m >= HUMAN_PRIOR_M \
                     else "给的位置(不是绝对证据)"
@@ -1605,14 +1693,15 @@ class BridgeLocalizer:
         self._anchor_yaw = ANCHOR_YAW_RAD
         self._anchor_hold = None
         self._save_keep()
-        self._void(f"机器人可能被搬动过:{why}")
+        self._void(f"机器人可能被搬动过:{why}", "moved")
 
-    def _void(self, why: str) -> None:
-        """当前会话作废(不锁存):之后的帧当候选从头核。"""
+    def _void(self, why: str, kind: str = "unknown") -> None:
+        """当前会话作废(不锁存):之后的帧当候选从头核。``kind`` 给影子判历史锚点留不留(第 4 轮)。"""
         if self._session is not None:
             log.warning("定位会话 %d 作废:%s", self._session, why)
         self._session = None
         self._void_why = why
+        self.void_kind = kind
         if self.on_void is not None:
             try:
                 self.on_void(why)
@@ -1671,7 +1760,7 @@ class BridgeLocalizer:
         if not self._fatal or self._candidate is not None:
             log.error("定位严重异常,锁存:%s", why)
         self._fatal, self._candidate = why, None
-        self._void(f"定位严重异常:{why}")
+        self._void(f"定位严重异常:{why}", "fatal")
         self._conv = None
         self._fix = None
         self._settle = 0

@@ -34,8 +34,9 @@ TRUTH = (12.0, 9.0, math.radians(35.0))
 class FakeSource:
     """按构造真值出一个窗口:10 帧、里程站定(或在动)。"""
 
-    def __init__(self, P, pose, *, moving=False, frames=11):
+    def __init__(self, P, pose, *, moving=False, frames=11, native=False):
         self.P, self.pose, self.moving, self.n = P, pose, moving, frames
+        self.native = native          # 第 4 轮:构造「驱动给了原生采集身份」的情形
 
     def capture(self, t_ns, t_kind, local_s, map_dir):
         t0 = t_ns - int(local_s * 1e9)
@@ -45,6 +46,9 @@ class FakeSource:
               for i, t in enumerate(ts)]
         integ = {"n_frames": len(fr), "max_gap_s": float(np.max(np.diff(ts)) / 1e9),
                  "seq_gaps": 0, "neg_stamps": 0, "resends": 0, "reordered": 0}
+        if self.native:
+            integ["native"] = {"available": True, "restamped": 0, "sensor_seq_not_increasing": 0,
+                               "driver_boots": 1, "fields_missing": 0}
         return Capture("bag:synthetic", int(t_ns), local_s, fr, od, integ), "", ""
 
 
@@ -81,7 +85,7 @@ def _err(ev, truth=TRUTH):
 
 def test_对的图_找到构造真值_分项证据齐(engine, maps):
     room, P = maps["room"]
-    out = run(engine, room, FakeSource(P, TRUTH))
+    out = run(engine, room, FakeSource(P, TRUTH, native=True))
     assert out["schema"] == SCHEMA and out["status"] == "done" and "decision" not in out
     assert out["identity"]["status"] == "VALID"
     for form in ("S", "L"):
@@ -102,8 +106,15 @@ def test_对的图_找到构造真值_分项证据齐(engine, maps):
             assert ev["seed"] is None                               # 没搜完不给种子
         else:
             assert ev["search"]["status"] == "VALID", per["T5"]
-            assert ev["seed"]["authoritative"] is False
-            assert "superlio_converge" in ev["seed"]["requires"]
+            eng = ev["engineering"]
+            if form == "S":                                  # 第 4 轮 B4:S 只当候选 / 诊断
+                assert eng["role"] == "candidate_diagnostic" and not eng["usable"]
+                assert "S_candidate_diagnostic_only" in eng["blockers"] and ev["seed"] is None
+            elif eng["usable"]:
+                assert ev["seed"]["authoritative"] is False
+                assert "superlio_converge" in ev["seed"]["requires"]
+            else:                                            # 有卡点就不给种子、写明卡在哪
+                assert ev["seed"] is None and ev["seed_withheld"], eng
         cons = ev["candidate_consistency"]
         assert cons["same_sensor"] is True and cons["n_agree"] >= 1
         assert ev["direction_degeneracy"]["status"] == "VALID"
@@ -169,7 +180,12 @@ def test_局部重定位_窗口内搜_出窗就丢_先验精配只作诊断(engi
                local_radius_m=3.0, yaw_half_deg=30.0, trust=trust, forms=["L"])
     ev = near["forms"]["L"]
     per = ev["search"]["per_source"]
-    assert ev["search"]["scope"] == "window" and ev["search"]["applicable"] == ["T3", "T5"]
+    # 第 4 轮 E:局部配置 local_eng/v2 = T3 有界 + 精配;T5 窗口充分性没证明 → 不跑、不进分母
+    assert ev["search"]["scope"] == "window" and ev["search"]["applicable"] == ["T3"]
+    assert ev["search"]["config"] == "local_eng/v2"
+    assert ev["search"]["config_prev"]["applicable"] == ["T3", "T5"]
+    assert per["T5"]["status"] == "SKIPPED" and not per["T5"]["applicable"]
+    assert per["T5"]["range"]["kind"] == "window_sufficiency_unproven"
     assert per["T1"]["status"] == "SKIPPED"                        # 不重复全图二维
     assert per["T3"]["range"]["kind"] == "local_elev"
     assert "PRIOR" not in per and ev["prior_seeded"]["used_in_pool"] is False

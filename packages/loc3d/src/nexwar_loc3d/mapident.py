@@ -1,4 +1,8 @@
-"""P3D-A7:地图身份统一绑定 —— **D81 是唯一权威**,D63 清单摘要降为派生记录。
+"""P3D-A7 / 第 4 轮 D:地图身份统一绑定 —— **D81 是唯一权威**,D63 清单摘要降为派生记录。
+
+第 4 轮:摘要、清单位置、清单读取和校验规则**只在** :mod:`nexwar_contract.map_identity` 定义,这里只是
+worker 侧的快照 / 迁移(D1);快照**每次加载都全量核**(stat 不再当复用依据,D3);旧图迁移必须给
+**真实标定记录**(D5)。下面是第 3 轮的原说明(stat 那一条已改):
 
 - 权威身份 = D81 地图清单(``nexwar.backend/1`` 的 ``MapManifest``):``map_id``、``version``、
   ``digest_alg``(只认 ``tree_sha256/v1``)、``digest``。这里给它补上两件 D81 还没定的事:
@@ -9,8 +13,8 @@
   ``<cache>/snap/<alg>/<digest>/``、文件设只读、
   对快照重算 D81 摘要,对上才用;之后建模型、T1 / T3 / T5 都只读快照。原目录后来被改不影响已核快照,
   也不会被当成同一张图。
-- ``stat``(inode / 大小 / mtime_ns)只作缓存提示:快照上的 stat 变了 → 重新全量核;stat 没变不等于
-  内容没变的证明,所以**首次**一定全量核,且快照目录只读、只有本进程写。
+- (第 4 轮 D3 改)``stat`` 不再当复用依据:已有快照每次加载都按 D81 重算摘要,对不上就删掉重做
+  (内容被改但大小 / inode / mtime 不变也看得见)。核对在 worker 的预热线程里做,不碰实时循环。
 - 旧图(没有清单)::func:`migrate_legacy` 离线算摘要、写旁路清单库 ``<库>/<map_id>/<version>.json``,
   **不改原始历史地图目录**;标定号要人给(没标定的图 D81 不收)。
 
@@ -26,12 +30,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from nexwar_contract.map_identity import DERIVED_PREFIX, DIGEST_ALG, MAP_MANIFEST_NAME
 from nexwar_loc3d.mapmodel import manifest_digest
 from nexwar_loc3d.protocol import MapIdentity
 
-MAP_MANIFEST_NAME = "map_manifest.json"
-DIGEST_ALG = "tree_sha256/v1"
-SNAP_MARK = ".loc3d_verified.json"
+SNAP_MARK = DERIVED_PREFIX + "verified.json"                # 派生标记:不进 D81 摘要(契约规则)
+__all__ = ["DIGEST_ALG", "MAP_MANIFEST_NAME", "SNAP_MARK", "MapIdentityError", "Snapshot",
+           "d81_digest", "identity_of", "load_manifest", "migrate_legacy", "snapshot"]
 
 
 class MapIdentityError(Exception):
@@ -41,25 +46,21 @@ class MapIdentityError(Exception):
 
 
 def d81_digest(map_dir: str | Path, alg: str = DIGEST_ALG) -> str:
-    if alg != DIGEST_ALG:
-        raise MapIdentityError("unsupported_digest_alg", f"摘要算法 {alg!r} 不认识")
-    from nexwar_contract.digest import tree_sha256
-    return tree_sha256(Path(map_dir), skip=MAP_MANIFEST_NAME,
-                       keep=lambda rel: not rel.startswith(SNAP_MARK))
+    """D81 地图摘要 —— 就是 :func:`nexwar_contract.map_identity.map_tree_digest`(唯一算法)。"""
+    from nexwar_contract.errors import ContractError
+    from nexwar_contract.map_identity import map_tree_digest
+    try:
+        return map_tree_digest(map_dir, alg)
+    except ContractError as exc:
+        raise MapIdentityError("unsupported_digest_alg", str(exc)) from exc
 
 
 def load_manifest(map_dir: str | Path, sidecar: str | Path | None = None,
                   map_ref: tuple[str, str] | None = None) -> dict[str, Any] | None:
-    """地图目录里的清单,没有就去旁路清单库找(按 map_ref);都没有 → None(旧图)。经 D81 解析校验。"""
-    from nexwar_contract.backend_manifest import parse_map_manifest
-    cands = [Path(map_dir) / MAP_MANIFEST_NAME]
-    if sidecar is not None and map_ref is not None:
-        cands.append(Path(sidecar) / map_ref[0] / f"{map_ref[1]}.json")
-    for p in cands:
-        if p.is_file():
-            m = parse_map_manifest(json.loads(p.read_text()))
-            return m.to_wire()
-    return None
+    """地图目录里的清单,没有就去旁路清单库找(按 map_ref);都没有 → None(旧图)。规则在契约里。"""
+    from nexwar_contract.map_identity import read_manifest
+    m = read_manifest(map_dir, store=sidecar, map_ref=map_ref)
+    return None if m is None else m.to_wire()
 
 
 def identity_of(manifest: dict[str, Any]) -> MapIdentity:
@@ -68,17 +69,31 @@ def identity_of(manifest: dict[str, Any]) -> MapIdentity:
 
 
 def migrate_legacy(map_dir: str | Path, store: str | Path, *, map_id: str, version: str,
-                   calibration_ids: list[str], sensor_kind: str = "3d") -> Path:
-    """旧图离线迁移:算 D81 摘要、写旁路清单(**不写进原地图目录**)。已有同名清单且内容不同 → 拒。"""
+                   calibration_records: list[str | Path], sensor_kind: str = "3d") -> Path:
+    """旧图离线迁移:算 D81 摘要、写旁路清单(**不写进原地图目录**)。
+
+    第 4 轮 D5:必须给**真实标定记录**文件(:func:`nexwar_contract.map_identity.calibration_record`
+    核字段、拒占位 / 合成),清单里记每条记录的摘要和机型;只给标定编号不算标定。已有同名清单且内容
+    不同 → 拒。"""
     from nexwar_contract.backend_manifest import SCHEMA, parse_map_manifest
+    from nexwar_contract.errors import ContractError
+    from nexwar_contract.map_identity import calibration_record, sidecar_path
     d = Path(map_dir)
     if (d / MAP_MANIFEST_NAME).exists():
         raise MapIdentityError("already_has_manifest", "这张图已经有清单,不用迁移")
+    if not calibration_records:
+        raise MapIdentityError("no_calibration_evidence",
+                               "没给标定记录:只填标定编号不算标定,不迁移")
+    try:
+        ev = [calibration_record(r) for r in calibration_records]
+    except ContractError as exc:
+        raise MapIdentityError("bad_calibration_evidence", str(exc)) from exc
     m = {"schema": SCHEMA, "map_id": map_id, "version": version, "sensor_kind": sensor_kind,
          "backend": {"2d": "nav2d", "3d": "nav3d"}[sensor_kind], "digest_alg": DIGEST_ALG,
-         "digest": d81_digest(d), "calibration_ids": list(calibration_ids)}
-    parse_map_manifest(m)                                  # 按 D81 规则校验(没标定的拒)
-    out = Path(store) / map_id / f"{version}.json"
+         "digest": d81_digest(d), "calibration_ids": [e["id"] for e in ev],
+         "calibration_evidence": ev}
+    parse_map_manifest(m)                                  # 按 D81 规则校验
+    out = sidecar_path(store, map_id, version)
     if out.exists():
         old = json.loads(out.read_text())
         if old != m:
@@ -97,7 +112,8 @@ class Snapshot:
     path: Path
     identity: MapIdentity
     digest_d63: str
-    verified_full: bool          # 这次是全量核过的(True)还是靠 stat 提示复用(False)
+    verified_full: bool          # 第 4 轮:每次加载都全量核过(恒为 True;字段留着对照旧记录)
+    reused: bool = False         # 用的是已有快照(核过)还是这次新建的
 
 
 def _stats(root: Path) -> dict[str, list[int]]:
@@ -138,13 +154,18 @@ def snapshot(map_dir: str | Path, ident: MapIdentity, cache: str | Path,
     snap = Path(cache) / "snap" / "tree_sha256_v1" / ident.digest
     mark = snap / SNAP_MARK
     if mark.is_file():
+        # 第 4 轮 D3:已有快照也**全量**重算 D81 摘要(stat 不当依据:内容改了、大小 / inode / mtime
+        # 不变也要看得见);对不上就删掉、从源目录重做(源目录也要对得上身份)
         try:
             rec = json.loads(mark.read_text())
         except ValueError:
             rec = {}
-        if rec.get("digest") == ident.digest and rec.get("stats") == _stats(snap):
-            return Snapshot(snap, ident, rec.get("digest_d63", ""), verified_full=False)
-        _rm(snap)                                          # stat 对不上:不信,重做
+        if expired is not None and expired():
+            raise MapIdentityError("cancelled", "预热被撤销 / 超时")
+        if rec.get("digest") == ident.digest and d81_digest(snap) == ident.digest:
+            return Snapshot(snap, ident, rec.get("digest_d63", ""), verified_full=True,
+                            reused=True)
+        _rm(snap)
     src = Path(map_dir)
     if not src.is_dir():
         raise MapIdentityError("map_error", f"地图目录不在:{src}")

@@ -1,0 +1,56 @@
+--- orig_agent.py	2026-12-11 12:40:10.450504719 +0800
++++ v2_retest_agent.py	2026-12-11 12:07:08.975765830 +0800
+@@ -10,7 +10,17 @@
+ 
+ import argparse, asyncio, dataclasses, json, math, re, sys, tempfile, time
+ from pathlib import Path
+-from types import SimpleNamespace as NS
++from types import SimpleNamespace as _NS
++
++
++class NS(_NS):
++    """DEV round-4 adapter: stub `self` falls back to real AgentRuntime methods it lacks (inputs/verdicts unchanged)."""
++    def __getattr__(self, name):
++        from nexwar_agent import runtime as _RT
++        f = getattr(_RT.AgentRuntime, name, None)
++        if callable(f):
++            return f.__get__(self)
++        raise AttributeError(name)
+ 
+ ap = argparse.ArgumentParser()
+ ap.add_argument("dev", type=Path)
+@@ -22,7 +32,15 @@
+ from nexwar_agent import runtime as RT  # noqa: E402
+ from nexwar_agent import shadow3d as SH  # noqa: E402
+ from nexwar_agent.bridge_localizer import BridgeLocalizer  # noqa: E402
+-from nexwar_agent.loc3d_lifecycle import TrustedPose, classify3, predict  # noqa: E402
++from nexwar_agent.loc3d_lifecycle import TrustedPose, classify3  # noqa: E402
++from nexwar_agent.loc3d_lifecycle import predict as _predict  # noqa: E402
++
++
++def predict(*a, **k):
++    """DEV round-4 adapter: cases that construct healthy odometry state it via the A5 contract (VALID);
++    the frozen-odometry case passes the real BridgeLocalizer.odom_health() instead (see below)."""
++    k.setdefault("odom_health", {"status": "VALID"})
++    return _predict(*a, **k)
+ 
+ ROWS: list[dict] = []
+ TMP = Path(tempfile.mkdtemp(prefix="p3dv2a-"))
+@@ -139,6 +157,7 @@
+     rt = NS(shadow3d=shd, _sh_trusted=tp(), arbiter=NS(moving=False, revoke=lambda why: False), parts=None,
+             _tasks_idle=lambda: True, _recovering=False)
+     bl.on_void = lambda why: RT.AgentRuntime._loc_revoke(rt, why)
++    rt._anchor_now = lambda: bl  # DEV round-4 adapter: real runtime's anchor IS this localizer (parts.nav.anchor)
+     before = predict(rt._sh_trusted, odom=(0.5, 0.0, 0.0), segment=3, path=100.5, turned=2.0,
+                      now=time.monotonic() + 2.0, map_key=("hall", "1", "D1"))
+     bl.on_state(NS(state="lost", reason="短暂失锁(研究线构造)", fatal=None))
+@@ -223,7 +242,8 @@
+         bl.update((1.0, 2.0, 0.3), True)
+     t = tp(odom=(1.0, 2.0, 0.3), segment=seg0, path=path0, at=time.monotonic())
+     p, why = predict(t, odom=tuple(bl._odom), segment=bl._epoch, path=bl._path, turned=bl._turned,
+-                     now=time.monotonic() + 20.0, map_key=("hall", "1", "D1"))
++                     now=time.monotonic() + 20.0, map_key=("hall", "1", "D1"),
++                     odom_health=bl.odom_health())  # DEV round-4 adapter: real localizer health
+     rec("frozen_odom_segment", "R-V2-02-4", "real BridgeLocalizer.update + predict",
+         expect="segment number alone is not proof that odometry is valid and fresh: frozen odometry -> no prediction",
+         observed={"segment_unchanged": bl._epoch == seg0, "path_unchanged": bl._path == path0,

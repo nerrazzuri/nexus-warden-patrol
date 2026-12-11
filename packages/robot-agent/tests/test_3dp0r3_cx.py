@@ -152,6 +152,7 @@ class Deadlined(Slow):
 async def test_局部没找到_升级全局_用同一个尝试截止(tmp_path):
     p = Deadlined()
     sh = Shadow3D(p, tmp_path)
+    sh.probe = lambda: sh._latest[:3]                     # 第 4 轮 C8:运行时的身份探针
     sh.offer(mkq(1, level="local", window=(1.0, 2.0, 0.0, 3.0, 20.0)))
     await asyncio.sleep(0.5)
     await sh.close()
@@ -215,10 +216,14 @@ def _tp(**kw):
     return TrustedPose(**d)
 
 
+#: 第 4 轮 A5:里程连续性契约确认过(身份、新鲜、有效、没冻结)
+_OH = {"status": "VALID"}
+
+
 def test_预测_同一段里程_SE2相对变换():
     # 里程前进 2 m(里程系 x 方向);可信位姿朝北 → 地图里往北 2 m
     pr, why = predict(_tp(), odom=(3.0, 1.0, 0.0), segment=3, path=102.0, turned=2.1,
-                      now=55.0, map_key=("hall", "1", "D1"))
+                      now=55.0, map_key=("hall", "1", "D1"), odom_health=_OH)
     assert why == "" and pr is not None
     assert abs(pr.pose[0] - 10.0) < 1e-9 and abs(pr.pose[1] - 7.0) < 1e-9
     assert pr.sigma_pos_m > 0 and pr.sigma_yaw_deg > 0 and pr.sigma_pos_m != pr.sigma_yaw_deg
@@ -233,7 +238,7 @@ def test_预测_同一段里程_SE2相对变换():
 ])
 def test_预测_断段_换图_太旧_太远_都不给(kw, frag):
     args = dict(odom=(3.0, 1.0, 0.0), segment=3, path=102.0, turned=2.0, now=55.0,
-                map_key=("hall", "1", "D1"))
+                map_key=("hall", "1", "D1"), odom_health=_OH)
     args.update(kw)
     pr, why = predict(_tp(), **args)
     assert pr is None and frag in why
@@ -245,7 +250,7 @@ def test_分级_没核过的候选只当提示_不开窗口():
                   candidate=(1.0, 2.0, 0.5))
     assert p.level == "global" and p.window is None and p.hint_deg is not None
     pr, _ = predict(_tp(), odom=(3.0, 1.0, 0.0), segment=3, path=102.0, turned=2.0, now=55.0,
-                    map_key=("hall", "1", "D1"))
+                    map_key=("hall", "1", "D1"), odom_health=_OH)
     p = classify3(committed=False, tracking=False, last_trusted=pr, candidate=(1.0, 2.0, 0.5))
     assert p.level == "local" and p.window[3] <= LOCAL_MAX_M and p.trust["verified"] is True
     p = classify3(committed=True, tracking=True, last_trusted=pr, current=(1.0, 2.0, 0.0))
@@ -365,16 +370,21 @@ async def test_影子记录导出成v3b格式(tmp_path):
     spec.loader.exec_module(m)
     p = Slow(dt=0.01)
     sh = Shadow3D(p, tmp_path / "sh")
+    sh.probe = lambda: sh._latest[:3]
     sh.offer(mkq(1))
     await asyncio.sleep(0.2)
     await sh.close()
     cyc = tmp_path / "c.jsonl"
-    cyc.write_text(json.dumps({"loop": "ctl", "t": 1.0, "period_ms": 50.0}) + "\n")
+    cyc.write_text("\n".join(json.dumps(r) for r in (
+        {"loop": "agent_ctl", "t": 1.0, "period_ms": 50.0},          # 代理循环:不冒充执行端
+        {"loop": "loc_backend", "t": 1.1, "period_ms": 100.0})) + "\n")
     assert m.main(["--shadow", str(tmp_path / "sh"), "--cycle-on", str(cyc),
                    "--out", str(tmp_path / "o")]) == 0
     r = json.loads((tmp_path / "o" / "shadow.jsonl").read_text().splitlines()[0])
     for k in ("req_id", "epoch", "seq", "session", "map_digest", "t_req", "t_in", "t_done",
               "outcome", "n_pts", "sectors", "frames", "frames_expected", "best", "writes"):
         assert k in r
-    assert r["outcome"] == "accept_shadow" and r["writes"] == [] and r["map_digest"] == "D1"
-    assert (tmp_path / "o" / "timing_on.jsonl").read_text().count("ctl") == 1
+    # 第 4 轮 F:没开写回监控 → writes 是 None(UNKNOWN),不是写死的空数组
+    assert r["outcome"] == "accept_shadow" and r["writes"] is None and r["map_digest"] == "D1"
+    tim = (tmp_path / "o" / "timing_on.jsonl").read_text()
+    assert tim.count('"loc"') == 1 and '"ctl"' not in tim

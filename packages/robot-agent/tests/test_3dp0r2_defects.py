@@ -19,7 +19,11 @@ def _reply(fresh: str, search: str = "VALID") -> dict:
             "position": {"status": "VALID", "x": 1.0, "y": 2.0},
             "heading": {"status": "VALID", "yaw_deg": 90.0},
             "freshness": {"status": fresh}, "search": {"status": search},
-            "seed": {"x": 1.0, "y": 2.0, "yaw_deg": 90.0, "authoritative": False}}
+            "seed": {"x": 1.0, "y": 2.0, "yaw_deg": 90.0, "authoritative": False},
+            # 第 4 轮:其余分项都有效、worker 甚至说「可用」——
+            # 客户端自己也要核新鲜度 / 搜索(纵深防御)
+            "input_integrity": {"status": "VALID"}, "capture_physical": {"status": "VALID"},
+            "engineering": {"role": "primary", "usable": True, "blockers": []}}
     return {"schema": LOC3D_SCHEMA, "req_id": "r", "status": "done", "void": "",
             "forms": {"L": form}, "identity": {"status": "VALID"}, **_ECHO}
 

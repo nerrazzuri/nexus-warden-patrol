@@ -68,16 +68,22 @@ YAW_HALF_MAX_DEG = 180.0
 
 @dataclass(frozen=True)
 class TrustedPose:
-    """最近一次**真的通过核对**的位姿(已提交不等于可信)和当时那段连续里程的状态。"""
+    """**历史可信锚点**:最近一次真的通过核对的位姿(已提交不等于可信)和**被核那一帧**配上的里程
+    (第 4 轮 A6:不是核对结束那一刻的里程)。
+
+    第 4 轮 A1:它跟「当前定位可信度」(会话、许可)分开 —— 短暂失锁时可以留着,**只**给恢复搜索开
+    局部窗口用,不延长任何运动许可(影子只读,没有许可接口)。"""
     pose: tuple[float, float, float]           # 地图系 x, y, 航向(弧度)
-    odom: tuple[float, float, float]           # 核对那一刻的里程 x, y, 航向(弧度)
-    segment: int                               # 连续里程段号(定位器 ``_epoch``:断流 / 跳变就变)
+    odom: tuple[float, float, float]           # 被核那一帧配上的里程 x, y, 航向(弧度)
+    segment: int                               # 影子用的里程连续段号(定位器 ``_odom_seg``)
     path: float                                # 当时累计里程(m)
     turned: float                              # 当时累计转角(rad)
-    at: float                                  # 单调钟(s)
+    at: float                                  # 那一帧的单调钟(s)
     map_key: tuple[str, ...]                   # 地图身份(map_ref + D81 摘要)
     session: int | None
     how: str                                   # verify / renew
+    odom_id: str | None = None                 # 里程身份(frame_id);对不上不预测
+    attempt_id: str = ""                       # 哪一次定位尝试核出来的(同一次核验不拿它开窗口)
 
 
 @dataclass(frozen=True)
@@ -105,13 +111,26 @@ def _inv(a: tuple[float, float, float]) -> tuple[float, float, float]:
 
 
 def predict(t: TrustedPose | None, *, odom: tuple[float, float, float] | None, segment: int,
-            path: float, turned: float, now: float, map_key: tuple[str, ...]
-            ) -> tuple[Prediction | None, str]:
-    """可信位姿 ⊕ (当时里程⁻¹ ⊕ 现在里程):**同一段连续里程**才算。→ (预测, 不能预测的原因)。"""
+            path: float, turned: float, now: float, map_key: tuple[str, ...],
+            odom_health: dict | None = None, odom_id: str | None = None,
+            exclude_attempt: str | None = None) -> tuple[Prediction | None, str]:
+    """可信位姿 ⊕ (当时里程⁻¹ ⊕ 现在里程):**同一段连续里程**才算。→ (预测, 不能预测的原因)。
+
+    第 4 轮 A5:段号相同**不够** —— 还要里程连续性契约(:meth:`BridgeLocalizer.odom_health`)
+    ``VALID``(身份、新鲜、有效、没冻结都确认过);判不了(没给 / UNKNOWN)就不预测。
+    B1:``exclude_attempt`` = 当前这次定位尝试 —— 这次尝试自己刚核过的锚点不给它自己开窗口。"""
     if t is None:
         return None, "没有核过的可信位姿"
+    if exclude_attempt and t.attempt_id == exclude_attempt:
+        return None, "可信锚点是这一次尝试自己刚核过的:不给同一次核验开窗口"
     if t.map_key != map_key:
         return None, "可信位姿是别的图 / 别的地图内容的"
+    hs = (odom_health or {}).get("status")
+    if hs != "VALID":
+        why = (odom_health or {}).get("why") or "没有里程连续性证据"
+        return None, f"里程连续性{'判不了' if hs in (None, 'UNKNOWN') else '无效'}:{why}"
+    if t.odom_id is not None and odom_id != t.odom_id:
+        return None, "里程身份变了(不是同一路里程)"
     if odom is None or segment != t.segment:
         return None, "里程断过(不是同一段连续里程):相对变换不可信"
     age = now - t.at
@@ -142,24 +161,50 @@ class Plan3:
     pose_deg: tuple[float, float, float] | None                # check 用
     hint_deg: tuple[float, float, float] | None                # 没核过的二维候选:只记
     why: str
+    #: 第 4 轮 B2:这次影子查询是干什么的 —— ``recovery_local`` 局部恢复 / ``recovery_global`` /
+    #: ``disambiguation`` 全局消歧 / ``consistency`` 候选一致性检查 / ``tracking_check``
+    purpose: str = ""
+    #: 全局消歧之后再对生产候选做一次一致性检查(``op = check``,只描述,不给接受)
+    consistency_deg: tuple[float, float, float] | None = None
+
+
+#: 第 4 轮 A2:这些会话作废种类算「短暂失锁」—— 历史锚点留着只给恢复搜索用;别的(换图、重新设
+#: 位置、搬动、严重异常、不知道的)一律作废锚点
+BRIEF_LOSS_KINDS = ("lost", "initializing", "disconnect")
+
+
+def anchor_after_void(kind: str) -> tuple[bool, str]:
+    """会话作废后历史锚点留不留 → (留, 原因)。"""
+    k = str(kind or "unknown")
+    if k in BRIEF_LOSS_KINDS:
+        return True, f"短暂失锁({k}):锚点只留给恢复搜索,当前定位不可信、许可照样撤"
+    return False, f"会话作废种类 {k}:历史锚点作废"
 
 
 def classify3(*, committed: bool, tracking: bool, last_trusted: Prediction | None,
               current: tuple[float, float, float] | None = None,
-              candidate: tuple[float, float, float] | None = None, why_no_pred: str = ""
-              ) -> Plan3:
+              candidate: tuple[float, float, float] | None = None, why_no_pred: str = "",
+              stage: str = "") -> Plan3:
     """四级(工程模式):
 
     - known / tracking → 轻量三维核验(``op = check``,在当前位姿上),**不搜候选**;
     - local → 只有**预测的可信先验**能开窗口(位置半径、航向半宽分开);没核过的候选只当提示;
-    - global → 其余(最后手段)。"""
+    - global → 其余(最后手段)。
+
+    第 4 轮 B1 / B2:``stage == "verify"``(生产在独立核对**这个**候选)→ **全局消歧** + 对候选做
+    **一致性检查**;不拿任何以候选(或这次尝试刚核过的位姿)为中心的窗口来「独立」核它。"""
     hint = None
     if candidate is not None and all(math.isfinite(v) for v in candidate):
         hint = (candidate[0], candidate[1], math.degrees(candidate[2]))
+    if stage == "verify" and not committed:
+        return Plan3("global", "query", None, {}, None, hint,
+                     "最终核对:全局消歧(不以候选为窗口中心)+ 候选一致性检查",
+                     purpose="disambiguation", consistency_deg=hint)
     if committed and current is not None and all(math.isfinite(v) for v in current):
         cur = (current[0], current[1], math.degrees(current[2]))
         lvl = "tracking" if tracking else "known"
-        return Plan3(lvl, "check", None, {}, cur, hint, f"{lvl}:只做轻量三维核验,不搜候选")
+        return Plan3(lvl, "check", None, {}, cur, hint, f"{lvl}:只做轻量三维核验,不搜候选",
+                     purpose="tracking_check")
     prediction = last_trusted
     if prediction is not None:
         x, y, w = prediction.pose
@@ -167,7 +212,7 @@ def classify3(*, committed: bool, tracking: bool, last_trusted: Prediction | Non
         yh = min(YAW_HALF_MAX_DEG, YAW_HALF_BASE_DEG + WINDOW_K * prediction.sigma_yaw_deg)
         return Plan3("local", "query", (x, y, math.degrees(w), round(r, 3), round(yh, 2)),
                      prediction.trust, None, hint,
-                     "预测的可信先验(同一段连续里程):局部窗口")
+                     "预测的可信先验(同一段连续里程):局部窗口", purpose="recovery_local")
     return Plan3("global", "query", None, {}, None, hint,
                  "没有可用的可信先验:全局(最后手段)" + (f";{why_no_pred}" if why_no_pred else "")
-                 + (";没核过的候选只当提示" if hint else ""))
+                 + (";没核过的候选只当提示" if hint else ""), purpose="recovery_global")

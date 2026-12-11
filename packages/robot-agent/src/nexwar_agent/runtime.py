@@ -440,12 +440,28 @@ class AgentRuntime:
             self.shadow3d.busy = lambda: bool(self._busy_reason())
             # 第 3 轮:身份探针(没走钩子的换图 / 后端代次变化,在算期间也能发现)
             self.shadow3d.probe = self._sh_probe
+            # 第 4 轮 C5:收结果那一刻的会话(写进记录,分当前有效 / 历史诊断)
+            self.shadow3d.session_probe = lambda: self.arbiter.session
+        #: 第 4 轮 F:生产 / 基线记录(v3b 的 prod / base 输入;默认关)
+        from nexwar_agent import prod_log as _pl
+        self._prod_log = _pl.from_env()
         #: 第 3 轮:最近一次真的核过的位姿(局部重定位的先验只从它预测);地图身份缓存
+        #: 第 4 轮 A1:``_sh_trusted`` 是**历史可信锚点**(短暂失锁可以留着,只给恢复搜索用);
+        #: ``_sh_anchor`` 记它的状态(当前定位可不可信、为什么留 / 丢),跟会话、许可完全分开。
+        #: ``_sh_ident`` 不再缓存(第 4 轮 D2:同名清单内容变了要看得见),只为兼容留着。
         self._sh_trusted: Any = None
+        self._sh_anchor: dict[str, Any] = {"current": False, "why": "还没有核过的位姿"}
         self._sh_ident: dict[tuple[str, Any], Any] = {}
+        #: 第 4 轮 C1:每次定位尝试**建立时**定下的唯一绝对截止(单调钟 ns),各阶段共用
+        self._sh_att_deadline: dict[str, int] = {}
+        #: 第 4 轮 B7:跟踪期轻量三维核验的周期(秒;0 = 关,默认关)和上一次
+        self._sh_track_s = float(os.environ.get("NEXWAR_SHADOW3D_TRACK_S", "0") or 0)
+        self._sh_track_last = -math.inf
         #: D63:候选世代 → 定位尝试号(找位置那一步起的号,重定位收下后接着用);候选等待原因的上一次
         self._sh_attempts: dict[int, str] = {}
         self._sh_find_n = 0
+        #: 第 4 轮:会话作废的次数 —— 作废即结束这次尝试,之后(哪怕位姿世代没变)另起尝试号
+        self._sh_void_n = 0
         self._sh_wait: tuple[int, str] | None = None
         self._verify_next = -math.inf
         #: 工单 10:人给的位置跟定位器稳住的地方对不上时,点云核对的后台活、下一次能核的时刻。
@@ -1865,6 +1881,13 @@ class AgentRuntime:
             self.permits.nav_ack = ack if callable(ack) else None
         a.on_void = self._loc_revoke
         a.on_commit = self._loc_commit
+        if hasattr(a, "on_src_epoch"):
+            a.on_src_epoch = self._sh_backend_epoch      # 第 4 轮 C3:后端代次变化 = 身份事件
+        pl = getattr(self, "_prod_log", None)
+        if pl is not None:                               # 第 4 轮 F:实际写回监控(默认关)
+            from nexwar_agent.prod_log import ANCHOR_WRITES, ARBITER_WRITES
+            pl.watch(a, ANCHOR_WRITES, "anchor")
+            pl.watch(self.arbiter, ARBITER_WRITES, "arbiter")
         if getattr(a, "session", None) is not None and self.arbiter.session != a.session:
             self._loc_commit(a.session)
 
@@ -1889,8 +1912,12 @@ class AgentRuntime:
         if self.parts is not None:
             self.parts.nav.on_loc_session(n)
         sh = getattr(self, "shadow3d", None)
-        if sh is not None and prev is not None and prev != n:
-            sh.on_identity_change(f"session_switch:{prev}->{n}")    # 从一个会话换到另一个
+        if sh is not None and prev != n:
+            # 第 4 轮 C4:**首次**提交也推进代次(不留例外);提交前发出、提交后才回的结果只进历史诊断
+            sh.on_identity_change(f"session_commit:{prev}->{n}", kill=prev is not None)
+        pl = getattr(self, "_prod_log", None)
+        if pl is not None:
+            pl.event("commit", session=n, prev=prev)
         self.arbiter.switch(n)
         if self._recovering:
             self._recovering = False
@@ -1905,7 +1932,25 @@ class AgentRuntime:
         sh = getattr(self, "shadow3d", None)
         if sh is not None:
             sh.on_identity_change(f"session_revoked:{why}"[:60])
-            self._sh_trusted = None
+            # 会话作废 = 这次定位尝试结束:之后的恢复是新的尝试(不沿用核过那次的尝试号,
+            # 否则「这次尝试自己核过的锚点不开窗口」会把恢复搜索也挡掉)
+            if isinstance(getattr(self, "_sh_attempts", None), dict):
+                self._sh_attempts.clear()
+            self._sh_void_n = int(getattr(self, "_sh_void_n", 0)) + 1
+            # 第 4 轮 A2 / A3:短暂失锁(丢 / 初始化 / 定位器断开)留历史锚点,只给恢复搜索用;
+            # 换图、重新设位置、搬动、严重异常、不知道的 → 作废。当前定位可信度一律清掉。
+            from nexwar_agent.loc3d_lifecycle import anchor_after_void
+            an = getattr(self, "_anchor_now", None)
+            kind = getattr(an() if callable(an) else None, "void_kind", "") or "unknown"
+            keep, note = anchor_after_void(kind)
+            if not keep:
+                self._sh_trusted = None
+            if isinstance(getattr(self, "_sh_anchor", None), dict):
+                self._sh_anchor = {"current": False, "kept": keep and self._sh_trusted is not None,
+                                   "why": note, "void_kind": kind}
+        pl = getattr(self, "_prod_log", None)
+        if pl is not None:
+            pl.event("revoke", why=why[:120])
         if not self.arbiter.revoke(why):
             return
         try:
@@ -1950,18 +1995,24 @@ class AgentRuntime:
         except Exception:
             log.exception("绝对锚预算:重新核对出错")
             self.loc_stats.check("renew", "error", self._mono() - t0)
+            self._sh_drop("重新核对出错(未知故障):锚点作废")
             self._verify_next = self._mono() + VERIFY_RETRY_S
             return
         vmap = v.detail.get("map") if isinstance(v.detail, dict) else None
         if v.ok and vmap is not None and tuple(vmap) != tuple(ticket.map_ref or ()):
             log.warning("重新核对套的不是这张图(%s 对 %s):不算", vmap, ticket.map_ref)
             self.loc_stats.check("renew", "wrong_map", self._mono() - t0)
+            self._sh_drop("重新核对套错了图:锚点作废")
         elif v.ok and a.renew_absolute(ticket, f"停下点云核对:{v.why}"[:120]):
             self.loc_stats.check("renew", "ok", self._mono() - t0)
-            self._sh_trust(a, ticket.pose, "renew")
+            self._sh_trust(a, ticket.fix, "renew")
             return
         else:
             self.loc_stats.check("renew", "stale" if v.ok else "rejected", self._mono() - t0)
+            if not v.ok:
+                # 第 4 轮 A4:停下重新核对判当前位置不对 → 之前的可信锚点预测出来的正是这个位置,
+                # 算被污染,作废(不再拿它开局部窗口)
+                self._sh_drop(f"重新核对没过:{v.why}"[:120])
         log.warning("绝对锚预算用完,重新核对没过:%s", v.why)
         self._verify_next = self._mono() + VERIFY_RETRY_S
 
@@ -1969,6 +2020,8 @@ class AgentRuntime:
         from nexwar_agent.prior_verify import VERIFY_RETRY_S
         gen, pose = want
         t0 = self._mono()
+        fx = getattr(a, "verify_fix", None)              # 第 4 轮 A6:被核那一帧(带配上的里程)
+        attempt = self._sh_attempt_of(gen) if isinstance(gen, int) else ""
         try:
             v = await self.verifier.verify(pose)
         except Exception as exc:                          # 核对坏了 = 没核过(不放行)
@@ -1979,23 +2032,130 @@ class AgentRuntime:
             return
         if v.ok and a.confirm_verified(gen, pose, v.why):
             self.loc_stats.check("verify", "ok", self._mono() - t0)
-            self._sh_trust(a, pose, "verify")
+            # 第 4 轮 B1:先把这次核对交影子(全局消歧 + 一致性检查,不以候选为窗口),**之后**才记
+            # 可信锚点 —— 这次尝试刚核过的位姿不给同一次核验开窗口
             self._shadow_offer(a, gen, pose, v, True, self._mono() - t0)
+            ok_fx = fx is not None and getattr(fx, "pose", None) is not None and all(
+                abs(float(fx.pose[i]) - float(pose[i])) < 1e-6 for i in range(3))
+            self._sh_trust(a, fx if ok_fx else None, "verify", attempt=attempt)
             return
         self.loc_stats.check("verify", "stale" if v.ok else "rejected", self._mono() - t0)
         a.verify_failed(gen, v.why if not v.ok else "核的时候定位器已经离开那里:再核")
         self._verify_next = self._mono() + VERIFY_RETRY_S
+        if not v.ok and not getattr(v, "ambiguous", False):
+            self._sh_drop_if_in_window(a, pose, f"锚点窗口里的候选核对没过:{v.why}"[:120])
         self._shadow_offer(a, gen, pose, v, False, self._mono() - t0)
 
     # ------------------------------------------------ 第 3 轮:影子的身份 / 可信先验(只读生产状态)
     def _sh_map_identity(self, a: Any) -> tuple[str, str, str, str] | None:
+        """D81 地图身份。第 4 轮 D2:**每次都重新读清单**(很小;不缓存 —— 同名清单内容变了要看得见),
+        规则在 :mod:`nexwar_contract.map_identity`;不在这里核目录内容(不碰实时循环)。"""
         mdir = str(getattr(a, "_dir", "") or "")
         mr = getattr(a, "map_ref", None)
-        key = (mdir, tuple(mr) if mr is not None else None)
-        if key not in self._sh_ident:
-            from nexwar_agent.shadow3d import map_identity
-            self._sh_ident[key] = map_identity(mdir, key[1]) if mdir else None
-        return self._sh_ident[key]
+        from nexwar_agent.shadow3d import map_identity
+        return map_identity(mdir, tuple(mr) if mr is not None else None) if mdir else None
+
+    def _sh_calibration(self, a: Any) -> str:
+        """第 4 轮 G:地图标定对本机机型(``NEXWAR_ROBOT_MODEL``)适不适用。"""
+        try:
+            from nexwar_agent.shadow3d import map_calibration
+            mr = getattr(a, "map_ref", None)
+            mdir = str(getattr(a, "_dir", "") or "")
+            return map_calibration(mdir, tuple(mr) if mr is not None else None) if mdir \
+                else "UNKNOWN:没有地图目录"
+        except Exception:  # noqa: BLE001 - 影子不许带坏生产
+            return "UNKNOWN:判不了"
+
+    def _shadow_track_tick(self) -> None:
+        """第 4 轮 B7:Known / Tracking 的真实接线 —— 会话已提交时,隔 ``NEXWAR_SHADOW3D_TRACK_S`` 秒
+        (默认 0 = 关)交一次轻量三维核验(``op = check``,在当前位姿上,不搜候选、不出种子)。"""
+        now = self._mono()
+        if now - self._sh_track_last < self._sh_track_s:
+            return
+        self._sh_track_last = now
+        try:
+            a = self._anchor_now()
+            if a is None or not isinstance(getattr(a, "session", None), int) or \
+                    self._busy_reason():
+                return
+            fx = getattr(a, "_fix", None)
+            if getattr(fx, "pose", None) is None:
+                return
+            nav = getattr(self.parts, "nav", None)
+            ok = getattr(a, "ok", None)
+            tracking = bool(ok(bool(getattr(nav, "odom_ok", False)))) if callable(ok) else False
+            self._sh_find_n += 1
+            self._shadow_stage("track", "tracking" if tracking else "known", a, None, fx.pose,
+                               attempt=f"{self.boot_id}-t{self._sh_find_n}",
+                               loc_committed=True, tracking=tracking)
+        except Exception:                                 # 影子不许带坏生产
+            log.exception("影子跟踪核验出错(不影响生产)")
+
+    def _prod_log_tick(self) -> None:
+        """第 4 轮 F:生产 / 基线记录(状态变了马上记,没变每秒一次)。"""
+        try:
+            a = self._anchor_now()
+            pm = getattr(self.arbiter, "permit", None)
+            mi = self._sh_map_identity(a) if a is not None else None
+            fx = getattr(a, "_fix", None)
+            self._prod_log.sample(session=self.arbiter.session, map_digest=mi[3] if mi else None,
+                                  pose=getattr(fx, "pose", None), permit=pm is not None,
+                                  permit_id=getattr(pm, "seq", None))
+        except Exception:                                 # 记录不许带坏生产
+            log.exception("生产记录出错(不影响生产)")
+
+    def _sh_attempt_of(self, gen: Any) -> str:
+        """这一位姿世代当前的尝试号(运行时登记过的优先;会话作废过就带作废序号另起)。"""
+        got = getattr(self, "_sh_attempts", {}).get(gen)
+        if got:
+            return str(got)
+        n = int(getattr(self, "_sh_void_n", 0))
+        return f"{getattr(self, 'boot_id', '')}-g{gen}" + (f"-v{n}" if n else "")
+
+    def _sh_backend_epoch(self, old: Any, new: Any) -> None:
+        """第 4 轮 C3:定位器源端会话(后端代次)换了 = 身份事件(同步作废在算的影子查询)。"""
+        sh = getattr(self, "shadow3d", None)
+        if sh is not None and old is not None:
+            sh.on_identity_change(f"backend_epoch:{old}->{new}"[:60])
+
+    def _sh_drop(self, why: str) -> None:
+        """第 4 轮 A3 / A4:历史锚点作废(原定位错、重新核对没过、套错图、未知故障)。"""
+        if getattr(self, "_sh_trusted", None) is not None:
+            log.info("影子历史锚点作废:%s", why)
+        self._sh_trusted = None
+        if isinstance(getattr(self, "_sh_anchor", None), dict):
+            self._sh_anchor = {"current": False, "kept": False, "why": why}
+
+    def _sh_drop_if_in_window(self, a: Any, pose: Any, why: str) -> None:
+        """候选核对没过(不是「两处都像」)且候选就在锚点预测的窗口里 → 锚点预测的那片地方被核过不对,
+        锚点作废。窗口外的错候选跟锚点无关,不动它。"""
+        t = getattr(self, "_sh_trusted", None)
+        if t is None or pose is None:
+            return
+        try:
+            pred = self._sh_predict(a, None)[0]
+            if pred is None:
+                return
+            from nexwar_agent.loc3d_lifecycle import classify3
+            w = classify3(committed=False, tracking=False, last_trusted=pred).window
+            if w is not None and math.hypot(float(pose[0]) - w[0], float(pose[1]) - w[1]) <= w[3]:
+                self._sh_drop(why)
+        except Exception:                                 # 影子不许带坏生产
+            log.exception("影子锚点核对出错(不影响生产)")
+
+    def _sh_predict(self, a: Any, attempt: str | None) -> tuple[Any, str]:
+        from nexwar_agent.loc3d_lifecycle import predict
+        mr = getattr(a, "map_ref", None)
+        mi = self._sh_map_identity(a)
+        od = getattr(a, "_odom", None)
+        oh = getattr(a, "odom_health", None)
+        return predict(
+            self._sh_trusted, odom=tuple(od) if od is not None else None,
+            segment=int(getattr(a, "_odom_seg", -1)), path=float(getattr(a, "_path", 0.0)),
+            turned=float(getattr(a, "_turned", 0.0)), now=float(self._mono()),
+            map_key=(*(tuple(mr) if mr is not None else ()), mi[3] if mi else ""),
+            odom_health=oh() if callable(oh) else None,
+            odom_id=getattr(a, "_odom_id", None), exclude_attempt=attempt)
 
     def _sh_probe(self) -> tuple[Any, ...]:
         a = self._anchor_now()
@@ -2004,27 +2164,34 @@ class AgentRuntime:
         return (tuple(mr) if mr is not None else None, mi[3] if mi else None,
                 getattr(a, "_src_epoch", None))
 
-    def _sh_trust(self, a: Any, pose: Any, how: str) -> None:
-        """一次**真的核过**的位姿(独立核对通过 / 停下重新核对通过)→ 记成可信先验,连同当时那段
-        连续里程的状态(段号、累计里程、累计转角)。只读;影子关着什么都不做。"""
+    def _sh_trust(self, a: Any, fix: Any, how: str, *, attempt: str = "") -> None:
+        """一次**真的核过**的那一帧(独立核对通过 / 停下重新核对通过)→ 记成历史可信锚点。
+
+        第 4 轮 A6:位姿和里程**都取被核那一帧**(``fix`` 是定位器配好里程的那一帧:位姿、里程、
+        影子里程连续段、累计里程 / 转角、时刻),不是核对结束那一刻的里程。那一帧没配上里程、地图没有
+        D81 身份 → 不记(锚点作废)。只读;影子关着什么都不做。"""
         if getattr(self, "shadow3d", None) is None:
             return
         try:
             from nexwar_agent.loc3d_lifecycle import TrustedPose
-            od = getattr(a, "_odom", None)
+            od = getattr(fix, "odom", None)
+            pose = getattr(fix, "pose", None)
             mr = getattr(a, "map_ref", None)
             mi = self._sh_map_identity(a)
-            if od is None or pose is None or mi is None:
-                self._sh_trusted = None
+            seg = int(getattr(fix, "seg", -1))
+            if od is None or pose is None or mi is None or seg < 0:
+                self._sh_drop("被核那一帧没配上里程 / 地图没有 D81 身份:不记锚点")
                 return
             sess = getattr(a, "session", None)
             self._sh_trusted = TrustedPose(
                 pose=(float(pose[0]), float(pose[1]), float(pose[2])),
-                odom=(float(od[0]), float(od[1]), float(od[2])),
-                segment=int(getattr(a, "_epoch", -1)), path=float(getattr(a, "_path", 0.0)),
-                turned=float(getattr(a, "_turned", 0.0)), at=float(self._mono()),
+                odom=(float(od[0]), float(od[1]), float(od[2])), segment=seg,
+                path=float(getattr(fix, "path", 0.0)), turned=float(getattr(fix, "turned", 0.0)),
+                at=float(getattr(fix, "at", self._mono())),
                 map_key=(*(tuple(mr) if mr is not None else ()), mi[3]),
-                session=sess if isinstance(sess, int) else None, how=how)
+                session=sess if isinstance(sess, int) else None, how=how,
+                odom_id=getattr(a, "_odom_id", None), attempt_id=attempt)
+            self._sh_anchor = {"current": True, "kept": True, "why": f"核过({how})"}
         except Exception:                                 # 影子不许带坏生产
             log.exception("影子可信先验出错(不影响生产)")
             self._sh_trusted = None
@@ -2059,7 +2226,8 @@ class AgentRuntime:
 
     def _shadow_stage(self, stage: str, outcome: str, a: Any, gen: int | None, pose: Any, *,
                       v: Any = None, committed: bool = False, dt: float = 0.0,
-                      attempt: str | None = None) -> None:
+                      attempt: str | None = None, loc_committed: bool = False,
+                      tracking: bool = False) -> None:
         """D63:定位尝试的每一步(找位置 / 请重定位 / 候选等着提交 / 最终核对)在生产判定**之后**
         交一份冻结快照给影子。影子关着什么都不做;开着只多读一次里程(拿报文头时间对录包),
         不改任何生产状态、不等结果。"""
@@ -2069,22 +2237,24 @@ class AgentRuntime:
         try:
             t_dec = self._mono()
             if attempt is None:
-                attempt = self._sh_attempts.get(gen, f"{self.boot_id}-g{gen}")
+                attempt = self._sh_attempt_of(gen)
             # 第 3 轮:身份代次、可信先验的预测、会话、地图身份都在**判定这一刻**取(之后要等 0.2 s
             # 读里程,那段时间里换图 / 撤会话 → 代次对不上,这条作废)
-            mr = getattr(a, "map_ref", None)
             mi = self._sh_map_identity(a)
-            od = getattr(a, "_odom", None)
-            from nexwar_agent.loc3d_lifecycle import predict
-            pred, why_np = predict(
-                self._sh_trusted, odom=tuple(od) if od is not None else None,
-                segment=int(getattr(a, "_epoch", -1)), path=float(getattr(a, "_path", 0.0)),
-                turned=float(getattr(a, "_turned", 0.0)), now=float(t_dec),
-                map_key=(*(tuple(mr) if mr is not None else ()), mi[3] if mi else ""))
+            # 第 4 轮 A5 / B1:预测要里程连续性 VALID;这次尝试自己刚核过的锚点不给它开窗口
+            pred, why_np = self._sh_predict(a, attempt)
+            # 第 4 轮 C1:整次尝试的绝对截止在尝试**第一次**交影子时定下,之后各阶段(排队、采集、
+            # 局部、升级全局、核验、收结果)共用,不再重新计时
+            from nexwar_agent.shadow3d import attempt_budget_s
+            now_ns = time.monotonic_ns()
+            dl = self._sh_att_deadline.setdefault(attempt, now_ns + int(attempt_budget_s() * 1e9))
+            while len(self._sh_att_deadline) > 64:
+                self._sh_att_deadline.pop(next(iter(self._sh_att_deadline)))
             snap = dict(stage=stage, outcome=str(outcome)[:200], gen=gen, pose=pose, v=v,
                         committed=committed, dt=dt, attempt=attempt, t_dec=t_dec, a=a,
                         stamp=getattr(a, "_stamp", None), sgen=sh.identity_gen,
-                        map_identity=mi, pred=pred, why_np=why_np,
+                        map_identity=mi, pred=pred, why_np=why_np, deadline_ns=dl,
+                        loc_committed=loc_committed, tracking=tracking,
                         session=getattr(a, "session", None),
                         epoch=getattr(a, "_src_epoch", None))
             asyncio.get_running_loop().create_task(self._shadow_capture(snap))
@@ -2126,8 +2296,12 @@ class AgentRuntime:
             # 定(哪怕这一步之后提交了,比的也是「这一次」的输入)。第 3 轮:局部窗口**只**从核过的
             # 可信位姿 + 同一段连续里程预测;这一步的二维候选没核过,只当提示(不开窗口、不当种子)。
             cand = (float(pose[0]), float(pose[1]), float(pose[2])) if pose is not None else None
-            plan = classify3(committed=False, tracking=False, last_trusted=snap.get("pred"),
-                             candidate=cand, why_no_pred=str(snap.get("why_np") or ""))
+            lc = bool(snap.get("loc_committed"))
+            plan = classify3(committed=lc, tracking=bool(snap.get("tracking")),
+                             last_trusted=snap.get("pred"), current=cand if lc else None,
+                             candidate=None if lc else cand,
+                             why_no_pred=str(snap.get("why_np") or ""),
+                             stage=str(snap["stage"]))
             q = ShadowQuery(
                 qid=f"{snap['attempt']}-{snap['stage']}-{self._now()}", wall_ms=int(self._now()),
                 mono_s=float(self._mono()), map_ref=tuple(mr) if mr is not None else None,
@@ -2156,7 +2330,10 @@ class AgentRuntime:
                 gen=int(snap.get("sgen", sh.identity_gen)),
                 map_identity=snap.get("map_identity"), window=plan.window,
                 window_trust_json=json.dumps(plan.trust, sort_keys=True) if plan.trust else "",
-                hint_deg=plan.hint_deg)
+                hint_deg=plan.hint_deg, purpose=plan.purpose, check_pose_deg=plan.pose_deg,
+                consistency_deg=plan.consistency_deg,
+                attempt_deadline_ns=snap.get("deadline_ns"),
+                calibration=self._sh_calibration(a))
             sh.offer(q)
         except Exception:                                 # 影子不许带坏生产
             log.exception("影子快照出错(不影响生产)")
@@ -3696,7 +3873,7 @@ class AgentRuntime:
         if sh is not None:
             # 第 3 轮:换图 / 撤回原图都是身份变更 —— 代次 +1,在算的影子查询撤销(A→B→A 也不认旧的)
             sh.on_identity_change(f"map_switch:{ref.map_id}:{ref.version}")
-            self._sh_trusted = None
+            self._sh_drop("换图 / 撤回原图")
             self._sh_ident.clear()
         self._rtk_check.on_map(self._load_geo(ref))
         self.loaded_map = (ref.map_id, ref.version)
@@ -4555,7 +4732,11 @@ class AgentRuntime:
     # ------------------------------------------------------------ 每拍
 
     async def step(self, dt_s: float) -> None:
-        _cycle_tick("ctl")                                # 第 3 轮 C6:控制周期(默认关)
+        _cycle_tick("agent_ctl")                          # 代理控制环(不是执行端周期;默认关)
+        if self._sh_track_s > 0 and getattr(self, "shadow3d", None) is not None:
+            self._shadow_track_tick()                     # 第 4 轮 B7:跟踪期轻量核验(默认关)
+        if self._prod_log is not None:
+            self._prod_log_tick()                         # 第 4 轮 F:生产 / 基线记录(默认关)
         if self._mgate is not None and self._mgate.strict:
             await self._d86_feed_motion()
         if self._reconnect_pending and self.transport.connected:

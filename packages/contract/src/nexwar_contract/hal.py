@@ -122,6 +122,10 @@ class Odometry:
     vx: float
     wz: float
     valid: bool
+    #: 第 4 轮 A5:``stamp_ms`` 是什么时刻 —— ``read`` = HAL 读的时刻(D1 Max / 仿真现在都是;判不了
+    #: 里程报文是不是新的、有没有冻结);``source`` = 里程报文自己的时间戳(运控 / 驱动给的)。
+    #: 只有 ``source`` 才拿去判冻结 / 新鲜,判不了 → 影子按 UNKNOWN 处理
+    stamp_kind: str = "read"
 
 
 @dataclass(frozen=True)

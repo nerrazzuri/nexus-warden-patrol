@@ -203,6 +203,7 @@ async def test_算的时候换了会话_结果作废不进对照(tmp_path):
     p = _慢()
     s = Shadow3D(p, tmp_path)
     import dataclasses
+    s.probe = lambda: Shadow3D._key(_q(1))                # 第 4 轮 C8:地图 / 后端身份没变(探针)
     s.offer(_q(1))
     await asyncio.sleep(0)
     s._latest = (("m", "1"), 99)                          # 算的时候会话换了
