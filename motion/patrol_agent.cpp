@@ -74,6 +74,10 @@
 #include "take_ack.hpp"
 #include "retake_policy.hpp"
 #include "vel_gate.hpp"
+#ifdef NEXWAR_ODOM_DIAG
+// SRC-01 诊断版:里程帧带源端证据("ev"),可选逐回调原始记录。默认编译不启用,产品件行为不变。
+#include "odom_evidence.hpp"
+#endif
 
 using namespace robot_sdk;
 
@@ -300,6 +304,22 @@ static SDKClient* g_client = nullptr;
 static std::mutex g_sdk_mtx;   // 所有 SDK 调用串行化
 static std::atomic<bool> g_running{true};
 static std::atomic<int64_t> g_last_odom_ms{0};
+#ifdef NEXWAR_ODOM_DIAG
+static odomev::Counter g_odom_ev(kOdomMinIntervalMs);
+static const std::string g_odom_epoch = odomev::MakeEpoch();
+static std::mutex g_odom_raw_mtx;
+static FILE* g_odom_raw = nullptr;     // NEXWAR_ODOM_RAWLOG=路径:每个回调一行(不节流)
+static uint64_t g_odom_raw_n = 0;
+static std::string g_side_clock = "steady@boot:unknown";   // 旁路机单调钟 + 这次开机的号
+static int64_t SteadyNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static int64_t WallNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::system_clock::now().time_since_epoch()).count();
+}
+#endif
 // 11-02 工单 1:里程、IMU 断流就重订(开机时运控板还没准备好,订失败不重试)。3 s 没收到算断,5 s 重订一次。
 static DataWatch g_odom_watch(3000, 5000, NowMs());
 static DataWatch g_imu_watch(3000, 5000, NowMs());
@@ -417,8 +437,23 @@ class DataCb : public IDataCallback {
   void OnMcData(const MotionData& d) override {
     int64_t now = NowMs();
     g_odom_watch.Seen(now);
+#ifdef NEXWAR_ODOM_DIAG
+    // 回调入口、节流之前发号;节流判据跟产品件同一个钟、同一个间隔
+    const int64_t rx_ns = SteadyNs();
+    const bool fwd = g_odom_ev.OnCallback(now);
+    const auto ev_snap = g_odom_ev.Snapshot();
+    if (g_odom_raw != nullptr) {
+      std::lock_guard<std::mutex> lk(g_odom_raw_mtx);
+      std::string l = odomev::RawLine(g_odom_epoch, ev_snap.cb, d.time_stamp, rx_ns, WallNs());
+      std::fputs((l + "\n").c_str(), g_odom_raw);
+      if (++g_odom_raw_n % 100 == 0) std::fflush(g_odom_raw);
+    }
+    if (!fwd) return;
+    g_last_odom_ms = now;
+#else
     if (now - g_last_odom_ms.load() < kOdomMinIntervalMs) return;
     g_last_odom_ms = now;
+#endif
     // quat 是 [w, x, y, z]（头文件明写的顺序，别照抄 ImuData 那套 xyzw）。
     const double w = d.quat[0], x = d.quat[1], y = d.quat[2], z = d.quat[3];
     const double yaw = std::atan2(2.0 * (w * z + x * y),
@@ -430,8 +465,13 @@ class DataCb : public IDataCallback {
        << ",\"vx\":" << JsonNum(d.v_body[0])
        << ",\"vy\":" << JsonNum(d.v_body[1])
        << ",\"vyaw\":" << JsonNum(d.omega_body[2])
-       << ",\"ts_ms\":" << static_cast<long long>(d.time_stamp / 1000000ULL)
-       << "}";
+       << ",\"ts_ms\":" << static_cast<long long>(d.time_stamp / 1000000ULL);
+#ifdef NEXWAR_ODOM_DIAG
+    os << ",\"ev\":"
+       << odomev::EvJson("d1max-sdk@" + g_robot_addr, g_odom_epoch, ev_snap,
+                         static_cast<uint64_t>(d.time_stamp), rx_ns, g_side_clock, kOdomMinIntervalMs);
+#endif
+    os << "}";
     Broadcast(os.str());
   }
 
@@ -1130,6 +1170,18 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string ip = argv[1], port = argv[2];
+#ifdef NEXWAR_ODOM_DIAG
+  if (const char* raw = std::getenv("NEXWAR_ODOM_RAWLOG"); raw != nullptr && *raw != '\0') {
+    g_odom_raw = std::fopen(raw, "a");
+    if (g_odom_raw == nullptr) std::cerr << "NEXWAR_ODOM_RAWLOG 打不开:" << raw << "\n";
+  }
+  {
+    std::ifstream b("/proc/sys/kernel/random/boot_id");
+    std::string id;
+    if (b && std::getline(b, id) && !id.empty()) g_side_clock = "steady@boot:" + id;
+  }
+  std::cerr << "SRC-01 诊断版:里程帧带 ev,epoch=" << g_odom_epoch << "\n";
+#endif
   std::string listen_host = "127.0.0.1", fifo, token_file;
   if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0')
     token_file = std::string(home) + "/.nexwar/sidecar.token";

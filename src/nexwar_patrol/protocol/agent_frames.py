@@ -242,7 +242,12 @@ class OdomFrame:
     vx: float = 0.0
     vy: float = 0.0
     vyaw: float = 0.0
+    #: 厂家 ``MotionData.time_stamp`` 截成毫秒(时钟域没核实,SRC-01);HAL 现在不用它
     ts_ms: int = 0
+    #: SRC-01:诊断版旁路带的源端证据(``nexwar_contract.odom_evidence.SidecarOdomIdent``);
+    #: 旧旁路没有 = None。带了但格式不对 → None 并记 ``ev_error``(里程本身照常收,不因证据丢帧)
+    ev: Any = None
+    ev_error: str = ""
 
 
 @dataclass(frozen=True)
@@ -371,6 +376,18 @@ def _max_fraction(v: Any) -> float:
     return float(v)
 
 
+def _odom_ev(raw: Any) -> tuple[Any, str]:
+    """SRC-01:新旧协议都认。没有 ``ev`` = 旧旁路;有但不合契约 → (None, 原因)。"""
+    if raw is None:
+        return None, ""
+    from nexwar_contract.errors import ContractError
+    from nexwar_contract.odom_evidence import parse_wire
+    try:
+        return parse_wire(raw), ""
+    except (ContractError, TypeError, ValueError) as e:
+        return None, str(e)[:120]
+
+
 def decode_frame(line: str | bytes) -> Downstream:
     """解一条下行帧。看不懂的类型抛 ``AgentProtocolError``。"""
     obj = _load(line)
@@ -410,10 +427,11 @@ def decode_frame(line: str | bytes) -> Downstream:
             speed_level=_int_or_none(obj.get("speed_level")),
         )
     if kind == "odom":
+        ev, ev_err = _odom_ev(obj.get("ev"))
         return OdomFrame(
             x=_num(obj, "x"), y=_num(obj, "y"), yaw=_num(obj, "yaw"),
             vx=_num(obj, "vx"), vy=_num(obj, "vy"), vyaw=_num(obj, "vyaw"),
-            ts_ms=int(_num(obj, "ts_ms")),
+            ts_ms=int(_num(obj, "ts_ms")), ev=ev, ev_error=ev_err,
         )
     if kind == "imu":
         return ImuFrame(roll=_num(obj, "roll"), pitch=_num(obj, "pitch"),

@@ -42,6 +42,15 @@ test_cmd_auth: test_cmd_auth.cpp cmd_auth.hpp
 test_data_watch: test_data_watch.cpp data_watch.hpp
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -pthread -o $@ $<
 
+# SRC-01 里程源端证据的旁路计数(12-11):同上,不链接厂商 SDK。
+test_odom_evidence: test_odom_evidence.cpp odom_evidence.hpp
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -pthread -o $@ $<
+
+# SRC-01 诊断版旁路:里程帧带源端证据 + 可选逐回调原始记录(NEXWAR_ODOM_RAWLOG)。**不是产品件**,
+# 只用于现场核实厂家时钟;部署要单独评审。
+patrol_agent_diag: patrol_agent.cpp odom_evidence.hpp vel_gate.hpp take_ack.hpp cmd_auth.hpp data_watch.hpp retake_policy.hpp
+	$(CXX) $(CXXFLAGS) -DNEXWAR_ODOM_DIAG -o $@ $< $(LDFLAGS) $(LDLIBS)
+
 # 控制权丢了以后什么时候自己再拿(用户 12-05):同上,不链接厂商 SDK。
 test_retake_policy: test_retake_policy.cpp retake_policy.hpp
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -o $@ $<
@@ -53,4 +62,5 @@ patrol_agent: patrol_agent.cpp vel_gate.hpp take_ack.hpp cmd_auth.hpp data_watch
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS) $(LDLIBS)
 
 clean:
-	rm -f $(BINS) test_vel_gate test_take_ack test_cmd_auth test_data_watch test_retake_policy
+	rm -f $(BINS) patrol_agent_diag test_vel_gate test_take_ack test_cmd_auth test_data_watch \
+	      test_retake_policy test_odom_evidence
